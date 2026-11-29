@@ -12,8 +12,10 @@ driven by the same lens aperture.
 | `HC_FFTBloom_Aperture.fx` | FFT bloom, point spread function baked from the aperture controls | compute shaders |
 | `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | scatter-as-gather depth of field through the same aperture | compute shaders, game depth buffer |
+| `HC_LensVignette` | physically accurate vignette | compute shaders, game depth buffer |
+| `HC_ChromaticAberration` | physically accurate chromatic aberration | compute shaders, game depth buffer |
 
-All three share `HC_Aperture.fxh`, so aperture settings are the same between them.
+All share dynamic physical aperture and camera models.
 
 ## Requirements
 
@@ -25,7 +27,7 @@ All three share `HC_Aperture.fxh`, so aperture settings are the same between the
 
 1. Merge `reshade-shaders/` into `<game>/reshade-shaders/`.
 
-## Licence
+## License
 
 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) - free to use, modify and share
 for non-commercial purposes, with credit and a link back. See `LICENSE`. Developed with AI
@@ -35,4 +37,4 @@ and all modifications to generated code.
 ## Credits
 
 Every reference this project used - optics and depth of field, denoising, the FFT bloom work, lens dust,
-colour handling and tooling - is listed in [CREDITS.md](CREDITS.md).
+color handling and tooling - is listed in [CREDITS.md](CREDITS.md).
