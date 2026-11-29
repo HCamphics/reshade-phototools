@@ -36,10 +36,8 @@ kindest of regards to them.
 - **HDR pipeline.** Not sure it will even work, HDR has weird behaviour with image effects, and it has to wait
   until I have an HDR monitor.
 - **Volumetric fog shader.** A big one that will take a lot of work, but I have ideas on implementation.
-- **Film and digital camera colour and grain emulation.** Not sure I'll do this, since existing shaders do it
-  pretty well; probably only if I want to model specific hardware outside what they cover.
 - **Image mastering and grading shader.** Not exactly in keeping with the camera-emulation theme, but it's the next
-  logical step.
+  logical step. My current plan involves having user choice between lab color options, baking of luts to avoid redoing calculations every frame, and an easy to use system akin to like the camera raw for photoshop
 - **An add-on helper for the repo.** It would allow user made lens presets and solve some ReShade limitations.
 
 <!-- TODO: screenshots -->
@@ -80,7 +78,6 @@ both fall back to their sliders.
 
 - ReShade 6.8 or newer.
 - Any API with compute shader support: D3D11, D3D12, Vulkan, OpenGL 4.3+.
-- D3D9 and D3D10 are not supported - they have no compute shaders.
 
 ## Install
 
