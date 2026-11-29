@@ -220,6 +220,30 @@ uniform int BlendMode <
     ui_tooltip = "Additive adds the glow, which is physical but clips to white early. Lerp mixes toward it. Screen brightens without clipping.";
 > = 1;
 
+// Veiling glare: light scattering between the lens surfaces. It is a far wider and heavier-tailed blur than
+// the PSF, and it lifts blacks instead of adding a disc, so it is summed from a pyramid of the thresholded
+// scene rather than from the aperture bake - no extra convolutions, and nothing to re-bake.
+uniform float VeilingGlare <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
+    ui_category = "Bloom";
+    ui_label = "Veiling Glare";
+    ui_tooltip = "Milky haze over the whole frame, as light scattering inside a lens does. 0 = off; it lifts blacks, so a little goes a long way.";
+> = 0.0;
+
+uniform float3 GlareTint <
+    ui_type = "color";
+    ui_category = "Bloom";
+    ui_label = "Glare Tint";
+    ui_tooltip = "Color the scattered light takes: warm for tungsten, cyan for a cold LED.";
+> = float3(1.0, 0.86, 0.62);
+
+uniform float GlareSpread <
+    ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Bloom";
+    ui_label = "Glare Spread";
+    ui_tooltip = "How far the haze reaches: below 1 stays near the lights, above 1 floods the frame.";
+> = 1.0;
+
 uniform float KernelScale <
     ui_type = "drag"; ui_min = 0.05; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Kernel";
@@ -345,6 +369,32 @@ uniform int DebugView <
     Resources
 ==============================================================================*/
 
+
+// Veiling glare pyramid: four levels of the thresholded scene, each a 2x box of the one above. A texel at
+// level i covers 4 * 2^i screen px, so the sum spans the frame without touching the aperture bake.
+#define GLARE0_W ((BUFFER_WIDTH + 3) / 4)
+#define GLARE0_H ((BUFFER_HEIGHT + 3) / 4)
+#define GLARE1_W ((BUFFER_WIDTH + 7) / 8)
+#define GLARE1_H ((BUFFER_HEIGHT + 7) / 8)
+#define GLARE2_W ((BUFFER_WIDTH + 15) / 16)
+#define GLARE2_H ((BUFFER_HEIGHT + 15) / 16)
+#define GLARE3_W ((BUFFER_WIDTH + 31) / 32)
+#define GLARE3_H ((BUFFER_HEIGHT + 31) / 32)
+
+texture TexGlare0 { Width = GLARE0_W; Height = GLARE0_H; Format = RGBA16F; };
+texture TexGlare1 { Width = GLARE1_W; Height = GLARE1_H; Format = RGBA16F; };
+texture TexGlare2 { Width = GLARE2_W; Height = GLARE2_H; Format = RGBA16F; };
+texture TexGlare3 { Width = GLARE3_W; Height = GLARE3_H; Format = RGBA16F; };
+
+sampler sGlare0 { Texture = TexGlare0; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+sampler sGlare1 { Texture = TexGlare1; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+sampler sGlare2 { Texture = TexGlare2; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+sampler sGlare3 { Texture = TexGlare3; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+
+storage2D stGlare0 { Texture = TexGlare0; };
+storage2D stGlare1 { Texture = TexGlare1; };
+storage2D stGlare2 { Texture = TexGlare2; };
+storage2D stGlare3 { Texture = TexGlare3; };
 
 texture TexImageA   { Width = FFT_SIZE; Height = FFT_SIZE; Format = IMG_FMT; };
 texture TexImageB   { Width = FFT_SIZE; Height = FFT_SIZE; Format = IMG_FMT; };
@@ -1620,6 +1670,86 @@ float3 BloomAtFiltered(float2 gridUV)
     return BloomAt(gridUV);
 }
 
+// Four box taps at half a source texel: a plain 2x reduction, so level i is twice the width of level i-1.
+float3 GlareBox(sampler src, float2 uv, float2 texel)
+{
+    return 0.25 * (tex2Dlod(src, float4(uv + float2(-0.5, -0.5) * texel, 0.0, 0.0)).rgb
+                 + tex2Dlod(src, float4(uv + float2( 0.5, -0.5) * texel, 0.0, 0.0)).rgb
+                 + tex2Dlod(src, float4(uv + float2(-0.5,  0.5) * texel, 0.0, 0.0)).rgb
+                 + tex2Dlod(src, float4(uv + float2( 0.5,  0.5) * texel, 0.0, 0.0)).rgb);
+}
+
+// Level 0 thresholds the scene with the same Threshold and Soft Knee the glow uses, so haze and glow agree
+// on what a light is. The rest box the level above, which is what gives the sum a heavy tail for free.
+[shader("compute")]
+void GlareLevel0CS(uint3 tid : SV_DispatchThreadID)
+{
+    if (VeilingGlare <= 0.0 || tid.x >= GLARE0_W || tid.y >= GLARE0_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE0_W, 1.0 / (float)GLARE0_H);
+    float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * 2.0;
+
+    float2 a = uv + float2(-0.5, -0.5) * t;
+    float2 b = uv + float2( 0.5, -0.5) * t;
+    float2 c = uv + float2(-0.5,  0.5) * t;
+    float2 d = uv + float2( 0.5,  0.5) * t;
+
+    float3 sum = PrefilterLinear(SceneLinear(a), a) + PrefilterLinear(SceneLinear(b), b)
+               + PrefilterLinear(SceneLinear(c), c) + PrefilterLinear(SceneLinear(d), d);
+
+    tex2Dstore(stGlare0, int2(tid.xy), float4(sum * 0.25, 1.0));
+}
+
+[shader("compute")]
+void GlareLevel1CS(uint3 tid : SV_DispatchThreadID)
+{
+    if (VeilingGlare <= 0.0 || tid.x >= GLARE1_W || tid.y >= GLARE1_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE1_W, 1.0 / (float)GLARE1_H);
+    tex2Dstore(stGlare1, int2(tid.xy),
+               float4(GlareBox(sGlare0, uv, float2(1.0 / (float)GLARE0_W, 1.0 / (float)GLARE0_H)), 1.0));
+}
+
+[shader("compute")]
+void GlareLevel2CS(uint3 tid : SV_DispatchThreadID)
+{
+    if (VeilingGlare <= 0.0 || tid.x >= GLARE2_W || tid.y >= GLARE2_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE2_W, 1.0 / (float)GLARE2_H);
+    tex2Dstore(stGlare2, int2(tid.xy),
+               float4(GlareBox(sGlare1, uv, float2(1.0 / (float)GLARE1_W, 1.0 / (float)GLARE1_H)), 1.0));
+}
+
+[shader("compute")]
+void GlareLevel3CS(uint3 tid : SV_DispatchThreadID)
+{
+    if (VeilingGlare <= 0.0 || tid.x >= GLARE3_W || tid.y >= GLARE3_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE3_W, 1.0 / (float)GLARE3_H);
+    tex2Dstore(stGlare3, int2(tid.xy),
+               float4(GlareBox(sGlare2, uv, float2(1.0 / (float)GLARE2_W, 1.0 / (float)GLARE2_H)), 1.0));
+}
+
+// The weighted sum, in linear light. Each level is twice as wide and 0.55^p as strong, and Spread moves p,
+// so the falloff is heavy-tailed like a glare spread function rather than a disc of a fixed size.
+float3 GlareAt(float2 uv)
+{
+    float p  = clamp(1.0 / max(GlareSpread, 0.05), 0.5, 2.0);
+    float w1 = pow(0.55, p);
+    float w2 = pow(0.55, 2.0 * p);
+    float w3 = pow(0.55, 3.0 * p);
+    float ws = 1.0 + w1 + w2 + w3;
+
+    return (tex2Dlod(sGlare0, float4(uv, 0.0, 0.0)).rgb
+          + tex2Dlod(sGlare1, float4(uv, 0.0, 0.0)).rgb * w1
+          + tex2Dlod(sGlare2, float4(uv, 0.0, 0.0)).rgb * w2
+          + tex2Dlod(sGlare3, float4(uv, 0.0, 0.0)).rgb * w3) / ws;
+}
+
 void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o : SV_Target0)
 {
     float3 scene = SceneLinear(uv);
@@ -1628,7 +1758,12 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
     // buffers hold stale data. Return the scene - and write it, never return without a value.
     if (!BloomNeeded() && DebugView == 0)
     {
-        o = float4(scene, 1.0);
+        // Glare does not need the bloom's chain, so it still applies here. The scene is linear and the
+        // swapchain is not, which this path used to forget.
+        if (VeilingGlare > 0.0)
+            scene += GlareTint * (GlareAt(uv) * VeilingGlare);
+
+        o = float4(LinearToSRGB(scene), 1.0);
         return;
     }
 
@@ -1755,6 +1890,11 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
         }
     }
 
+    // Veiling glare is light the lens scattered, not part of the glow, so it does not belong in the
+    // Blend Mode choice - added in linear light, after the blend, and never over a debug view.
+    if (VeilingGlare > 0.0 && DebugView == 0)
+        outc += GlareTint * (GlareAt(uv) * VeilingGlare);
+
     outc = max(outc, 0.0);
     outc = LinearToSRGB(outc);
 
@@ -1818,6 +1958,11 @@ technique TECHNIQUE_NAME <
 
     pass IFFTX       { ComputeShader = IFFTXCS<FFT_THREADS, 1, 1>;      DispatchSizeX = 1;         DispatchSizeY = FFT_SIZE; DispatchSizeZ = 1; }
     pass IFFTY       { ComputeShader = IFFTYCS<1, FFT_THREADS, 1>;      DispatchSizeX = FFT_SIZE;   DispatchSizeY = 1;        DispatchSizeZ = 1; }
+
+    pass Glare0      { ComputeShader = GlareLevel0CS<8, 8, 1>; DispatchSizeX = (GLARE0_W + 7) / 8; DispatchSizeY = (GLARE0_H + 7) / 8; DispatchSizeZ = 1; }
+    pass Glare1      { ComputeShader = GlareLevel1CS<8, 8, 1>; DispatchSizeX = (GLARE1_W + 7) / 8; DispatchSizeY = (GLARE1_H + 7) / 8; DispatchSizeZ = 1; }
+    pass Glare2      { ComputeShader = GlareLevel2CS<8, 8, 1>; DispatchSizeX = (GLARE2_W + 7) / 8; DispatchSizeY = (GLARE2_H + 7) / 8; DispatchSizeZ = 1; }
+    pass Glare3      { ComputeShader = GlareLevel3CS<8, 8, 1>; DispatchSizeX = (GLARE3_W + 7) / 8; DispatchSizeY = (GLARE3_H + 7) / 8; DispatchSizeZ = 1; }
 
     pass Composite   { VertexShader = PostProcessVS; PixelShader = CompositePS; }
 }
