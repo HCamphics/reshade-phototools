@@ -49,72 +49,76 @@
 // Six elements is what the film-gate reflections read as: enough for a cluster, few enough to place by hand.
 #define GHOST_COUNT_MAX 6
 
+// Radius of the cluster that shapes one ghost, in uv. The pupil mask is evaluated over it, so the blur takes
+// the stop's silhouette; without a small radius the taps span the frame and the shape is lost.
+#define GHOST_BLOB 0.06
+
 uniform float Threshold <
     ui_type = "drag"; ui_min = 0.0; ui_max = 8.0; ui_step = 0.01;
     ui_category = "Flare";
-    ui_label = "Light Threshold";
+    ui_label = "Threshold";
     ui_tooltip = "Luminance a pixel needs before it flares. Keep it above the brightest surface, or walls will flare.";
 > = 1.0;
 
 uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
-    ui_category = "Streak";
+    ui_category = "Flare";
     ui_label = "Streak";
     ui_tooltip = "The horizontal anamorphic band. 0 = off.";
 > = 0.5;
 
 uniform float StreakLength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Streak";
+    ui_category = "Flare";
     ui_label = "Streak Length";
     ui_tooltip = "How far the line reaches from the light.";
 > = 0.5;
 
 uniform float StreakDispersion <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Streak";
+    ui_category = "Flare";
     ui_label = "Streak Dispersion";
     ui_tooltip = "How much longer blue runs than red, which is what makes the band read as blue rather than white.";
 > = 0.6;
 
 uniform float StreakDirection <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Streak";
+    ui_category = "Flare";
     ui_label = "Streak Direction";
     ui_tooltip = "0 and 1 are one-sided, as a single reflection leaves; 0.5 is symmetric.";
 > = 0.5;
 
 uniform float3 StreakTint <
     ui_type = "color";
-    ui_category = "Streak";
+    ui_category = "Flare";
     ui_label = "Streak Tint";
     ui_tooltip = "Color of the band. Cool blue suits most anamorphic coatings.";
 > = float3(0.35, 0.55, 1.0);
 
 uniform float Ghosts <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
-    ui_category = "Ghosts";
+    ui_category = "Flare";
     ui_label = "Ghosts";
     ui_tooltip = "The mirrored aperture blobs. 0 = off.";
 > = 0.5;
 
 uniform int GhostCount <
     ui_type = "drag"; ui_min = 1; ui_max = GHOST_COUNT_MAX; ui_step = 1;
-    ui_category = "Ghosts";
+    ui_category = "Flare";
     ui_label = "Ghost Count";
     ui_tooltip = "How many elements reflect. Each one is the aperture, scaled and mirrored about the frame center.";
 > = 4;
 
 uniform float GhostScale <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
-    ui_category = "Ghosts";
+    ui_category = "Flare";
     ui_label = "Ghost Scale";
     ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame.";
 > = 1.0;
 
 uniform float3 GhostTint <
     ui_type = "color";
-    ui_category = "Ghosts";
+    ui_category = "Flare";
     ui_label = "Ghost Tint";
     ui_tooltip = "Color of the reflections, which the coating decides. Cool cyan and violet is the usual.";
 > = float3(0.55, 0.65, 1.0);
@@ -149,7 +153,9 @@ float3 LinearToSRGB3(float3 c)
 // the light itself flares.
 float3 BrightAt(float2 uv)
 {
-    float3 lin = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
+    // tex2Dlod, not tex2D: this runs in a compute shader, where an implicit-LOD sample has no
+    // derivatives to pick a mip from.
+    float3 lin = SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
     float  l   = dot(lin, float3(0.2126, 0.7152, 0.0722));
 
     return lin * saturate((l - Threshold) / max(l, 1e-4));
@@ -222,10 +228,14 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     for (int i = -STREAK_TAPS; i <= STREAK_TAPS; ++i)
     {
         float  d   = (float)i * STREAK_STEP;
-        float2 suv = float2(uv.x + (d + bias) * BUFFER_RCP_WIDTH, uv.y);
+        float  sx  = uv.x + (d + bias) * BUFFER_RCP_WIDTH;
+        float2 suv = float2(saturate(sx), uv.y);
         float3 s   = tex2Dlod(sFlareBright, float4(suv, 0.0, 0.0)).rgb;
 
-        float3 w = rcp(1.0 + (d * d) * rcp(Lc * Lc));
+        // A tap that leaves the frame fades over the outer 2.5% instead of piling onto the border texel,
+        // which is what drew a bright line down the edge of the frame.
+        float  edge = saturate((0.5 - abs(sx - 0.5)) * 40.0);
+        float3 w    = rcp(1.0 + (d * d) * rcp(Lc * Lc)) * edge;
         sum  += s * w;
         wsum += w;
     }
@@ -280,10 +290,12 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
         {
             float  t   = ((float)j + 0.5) / 8.0;
             float  ang = (float)j * 2.39996323;
-            float2 q   = float2(cos(ang), sin(ang)) * (sqrt(t) * ApertureSize * 0.5);
+            float2 dir = float2(cos(ang), sin(ang)) * sqrt(t);
+            float2 qp  = dir * (ApertureSize * 0.5);      // pupil space: reaches the edge, so the mask has shape
+            float2 quv = dir * GHOST_BLOB;                // screen space: the cluster one ghost is made of
 
-            float2 guv = saturate(0.5 + d0 * s + q);
-            float  ap  = PupilShape(q, 0.0, 0.0, soft);
+            float2 guv = saturate(0.5 + d0 * s + quv);
+            float  ap  = PupilShape(qp, 0.0, 0.0, soft);
 
             blob += tex2Dlod(sFlareBright, float4(guv, 0.0, 0.0)).rgb * ap;
             wsum += ap;
@@ -313,6 +325,8 @@ float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
         outc = ghosts;
     else if (DebugView == 3)
         outc = tex2Dlod(sFlareBright, float4(uv, 0.0, 0.0)).rgb;
+    else if (Streak <= 0.0 && Ghosts <= 0.0)
+        return tex2D(ReShade::BackBuffer, uv);          // nothing to add: hand the frame back untouched
     else
         outc = scene + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts);
 
