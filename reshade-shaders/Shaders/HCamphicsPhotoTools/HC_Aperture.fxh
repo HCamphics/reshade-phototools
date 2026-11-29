@@ -1,16 +1,20 @@
 /*==============================================================================
 
-    HC Aperture - the pupil shape, shared by the bloom bake and the depth-of-field gather.
+    HC Aperture - the pupil shape, shared by the bloom bake, the depth-of-field gather, the vignette and
+    the flare ghosts.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
-    Both effects ask the same question: given a point on the pupil, how much light gets through? The
+    Every effect asks the same question: given a point on the pupil, how much light gets through? The
     bloom bakes the answer into a PSF; the depth of field evaluates it per tap, per pixel, which lets
     it rotate the cat's-eye clip with the pixel's field angle - something a single baked kernel cannot
-    do. Keeping one function means the two effects cannot drift apart.
+    do. Keeping one function means the effects cannot drift apart.
 
-    ApertureMask() in the bloom is now a thin wrapper; do not re-implement the shape there.
+    The controls are no longer here. They are declared once in HC_CameraLink.fx and published through
+    HC_Camera.fxh, so this module reads the pupil instead of defining it: LoadAperture() is one call per
+    pixel, and PupilShape() takes the result by value. That matters - a texture read inside the gather's
+    tap loop would be one read per tap for a value that cannot change within a frame.
 
 ==============================================================================*/
 
@@ -18,63 +22,54 @@
 #define HC_APERTURE_INCLUDED
 
 #include "ReShade.fxh"
+#include "HC_Camera.fxh"
 
 // Self-contained: the depth-of-field effect includes this without the bloom around it.
 static const float HC_TAU = 6.28318530718;
 
-uniform int ApertureSides <
-    ui_type = "drag"; ui_min = 3; ui_max = 32; ui_step = 1;
-    ui_category = "Aperture";
-    ui_label = "Sides";
-    ui_tooltip = "Blade count. Fewer sides with 0 curvature give sharp corners and stronger spikes; 32 with curvature 1 is a circle.";
-> = 6;
-
-uniform float ApertureBladeCurvature <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Aperture";
-    ui_label = "Blade Curvature";
-    ui_tooltip = "0 = straight blades with sharp polygon corners, 1 = fully curved and round.";
-> = 0.0;
-
-uniform float ApertureSoftness <
-    ui_type = "drag"; ui_min = 0.002; ui_max = 0.9; ui_step = 0.002;
-    ui_category = "Aperture";
-    ui_label = "Edge Softness";
-    ui_tooltip = "Softness of the aperture edge. Below about 0.03 the rays stop getting brighter and only the haze grows.";
-> = 0.03;
-
-uniform float ApertureRim <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Aperture";
-    ui_label = "Soap Bubble Rim";
-    ui_tooltip = "Soap-bubble bokeh: weights the pupil toward its edge, giving a bright rim around a softer interior. 0 = flat disc.";
-> = 0.0;
-
-uniform float ApertureCenter <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Aperture";
-    ui_label = "Pupil Center";
-    ui_tooltip = "Hot-center bokeh: weights the pupil toward its middle, fading outward. 0 = flat disc.";
-> = 0.0;
-
-uniform float ApertureRing <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 0.95; ui_step = 0.01;
-    ui_category = "Aperture";
-    ui_label = "Ring";
-    ui_tooltip = "Removes the aperture center, giving the donut bokeh of a catadioptric lens.";
-> = 0.0;
-
-uniform float ApertureSize <
-    ui_type = "drag"; ui_min = 0.005; ui_max = 0.6; ui_step = 0.001;
-    ui_category = "Aperture";
-    ui_label = "Size";
-    ui_tooltip = "Pupil size on the grid. Smaller means a wider glow, like stopping down; below 0.2 it aliases. 0.35-0.5 is clean.";
-> = 0.35;
-
-void ApertureParams(out float sides, out float curvature)
+// The pupil as the current frame sees it, resolved from the link once per pixel. Values are clamped the
+// way the controls' ranges clamp them, so a preset cannot hand the mask something its maths dislikes.
+struct ApertureState
 {
-    sides = clamp((float)ApertureSides, 3.0, 32.0);
-    curvature = ApertureBladeCurvature;
+    float sides;
+    float curvature;
+    float softness;
+    float rim;
+    float center;
+    float ring;
+    float size;
+};
+
+ApertureState LoadAperture()
+{
+    ApertureState s;
+
+    if (HCCam_Linked())
+    {
+        float4 pupil = HCCam_Texel(HC_CAM_T_PUPIL);
+        float4 apod  = HCCam_Texel(HC_CAM_T_APOD);
+        float4 size  = HCCam_Texel(HC_CAM_T_SIZE);
+
+        s.sides     = clamp(pupil.z, 3.0, 32.0);
+        s.curvature = saturate(pupil.w);
+        s.softness  = clamp(apod.x, 0.002, 0.9);
+        s.rim       = saturate(apod.y);
+        s.center    = saturate(apod.z);
+        s.ring      = saturate(apod.w);
+        s.size      = clamp(size.x, 0.005, 0.6);
+    }
+    else
+    {
+        s.sides     = HC_CAM_DEF_SIDES;
+        s.curvature = HC_CAM_DEF_CURVATURE;
+        s.softness  = HC_CAM_DEF_SOFTNESS;
+        s.rim       = HC_CAM_DEF_RIM;
+        s.center    = HC_CAM_DEF_CENTER;
+        s.ring      = HC_CAM_DEF_RING;
+        s.size      = HC_CAM_DEF_SIZE;
+    }
+
+    return s;
 }
 
 // How much of the pupil the barrel clips at a screen point, and which way it faces: the amount ramps from
@@ -97,14 +92,15 @@ float2 CatEyeAtField(float2 uv, float amount, float start)
     return float2(amt, degrees(atan2(field.y, field.x)));
 }
 
-float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft)
+float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
 {
-    float sides, curvature;
-    ApertureParams(sides, curvature);
+    float sides     = ap.sides;
+    float curvature = ap.curvature;
+    float size      = max(ap.size, 1e-4);
 
     float sector = HC_TAU / sides;
 
-    float radius = length(d) * 2.0 / max(ApertureSize, 1e-4);
+    float radius = length(d) * 2.0 / size;
     float th = atan2(d.y, d.x);
 
     float a = th - sector * floor(th / sector) - 0.5 * sector;
@@ -114,18 +110,18 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft)
 
     float rn = radius / max(edge, 1e-4);
 
-    float soft = clamp(max(ApertureSoftness, pixSoft), 0.002, 0.9);
+    float soft = clamp(max(ap.softness, pixSoft), 0.002, 0.9);
     float mask = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.5 * soft, rn);
 
-    float ring = saturate(ApertureRing);
+    float ring = ap.ring;
     if (ring > 0.001)
         mask *= smoothstep(ring * 0.85, ring + 1e-4, rn);
 
     // Apodization: a narrow bright band at the pupil edge (soap-bubble rim) and a broad center glow, fitted
     // to six measured lens kernels at 5.8% mean profile error. Applied to the mask, so it composes with
     // blades, ring, cat's eye and dispersion for free; both at zero leaves the disc flat and the shader inert.
-    float rim = saturate(ApertureRim);
-    float cen = saturate(ApertureCenter);
+    float rim = ap.rim;
+    float cen = ap.center;
     if (rim > 0.0 || cen > 0.0)
     {
         float band = exp(-(1.0 - rn) * (1.0 - rn) * 100.0);   // exp(-((1-rn)/0.10)^2)
@@ -142,13 +138,13 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft)
         // Offset in pupil radii, from the traced corners: 0.62 is a Helios 44-2 at f/2, 0.85 a Canon RF
         // 85/1.2. The bite falls with pupil area, so stopping down removes it; the clamp keeps the strongest
         // setting short of a sliver.
-        float ap  = ApertureSize / 0.35;
-        float u   = min(0.85 * catEye * ap * ap, 0.90);
+        float apScale = size / 0.35;
+        float u   = min(0.85 * catEye * apScale * apScale, 0.90);
         float ang = radians(catEyeAngle);
-        float2 q  = d * (2.0 / max(ApertureSize, 1e-4)) - float2(cos(ang), sin(ang)) * u;
+        float2 q  = d * (2.0 / size) - float2(cos(ang), sin(ang)) * u;
         // Softer than the blade edge, as the rim is defocused - but only the lens's own softness is amplified
         // by three. A per-tap footprint in that product eats the crescent into a blob.
-        float rimSoft = clamp(max(3.0 * ApertureSoftness, pixSoft), 0.02, 0.35);
+        float rimSoft = clamp(max(3.0 * ap.softness, pixSoft), 0.02, 0.35);
         mask *= 1.0 - smoothstep(1.0 - rimSoft, 1.0 + 0.5 * rimSoft, length(q));
     }
 

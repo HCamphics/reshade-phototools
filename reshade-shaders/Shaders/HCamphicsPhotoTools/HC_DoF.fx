@@ -144,19 +144,8 @@ uniform float AutoFocusIgnoreNear <
     ui_tooltip = "Meters. Skips anything closer, so a first-person weapon cannot pull focus.";
 > = 0.0;
 
-uniform float FocalLength <
-    ui_type = "drag"; ui_min = 8.0; ui_max = 300.0; ui_step = 1.0;
-    ui_category = "Depth of Field";
-    ui_label = "Focal Length";
-    ui_tooltip = "Millimeters. Longer lenses blur the background harder for the same aperture.";
-> = 50.0;
-
-uniform float ApertureNumber <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 32.0; ui_step = 0.1;
-    ui_category = "Depth of Field";
-    ui_label = "Aperture";
-    ui_tooltip = "f-number. Smaller means a faster lens and a wider disc of confusion.";
-> = 2.8;
+// The focal length, the aperture and the pupil shape are published by HC_CameraLink.fx and read through
+// HC_Camera.fxh, so they are not declared here. The CoC law below asks the link for them.
 
 uniform float MaxBlurFar <
     ui_type = "drag"; ui_min = 0.0; ui_max = 64.0; ui_step = 0.5;
@@ -222,26 +211,12 @@ uniform float Anamorphic <
     ui_tooltip = "Stretches the bokeh vertically, like an anamorphic lens. 1 = off.";
 > = 1.0;
 
-uniform float ApertureCatEye <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Bokeh";
-    ui_label = "Cat Eye";
-    ui_tooltip = "How strongly the barrel clips the pupil toward the frame corners. 1 is about 60% round at the corner; 0 = round everywhere.";
-> = 0.5;
-
 uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Longitudinal CA";
     ui_tooltip = "Magenta in front of the focus plane, green behind it, nothing at the plane. 0 = off.";
 > = 0.0;
-
-uniform float CatEyeStart <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 0.9; ui_step = 0.01;
-    ui_category = "Bokeh";
-    ui_label = "Cat Eye Start";
-    ui_tooltip = "Where the barrel starts clipping, between the frame center (0) and the corner (0.9).";
-> = 0.35;
 
 uniform int DebugView <
     ui_type = "combo";
@@ -329,12 +304,12 @@ float FocusPlane()
     return (AutoFocus == 1) ? max(tex2Dfetch(stFocus, int2(0, 0)).r, 1e-3) : max(FocusDistance, 1e-3);
 }
 
-// The CoC law is in HC_Lens.fxh; this binds the shader's uniforms to it.
+// The CoC law is in HC_Lens.fxh; the lens it needs comes from the link.
 // Returns (near radius, far radius) in pixels; only one is non-zero.
 float2 CoCPixels(float2 uv)
 {
     float S1 = FocusPlane();
-    float k  = LensCoCSlopeK(S1, FocalLength, ApertureNumber);
+    float k  = LensCoCSlopeK(S1, HCCam_FocalMm(), HCCam_FNumber());
     float signed_px = LensSignedCoCPixels(LinearDepth(uv), k, S1);
 
     return float2(min(max( signed_px, 0.0), MaxBlurNear),
@@ -500,7 +475,7 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
 
     float prev  = tex2Dfetch(stFocusPrev, int2(0, 0)).r;
     float plane = (AutoFocus == 1) ? max(prev, 1e-3) : max(FocusDistance, 1e-3);
-    float slope = LensCoCSlopeK(plane, FocalLength, ApertureNumber);
+    float slope = LensCoCSlopeK(plane, HCCam_FocalMm(), HCCam_FNumber());
 
     float sumW = 0.0, sumZ = 0.0, minZ = 1e9, sumC = 0.0;
 
@@ -642,8 +617,9 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    float2 cat        = CatEyeAtField(uv, ApertureCatEye, CatEyeStart);
-    float  pupilScale = ApertureSize * 0.5;      // the module puts the pupil edge at |d| = size/2
+    ApertureState pupil = LoadAperture();
+    float2 cat        = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
+    float  pupilScale = pupil.size * 0.5;      // the module puts the pupil edge at |d| = size/2
     // Tap count follows the radius: a wide disc needs more samples to keep its rim smooth.
     // The stretch makes the disc an ellipse, whose area grows with it, so the tap budget grows too -
     // otherwise the long axis is sampled more coarsely than the short one.
@@ -697,7 +673,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float occl = saturate((srad - rr) * 0.5 + 0.5);
 
         // How much of the pupil lets this direction through, including the cat's-eye clip.
-        float  ap = PupilShape(off * rcpR * pupilScale, cat.x, cat.y, pixSoft);
+        float  ap = PupilShape(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
         float  hl = 1.0 + HighlightBoost * saturate(max(sc.r, max(sc.g, sc.b)));
 
         // Longitudinal CA: each channel has its own disc radius, so the three soft edges land at
@@ -932,7 +908,7 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
     nearOut = ns / max(ws, 1e-30);
 }
 
-float4 DoFComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 sharp = SampleSharp(uv);
     float2 coc   = tex2Dlod(sCoC,  float4(uv, 0.0, 0.0)).xy;
@@ -945,9 +921,10 @@ float4 DoFComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
 
     if (DebugView == 3)
     {
-        float2 cat = CatEyeAtField(uv, ApertureCatEye, CatEyeStart);
-        float2 d   = (uv - 0.5) * ApertureSize;
-        return float4(PupilShape(d, cat.x, cat.y, 0.6 * rsqrt((float)TAP_COUNT)).xxx, 1.0);
+        ApertureState pupil = LoadAperture();
+        float2 cat = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
+        float2 d   = (uv - 0.5) * pupil.size;
+        return float4(PupilShape(d, cat.x, cat.y, 0.6 * rsqrt((float)TAP_COUNT), pupil).xxx, 1.0);
     }
 
     // This pixel's own blur. It is only used for the sub-pixel bridge and the upsample's validity
@@ -1015,6 +992,12 @@ float4 DoFComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
 /*==============================================================================
     Technique
 ==============================================================================*/
+
+// The camera-link warning is drawn here, after everything else, so it is visible in every view.
+float4 DoFComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return HCWarn(DoFCompositeInner(vpos, uv), uv);
+}
 
 technique HC_DoF <
     ui_label = "HC Depth of Field";

@@ -40,6 +40,7 @@
 
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
+#include "HC_Camera.fxh"
 #include "HC_Lens.fxh"
 
 // Pixels of fringe at LoCA = 1 for a full-contrast edge. The offsets are clamped to a couple of pixels
@@ -114,21 +115,9 @@ uniform float FocusDistance <
     ui_tooltip = "Match the depth of field; only the Longitudinal modes read it.";
 > = 2.0;
 
-uniform float FocalLength <
-    ui_type = "drag"; ui_min = 8.0; ui_max = 300.0; ui_step = 1.0;
-    ui_category = "Lens";
-    ui_category_closed = true;
-    ui_label = "Focal Length";
-    ui_tooltip = "Match the depth of field; only the Longitudinal fades read it.";
-> = 50.0;
-
-uniform float ApertureNumber <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 32.0; ui_step = 0.1;
-    ui_category = "Lens";
-    ui_category_closed = true;
-    ui_label = "Aperture";
-    ui_tooltip = "Match the depth of field. The Longitudinal fades are gone by f/4.";
-> = 2.8;
+// The focal length and the aperture come from HC_CameraLink.fx through HC_Camera.fxh. Focus stays here:
+// it is a per-frame measurement belonging to the depth of field, and a published copy would have to be
+// written after the effect that measured it.
 
 uniform int DebugView <
     ui_type = "combo";
@@ -163,7 +152,7 @@ float CALuma(float3 c)
 // f/2.8, 0.12 at f/4.
 float CAApertureFade()
 {
-    return pow(saturate(LOCA_REF_FNUMBER / max(ApertureNumber, 1.0)), 2.0);
+    return pow(saturate(LOCA_REF_FNUMBER / max(HCCam_FNumber(), 1.0)), 2.0);
 }
 
 float CADepth(float2 uv)
@@ -176,14 +165,14 @@ float CACoC(float2 uv)
 {
     float S1 = max(FocusDistance, 1e-3);
 
-    return LensSignedCoCPixels(CADepth(uv), LensCoCSlopeK(S1, FocalLength, ApertureNumber), S1);
+    return LensSignedCoCPixels(CADepth(uv), LensCoCSlopeK(S1, HCCam_FocalMm(), HCCam_FNumber()), S1);
 }
 
 /*==============================================================================
     Passes
 ==============================================================================*/
 
-float4 CAColor_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 center = tex2D(ReShade::BackBuffer, uv).rgb;
     float2 t      = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
@@ -270,6 +259,11 @@ float4 CAColor_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 /*==============================================================================
     Technique
 ==============================================================================*/
+
+float4 CAColor_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return HCWarn(CAColorInner(vpos, uv), uv);
+}
 
 technique HC_ChromaticAberration <
     ui_label = "HC Chromatic Aberration";

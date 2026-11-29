@@ -28,9 +28,9 @@
     quarter res keeps that kink inside a four pixel bilinear ramp. Running it per screen pixel would be
     sixteen times the work for detail that cannot be seen.
 
-    Needs no depth and no other effect, and its position in the preset does not matter. It owns its own
-    copy of the aperture controls, which should be set to match the bloom's and the depth of field's -
-    they are separate compilations, so nothing can share them without an add-on.
+    Needs no depth and no other effect, and its position in the preset does not matter. The lens it reads -
+    focal length, aperture, exit pupil factor, cat's eye, pupil shape - is published by HC_CameraLink.fx,
+    so there is nothing here to keep in agreement with the other effects by hand.
 
     The attenuation is a light quantity, so it is applied in linear light: the back buffer is converted
     from sRGB, multiplied, and converted back. That assumes an sRGB-encoded back buffer, which is every
@@ -72,47 +72,10 @@
 ==============================================================================*/
 
 
-uniform float FocalLength <
-    ui_type = "drag"; ui_min = 8.0; ui_max = 300.0; ui_step = 1.0;
-    ui_category = "Lens";
-    ui_label = "Focal Length";
-    ui_tooltip = "Millimeters. Sets the natural falloff: 20 mm loses 2.2 EV at the corners, 135 mm loses 0.07.";
-> = 50.0;
-
-uniform float ApertureNumber <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 32.0; ui_step = 0.1;
-    ui_category = "Lens";
-    ui_label = "Aperture";
-    ui_tooltip = "f-number. Closing the iris shrinks the pupil inside the rims, so the mechanical loss fades.";
-> = 2.8;
-
-uniform float MaxAperture <
-    ui_type = "drag"; ui_min = 0.95; ui_max = 8.0; ui_step = 0.05;
-    ui_category = "Lens";
-    ui_label = "Max Aperture";
-    ui_tooltip = "The lens's widest stop: how far the pupil has closed at the current aperture.";
-> = 1.4;
-
-uniform float ExitPupilFactor <
-    ui_type = "drag"; ui_min = 0.3; ui_max = 1.5; ui_step = 0.01;
-    ui_category = "Lens";
-    ui_label = "Exit Pupil Factor";
-    ui_tooltip = "Scales the chief-ray angle: below 1 flattens a retrofocus wide-angle, as real ones are.";
-> = 1.0;
-
-uniform float ApertureCatEye <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Vignette";
-    ui_label = "Cat Eye";
-    ui_tooltip = "How strongly the barrel clips the corners. Match the bloom's and the depth of field's.";
-> = 0.5;
-
-uniform float CatEyeStart <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 0.9; ui_step = 0.01;
-    ui_category = "Vignette";
-    ui_label = "Cat Eye Start";
-    ui_tooltip = "Where the clip starts, between the frame center (0) and the corner (0.9).";
-> = 0.35;
+// The lens - focal length, aperture, exit pupil factor, cat eye - comes from HC_CameraLink.fx through
+// HC_Camera.fxh. Until this moved, the vignette carried its own copies, and its Aperture control was
+// never read by anything: the pupil geometry it needs lives in the aperture module, which takes its own
+// settings from the link.
 
 uniform float NaturalFalloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -173,7 +136,7 @@ float3 LinearToSRGB3(float3 c)
 // the only way to flatten a retrofocus design without moving its lens elements.
 float NaturalTransmission(float2 uv)
 {
-    float t = length(FieldMm(uv)) * ExitPupilFactor / max(FocalLength, 1e-3);
+    float t = length(FieldMm(uv)) * HCCam_ExitPupilFactor() / max(HCCam_FocalMm(), 1e-3);
     float c = 1.0 / (1.0 + t * t);
 
     return c * c;
@@ -184,8 +147,9 @@ float NaturalTransmission(float2 uv)
 // curvature, softness, apodization and the ring come along free because it is the module's own mask.
 float MechanicalTransmission(float2 uv)
 {
-    float2 cat  = CatEyeAtField(uv, ApertureCatEye, CatEyeStart);
-    float  R    = ApertureSize * 0.5;                 // the module puts the pupil edge at |d| = size/2
+    ApertureState pupil = LoadAperture();
+    float2 cat  = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
+    float  R    = pupil.size * 0.5;                   // the module puts the pupil edge at |d| = size/2
     float  soft = 0.6 * rsqrt((float)LENS_TAPS);      // half the tap spacing, so the rim cannot alias
 
     // Rotate the spiral per point: a fixed one would print its own sampling rings into a field that is
@@ -205,8 +169,8 @@ float MechanicalTransmission(float2 uv)
         dir = float2(dir.x * COS_GA - dir.y * SIN_GA,
                      dir.x * SIN_GA + dir.y * COS_GA);
 
-        clipped += PupilShape(p, cat.x, cat.y, soft);
-        open    += PupilShape(p, 0.0,   cat.y, soft);
+        clipped += PupilShape(p, cat.x, cat.y, soft, pupil);
+        open    += PupilShape(p, 0.0,   cat.y, soft, pupil);
     }
 
     return saturate(clipped / max(open, 1e-6));
@@ -259,7 +223,7 @@ void LensTransmission_CS(uint3 tid : SV_DispatchThreadID)
     tex2Dstore(stLensT, int2(tid.xy), float4(t, mech, nat, 1.0));
 }
 
-float4 LensComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 LensCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 color = tex2D(ReShade::BackBuffer, uv).rgb;
     float4 lens   = tex2Dlod(sLensT, float4(uv, 0.0, 0.0));
@@ -287,9 +251,14 @@ float4 LensComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     Technique
 ==============================================================================*/
 
+float4 LensComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return HCWarn(LensCompositeInner(vpos, uv), uv);
+}
+
 technique HC_LensVignette <
     ui_label = "HC Lens Vignette";
-    ui_tooltip = "Corner falloff from the focal length and the aperture: cos^4, plus the barrel clipping the pupil.\n\nReads the same aperture module as the bloom and the depth of field, so match their Aperture controls.";
+    ui_tooltip = "Corner falloff from the focal length and the aperture: cos^4, plus the barrel clipping the pupil.\n\nThe lens comes from HC Camera Link, so the corners stop clipping at the same stop the bokeh goes round.";
 >
 {
     pass LensTransmission { ComputeShader = LensTransmission_CS<8, 8, 1>; DispatchSizeX = (LENS_W + 7) / 8; DispatchSizeY = (LENS_H + 7) / 8; DispatchSizeZ = 1; }

@@ -278,6 +278,10 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     float  soft = 0.6 * rsqrt(8.0);
     float3 sum  = 0.0;
 
+    // One read for the whole cluster: the pupil cannot change between taps, and this loop is 8 taps per
+    // ghost.
+    ApertureState pupil = LoadAperture();
+
     [unroll]
     for (int k = 0; k < GHOST_COUNT_MAX; ++k)
     {
@@ -291,11 +295,11 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
             float  t   = ((float)j + 0.5) / 8.0;
             float  ang = (float)j * 2.39996323;
             float2 dir = float2(cos(ang), sin(ang)) * sqrt(t);
-            float2 qp  = dir * (ApertureSize * 0.5);      // pupil space: reaches the edge, so the mask has shape
+            float2 qp  = dir * (pupil.size * 0.5);        // pupil space: reaches the edge, so the mask has shape
             float2 quv = dir * GHOST_BLOB;                // screen space: the cluster one ghost is made of
 
             float2 guv = saturate(0.5 + d0 * s + quv);
-            float  ap  = PupilShape(qp, 0.0, 0.0, soft);
+            float  ap  = PupilShape(qp, 0.0, 0.0, soft, pupil);
 
             blob += tex2Dlod(sFlareBright, float4(guv, 0.0, 0.0)).rgb * ap;
             wsum += ap;
@@ -311,7 +315,7 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     tex2Dstore(stGhosts, int2(tid.xy), float4(sum, 1.0));
 }
 
-float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 scene  = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
     float3 streak = tex2Dlod(sStreakV, float4(uv, 0.0, 0.0)).rgb;
@@ -336,6 +340,11 @@ float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 /*==============================================================================
     Technique
 ==============================================================================*/
+
+float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return HCWarn(FlareCompositeInner(vpos, uv), uv);
+}
 
 technique HC_LensFlare <
     ui_label = "HC Lens Flare";

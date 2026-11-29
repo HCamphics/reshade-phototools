@@ -49,6 +49,8 @@
 
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
+// Both kernel modes draw the camera-link warning, so this is not inside the aperture branch.
+#include "HC_Camera.fxh"
 
 /*==============================================================================
     Preprocessor settings
@@ -276,15 +278,10 @@ uniform int KernelFile <
 #endif
 
 #if KERNEL_MODE == 1
-// Aperture shape controls and the pupil function live in the shared module, so the depth-of-field
-// effect evaluates exactly the same aperture this bake uses.
+// The aperture shape and the pupil function live in the shared module, so the depth of field, the
+// vignette and the flare evaluate exactly the aperture this bake uses. The shape's controls are
+// published by HC_CameraLink.fx; only the bake-specific ones are left here.
 #include "HC_Aperture.fxh"
-uniform float ApertureCatEye <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Aperture";
-    ui_label = "Cat Eye";
-    ui_tooltip = "Cat's-eye pupils, as a fast lens gives at the frame corners. 1 is about 60% round; stopping down removes it. 0 = round.";
-> = 0.0;
 
 uniform float ApertureCatEyeAngle <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0;
@@ -671,11 +668,12 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 
 
 
-// The bloom's entry point: same maths, with its own pixel-softness floor from the bake grid.
-float ApertureMask(float2 d)
+// The bloom's entry point: same maths, with its own pixel-softness floor from the bake grid. The cat's
+// eye is passed rather than read because this runs four times per bake texel.
+float ApertureMask(float2 d, float catEye, ApertureState pupil)
 {
-    return PupilShape(d, ApertureCatEye, ApertureCatEyeAngle,
-                      3.0 / max(ApertureSize * (float)FFT_SIZE, 1.0));
+    return PupilShape(d, catEye, ApertureCatEyeAngle,
+                      3.0 / max(pupil.size * (float)FFT_SIZE, 1.0), pupil);
 }
 
 /*==============================================================================
@@ -685,19 +683,24 @@ float ApertureMask(float2 d)
 
 float BakeSignature()
 {
+    // The pupil state is read here rather than passed in: this is called once per thread in the bake
+    // passes, which only run on a bake frame, and five cached texel reads do not register against an FFT
+    // that just rewrote a 512x512 grid.
+    ApertureState pupil = LoadAperture();
+
     // Every term is normalized to its slider range first, so the accumulator stays in [0, 1] and a
     // single-step change is always far above the comparison tolerance.
     float s = 0.5;
-    s = HashStep(s, (float)ApertureSides / 32.0);
-    s = HashStep(s, ApertureBladeCurvature);
-    s = HashStep(s, ApertureSoftness / 0.9);
-    s = HashStep(s, ApertureRim);
-    s = HashStep(s, ApertureCenter);
-    s = HashStep(s, ApertureRing / 0.95);
-    s = HashStep(s, ApertureCatEye);
+    s = HashStep(s, pupil.sides / 32.0);
+    s = HashStep(s, pupil.curvature);
+    s = HashStep(s, pupil.softness / 0.9);
+    s = HashStep(s, pupil.rim);
+    s = HashStep(s, pupil.center);
+    s = HashStep(s, pupil.ring / 0.95);
+    s = HashStep(s, HCCam_CatEye());
     s = HashStep(s, (ApertureCatEyeAngle + 180.0) / 360.0);
     s = HashStep(s, ApertureDispersion / 0.5);
-    s = HashStep(s, ApertureSize / 0.6);
+    s = HashStep(s, pupil.size / 0.6);
     s = HashStep(s, ApertureBeamGain / 8.0);
 
     s = HashStep(s, LensDirtStrength);
@@ -1197,12 +1200,17 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     int2 p = int2((int)dtid.x, (int)dtid.y);
     float2 d = ((float2)p + 0.5) * RCP_BAKE_SIZE - 0.5;
 
+    // Once for the whole texel: the pupil is a lens property, and the mask below is evaluated four times.
+    ApertureState pupil = LoadAperture();
+    float catEye = HCCam_CatEye();
+
     float dirt = 1.0;
     if (LensDirtStrength > 0.0)
     {
 
         float  tiling = max(LensDirtTiling, 0.05);
         float2 duv;
+        float  pupilSize = max(pupil.size, 1e-4);
 
         if (tiling > 1.0)
         {
@@ -1210,7 +1218,7 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
             // Give each tile its own hashed offset and quarter turn instead: the dust is sparse on a
             // clean field, so the boundary between two unrelated tiles reads as a fresh patch of
             // dirt rather than as a seam, and the repeat is gone. One hash per bake texel.
-            float2 tiled = d / max(ApertureSize, 1e-4) * tiling + 0.5;
+            float2 tiled = d / pupilSize * tiling + 0.5;
             float2 cell  = floor(tiled);
             float2 f     = frac(tiled) - 0.5;
 
@@ -1226,7 +1234,7 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
         }
         else
         {
-            duv = d / max(ApertureSize, 1e-4) * tiling + 0.5;
+            duv = d / pupilSize * tiling + 0.5;
         }
 
         float dust = Luminance(tex2Dlod(sLensDirt, float4(duv, 0.0, 0.0)).rgb);
@@ -1240,12 +1248,12 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float2 dC = d + float2(-o.x,  o.y);
     float2 dD = d + float2( o.x,  o.y);
 
-    float mR = (ApertureMask(dA) + ApertureMask(dB)
-              + ApertureMask(dC) + ApertureMask(dD)) * 0.25 * dirt;
-    float mG = (ApertureMask(dA) + ApertureMask(dB)
-              + ApertureMask(dC) + ApertureMask(dD)) * 0.25 * dirt;
-    float mB = (ApertureMask(dA) + ApertureMask(dB)
-              + ApertureMask(dC) + ApertureMask(dD)) * 0.25 * dirt;
+    float mR = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
+    float mG = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
+    float mB = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
 
     tex2Dstore(stBakeA, p, float4(mR, 0.0, mG, 0.0));
 
@@ -1750,7 +1758,7 @@ float3 GlareAt(float2 uv)
           + tex2Dlod(sGlare3, float4(uv, 0.0, 0.0)).rgb * w3) / ws;
 }
 
-void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o : SV_Target0)
+void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o : SV_Target0)
 {
     float3 scene = SceneLinear(uv);
 
@@ -1932,6 +1940,13 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
     Passes
 ==============================================================================*/
 
+
+void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o : SV_Target0)
+{
+    float4 c;
+    CompositeInner(vpos, uv, c);
+    o = HCWarn(c, uv);
+}
 
 technique TECHNIQUE_NAME <
     ui_label = TECHNIQUE_LABEL;
