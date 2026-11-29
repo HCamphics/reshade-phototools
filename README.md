@@ -1,4 +1,4 @@
-# reshade phototools
+# ReShade phototools
 
 Shaders for in-game photography: a physically shaped FFT bloom and a matching depth of field, both
 driven by the same lens aperture.
@@ -12,10 +12,11 @@ driven by the same lens aperture.
 | `HC_FFTBloom_Aperture.fx` | FFT bloom, point spread function baked from the aperture controls | compute shaders |
 | `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | scatter-as-gather depth of field through the same aperture | compute shaders, game depth buffer |
-| `HC_LensVignette` | physically accurate vignette | compute shaders, game depth buffer |
-| `HC_ChromaticAberration` | physically accurate chromatic aberration | compute shaders, game depth buffer |
+| `HC_LensVignette.fx` | physically accurate vignette | compute shaders |
+| `HC_ChromaticAberration.fx` | physically accurate chromatic aberration | compute shaders, game depth buffer for the LoCA modes |
 
-All share dynamic physical aperture and camera models.
+All effects share one dynamic aperture and camera model, and the three lens effects share `HC_Lens.fxh`,
+so the vignette, depth of field and chromatic aberration agree on where the frame corner is.
 
 ## Requirements
 
