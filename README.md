@@ -1,7 +1,8 @@
 # ReShade phototools
 
-Shaders for in-game photography: a physically shaped FFT bloom and a matching depth of field, both
-driven by the same lens aperture.
+Shaders for in-game photography that are mostly physically based. Artistic control is also important to me as much as realism is, but you can ignore artistic options have a (hopefully) entirely physically based camera effect emulation suite. 
+
+planned/future ideas of mine: Addon to unify camera settings into one and allow for camera presets/replication of existing cams. Ways of finding which specific camera settings games use (not sure how i would even go about doing this, will research?). HDR pipeline (not sure if this will even work due to hdr kinda having weird stuff when it comes to image effects and has to wait for me to get an hdr monitor). Volumetric fog shader, i think this is a big one which will take alot of work to do, but i have ideas on implementation. Possible film/digital camera color and grain emulation, not sure if ill do this since there's existing shaders that do this pretty well, probably only if i want to model specific hardware outside the bounds of those.
 
 <!-- TODO: screenshots -->
 
@@ -9,11 +10,12 @@ driven by the same lens aperture.
 
 | shader | what it is | needs |
 |---|---|---|
-| `HC_FFTBloom_Aperture.fx` | FFT bloom, point spread function baked from the aperture controls | compute shaders |
+| `HC_FFTBloom_Aperture.fx` | Physically based FFT bloom  | compute shaders |
 | `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
-| `HC_DoF.fx` | scatter-as-gather depth of field through the same aperture | compute shaders, game depth buffer |
+| `HC_DoF.fx` | scatter-as-gather physically based depth of field | compute shaders, game depth buffer |
 | `HC_LensVignette.fx` | physically accurate vignette | compute shaders |
 | `HC_ChromaticAberration.fx` | physically accurate chromatic aberration | compute shaders, game depth buffer for the LoCA modes |
+| `HC_LensFlare.fx` | physically accurate lens flare | compute shaders|
 
 All effects share one dynamic aperture and camera model, and the three lens effects share `HC_Lens.fxh`,
 so the vignette, depth of field and chromatic aberration agree on where the frame corner is.
@@ -22,7 +24,6 @@ so the vignette, depth of field and chromatic aberration agree on where the fram
 
 - ReShade 6.8 or newer.
 - Any API with compute shader support: D3D11, D3D12, Vulkan, OpenGL 4.3+.
-- `HC_DoF.fx` also needs a readable depth buffer.
 
 ## Install
 
@@ -37,5 +38,4 @@ and all modifications to generated code.
 
 ## Credits
 
-Every reference this project used - optics and depth of field, denoising, the FFT bloom work, lens dust,
-color handling and tooling - is listed in [CREDITS.md](CREDITS.md).
+Every reference this project used is listed in [CREDITS.md](CREDITS.md).
