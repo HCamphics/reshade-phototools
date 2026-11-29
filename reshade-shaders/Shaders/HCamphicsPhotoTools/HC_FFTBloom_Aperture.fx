@@ -5,17 +5,17 @@
 
     Author:  HCamphics
     Repo:    https://github.com/HCamphics/reshade-phototools
-    Licence: CC BY-NC 4.0 - see LICENSE in the repository root.
+    License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
     Same core as HC_FFTBloom.fx - HC_FFTBloom_Common.fxh holds the full pipeline. Here the PSF comes
     from the pupil in HC_Aperture.fxh, so blades, apodization, cat's eye, dispersion, beam emphasis and
     lens dust all reach it. The bake only does work when one of those controls changes:
 
         BakeAperture  pupil and dust -> PSF field
-        DustSum       normalise the dust map
+        DustSum       normalize the dust map
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
-        BakeCommit    energy and phase normalisation, stores the signature
+        BakeCommit    energy and phase normalization, stores the signature
         KernelSum     energy and statistics
         KernelFFTX/Y  transform the kernel
         KernelCommit

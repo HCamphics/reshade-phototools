@@ -6,7 +6,7 @@
 
     Author:  HCamphics
     Repo:    https://github.com/HCamphics/reshade-phototools
-    Licence: CC BY-NC 4.0 - see LICENSE in the repository root.
+    License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
     Two effects share this file and differ only in where the point spread function comes from:
 
@@ -17,13 +17,13 @@
 
         once per kernel change
         BakeAperture  pupil and dust -> PSF field             (KERNEL_MODE 1 only)
-        DustSum       normalise the dust map
+        DustSum       normalize the dust map
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
-        BakeCommit    energy and phase normalisation, store the signature
+        BakeCommit    energy and phase normalization, store the signature
         KernelSum     energy and statistics
         KernelFFTX/Y  transform the kernel
-        KernelCommit  store it with the same normalisation
+        KernelCommit  store it with the same normalization
 
         every frame
         ImageFFTX     rows -> spectrum; red and green share one complex transform
@@ -128,7 +128,7 @@
 // The per-frame spectra carry no kernel detail and are re-read four times a frame, so they are half
 // float by default: half the bandwidth on the passes that dominate the cost. The kernel and bake
 // textures keep full precision - the dust wing sits about 1e-5 down the kernel's own energy, which 16
-// bits would quantise away.
+// bits would quantize away.
 #ifndef IMAGE_16F
     #define IMAGE_16F 1
 #endif
@@ -273,14 +273,14 @@ uniform float ApertureDispersion <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.005;
     ui_category = "Aperture";
     ui_label = "Dispersion";
-    ui_tooltip = "Splits the pupil radius per colour so rays fan into a spectrum. 0 = no colour; 0.1-0.2 is a visible rainbow.";
+    ui_tooltip = "Splits the pupil radius per color so rays fan into a spectrum. 0 = no color; 0.1-0.2 is a visible rainbow.";
 > = 0.12;
 
 uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Aperture";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. 2 puts them near 0.5% of the core; 3+ turns the tail into grey haze.";
+    ui_tooltip = "Lifts the diffraction rays out of the black. 2 puts them near 0.5% of the core; 3+ turns the tail into gray haze.";
 > = 2.0;
 #endif
 
@@ -288,17 +288,17 @@ uniform float3 BloomTint <
     ui_type = "color";
     ui_category = "Color";
     ui_label = "Tint";
-    ui_tooltip = "Colours the glow. White keeps the kernel's own chromatic diffraction intact.";
+    ui_tooltip = "Colors the glow. White keeps the kernel's own chromatic diffraction intact.";
 > = float3(1.0, 1.0, 1.0);
 
 // Post-processing of the finished kernel, so it sits next to Tint rather than with the controls that
-// shape the pupil. Per channel: dispersion gives the kernel its colour, and a grey Levels curve does
+// shape the pupil. Per channel: dispersion gives the kernel its color, and a gray Levels curve does
 // not flatten that - it moves each channel on its own, so saturation shifts as it does on a photo.
 uniform float KernelDehaze <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Kernel Dehaze";
-    ui_tooltip = "Deepens the kernel with a Photoshop Levels midtone pull, per channel, so colour survives. Artistic. 0 = off.";
+    ui_tooltip = "Deepens the kernel with a Photoshop Levels midtone pull, per channel, so color survives. Artistic. 0 = off.";
 > = 0.0;
 
 #if KERNEL_MODE == 1
@@ -365,7 +365,7 @@ storage2D stKernelEnergy { Texture = TexKernelEnergy; };
 
 // The signature lives in its own 1x1 texture so no pass ever reads a texel it also writes.
 // Having KernelFFTYCS read TexKernelEnergy and write it back in the same pass is undefined
-// behaviour in D3D11 (the SRV is bound alongside the UAV) and zeroed energy and peak under
+// behavior in D3D11 (the SRV is bound alongside the UAV) and zeroed energy and peak under
 // DXVK, which made the whole bloom composite multiply by zero.
 texture TexKernelState  { Width = 1; Height = 1; Format = RGBA32F; };
 sampler sKernelState    { Texture = TexKernelState; };
@@ -635,14 +635,14 @@ float ApertureMask(float2 d)
 
 float BakeSignature()
 {
-    // Every term is normalised to its slider range first, so the accumulator stays in [0, 1] and a
+    // Every term is normalized to its slider range first, so the accumulator stays in [0, 1] and a
     // single-step change is always far above the comparison tolerance.
     float s = 0.5;
     s = HashStep(s, (float)ApertureSides / 32.0);
     s = HashStep(s, ApertureBladeCurvature);
     s = HashStep(s, ApertureSoftness / 0.9);
     s = HashStep(s, ApertureRim);
-    s = HashStep(s, ApertureCentre);
+    s = HashStep(s, ApertureCenter);
     s = HashStep(s, ApertureRing / 0.95);
     s = HashStep(s, ApertureCatEye);
     s = HashStep(s, (ApertureCatEyeAngle + 180.0) / 360.0);
@@ -713,8 +713,8 @@ float LevelsMidtone(float u, float midtone)
 
 // The kernel is convolved in linear light, but Levels is a curve pulled on a display-encoded image
 // - which is also exactly what the DDS kernels are. Convert, curve, convert back; with Kernel Dehaze at 0
-// none of this runs and SampleKernel is unchanged. Applied per channel, so the colour the dispersion
-// bake put in the kernel is preserved as colour (each channel moves by a different amount) instead of
+// none of this runs and SampleKernel is unchanged. Applied per channel, so the color the dispersion
+// bake put in the kernel is preserved as color (each channel moves by a different amount) instead of
 // being flattened to a single luminance curve.
 float3 DehazeKernel(float3 k)
 {
@@ -1358,7 +1358,7 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     if (LensDirtScatter > 0.0)
     {
         float blocked = saturate(tex2Dfetch(stDustMean, int2(0, 0)).x);
-        float r2   = dot(dC, dC) * 4.0;                    // 0 centre, 1 mid-edge, 2 corner
+        float r2   = dot(dC, dC) * 4.0;                    // 0 center, 1 mid-edge, 2 corner
         float wing = 1.0 / (1.0 + 18.0 * r2) + 0.15;
         psf += (LensDirtScatter * blocked * 1.3e-5 * wing).xxx;
     }
@@ -1660,13 +1660,13 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
     else if (DebugView == 3)
     {
         // Pupil and kernel side by side. Each half is a square window in kernel space, so the
-        // frame's aspect cannot stretch the pattern; both are normalised to their own peak and
+        // frame's aspect cannot stretch the pattern; both are normalized to their own peak and
         // never apply artistic controls (Beam Emphasis), or the view cannot be trusted.
         float2 px     = uv * float2(BUFFER_WIDTH, BUFFER_HEIGHT);
         float  side   = min(BUFFER_WIDTH * 0.5, BUFFER_HEIGHT);
         bool   right  = uv.x >= 0.5;
-        float2 centre = float2(right ? BUFFER_WIDTH * 0.75 : BUFFER_WIDTH * 0.25, BUFFER_HEIGHT * 0.5);
-        float2 k      = (px - centre) / side + 0.5;
+        float2 center = float2(right ? BUFFER_WIDTH * 0.75 : BUFFER_WIDTH * 0.25, BUFFER_HEIGHT * 0.5);
+        float2 k      = (px - center) / side + 0.5;
         float  inside = (k.x >= 0.0 && k.x <= 1.0 && k.y >= 0.0 && k.y <= 1.0) ? 1.0 : 0.0;
 
         float3 v = float3(0.0, 0.0, 0.0);
@@ -1681,7 +1681,7 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
         }
         else
         {
-            // The bake stores the per-channel aperture mask, so dispersion shows up here as colour.
+            // The bake stores the per-channel aperture mask, so dispersion shows up here as color.
             v = saturate(tex2Dlod(sPupil, float4(k, 0.0, 0.0)).rgb);
         }
 #else
@@ -1697,8 +1697,8 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
     }
     else if (DebugView == 4)
     {
-        // Normalised to its own DC, so black means "the spectrum is empty" rather than "the numbers
-        // are small": an unnormalised view reads as a dead pipeline even when it is working.
+        // Normalized to its own DC, so black means "the spectrum is empty" rather than "the numbers
+        // are small": an unnormalized view reads as a dead pipeline even when it is working.
         float  m  = length(tex2D(sImageA, uv).xy) + length(tex2D(sImageA, uv).zw)
                   + length(tex2D(sImageB, uv).xy);
         float4 a0 = tex2Dlod(sImageA, float4(0.001, 0.001, 0.0, 0.0));
