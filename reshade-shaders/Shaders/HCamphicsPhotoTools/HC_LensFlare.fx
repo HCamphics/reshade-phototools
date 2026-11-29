@@ -54,11 +54,11 @@
 #define GHOST_BLOB 0.06
 
 uniform float Threshold <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 8.0; ui_step = 0.01;
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Threshold";
-    ui_tooltip = "Luminance a pixel needs before it flares. Keep it above the brightest surface, or walls will flare.";
-> = 1.0;
+    ui_tooltip = "Linear luminance a pixel needs before it flares, so 0.3 is a bright surface and anything above 1 is HDR only. Walls will flare if this is too low.";
+> = 0.3;
 
 uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;

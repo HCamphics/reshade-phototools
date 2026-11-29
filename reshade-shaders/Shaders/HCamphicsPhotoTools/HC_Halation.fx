@@ -48,11 +48,11 @@ uniform float Amount <
 > = 0.6;
 
 uniform float Threshold <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 4.0; ui_step = 0.01;
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Threshold";
-    ui_tooltip = "Linear luminance a pixel needs before it reflects. 1.0 catches only what is above display white, which is what a real backing sees.";
-> = 1.0;
+    ui_tooltip = "Linear luminance a pixel needs before it reflects. The halo reaches full strength at twice this, so keep it under 0.5 or an SDR frame never reflects.";
+> = 0.35;
 
 uniform float Radius <
     ui_type = "drag"; ui_min = 0.1; ui_max = 4.0; ui_step = 0.01;
