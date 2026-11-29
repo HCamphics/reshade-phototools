@@ -2,7 +2,7 @@
 
 Shaders for in-game photography that are mostly physically based. Artistic control is also important to me as much as realism is, but you can ignore artistic options have a (hopefully) entirely physically based camera effect emulation suite. 
 
-planned/future ideas of mine: Lens and camera presets are in now, published by `HC_CameraLink.fx` (an addon is still the only way to *author* presets without editing shader source, and the only way to move another effect's sliders). Ways of finding which specific camera settings games use (not sure how i would even go about doing this, will research?). HDR pipeline (not sure if this will even work due to hdr kinda having weird stuff when it comes to image effects and has to wait for me to get an hdr monitor). Volumetric fog shader, i think this is a big one which will take alot of work to do, but i have ideas on implementation. Possible film/digital camera color and grain emulation, not sure if ill do this since there's existing shaders that do this pretty well, probably only if i want to model specific hardware outside the bounds of those.
+planned/future ideas of mine: Lens and camera presets are in now, published by `HC_CameraLink.fx` (an addon is still the only way to *author* presets without editing shader source, and the only way to move another effect's sliders). Ways of finding which specific camera settings games use (not sure how i would even go about doing this, will research?). HDR pipeline (not sure if this will even work due to hdr kinda having weird stuff when it comes to image effects and has to wait for me to get an hdr monitor). Volumetric fog shader, i think this is a big one which will take alot of work to do, but i have ideas on implementation. Possible film/digital camera color and grain emulation, not sure if ill do this since there's existing shaders that do this pretty well, probably only if i want to model specific hardware outside the bounds of those. Possible image mastering/grading shader, not exactly fitting with the camera emulation theme, but its the next logical step.
 
 <!-- TODO: screenshots -->
 
@@ -27,6 +27,7 @@ longer have those controls. If its technique is off, or the file is not installe
 every effect falls back to a fixed 50 mm f/2.8 with six straight blades, and every HC effect paints
 `Textures/RequirementWarning.png` over the frame at 75% opacity, stretched to fill it, until the link reports
 in.
+
 - **Put `HC Camera Link` above the other HC effects.** 
 - **`Lens Preset` overrides the sliders.** 
 
