@@ -40,6 +40,8 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Camera.fxh"
+// For the analytic fold and ApertureState: the link bakes what the other effects then read.
+#include "HC_Aperture.fxh"
 
 /*==============================================================================
     UI uniforms
@@ -47,10 +49,10 @@
 
 uniform int LensPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Helios 44-2\0RF 85 1.2\0Wide Zoom 18\0";
+    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
-    ui_tooltip = "Publishes a measured lens instead of the controls below. Anything other than Manual ignores the Lens and Aperture controls.";
+    ui_tooltip = "Publishes a measured lens instead of the controls below. Anything other than Manual ignores the Lens and Aperture controls except Edge Softness, which is a bake quality rather than an optical one.";
 > = 0;
 
 uniform float FocalLength <
@@ -144,6 +146,30 @@ uniform float ApertureSize <
     ui_tooltip = "Pupil size on the grid. Smaller means a wider glow, like stopping down; below 0.2 it aliases. 0.35-0.5 is clean.";
 > = 0.35;
 
+// Dust lives here because it is part of the pupil: baked into the shared field, it dims the bloom's PSF, the
+// depth of field's bokeh and the flare's ghosts together instead of being a bloom-only feature with three
+// separate implementations.
+uniform float LensDirtStrength <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Lens Dirt";
+    ui_label = "Lens Dirt";
+    ui_tooltip = "How strongly the dust map dims the pupil. With Dust Scatter up in the bloom, the blocked light returns as glare. 0 = clean lens.";
+> = 0.0;
+
+uniform float LensDirtGain <
+    ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.1;
+    ui_category = "Lens Dirt";
+    ui_label = "Dust Gain";
+    ui_tooltip = "Brightens the dust map before it dims the pupil. 4 keeps the clean field clear and darkens only the specks.";
+> = 4.0;
+
+uniform float LensDirtTiling <
+    ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.05;
+    ui_category = "Lens Dirt";
+    ui_label = "Dust Tiling";
+    ui_tooltip = "Repeats the dust map. Above 1 each tile is shuffled so the repeat is hidden; 1 is one continuous pattern.";
+> = 1.0;
+
 /*==============================================================================
     Preset table
 
@@ -154,21 +180,169 @@ uniform float ApertureSize <
         B = clip start, blade count, blade curvature, pupil size
 ==============================================================================*/
 
-static const float4 HC_PROFILE_A[4] =
+// Lens presets. [PATENT] where the review cites a prescription, [SPEC] where the figure comes from the
+// mechanical datasheet, and the cat-eye amounts are the ones fitted to the traced corners earlier: 0.62 is a
+// Helios 44-2 at f/2 and 0.85 an RF 85/1.2, which is cat eye 0.73 and 1.0 here because the clip scales with the
+// square of the pupil. Row 0 is Manual and is never read.
+static const int HC_PROFILE_ROWS = 9;
+
+static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 {
-    float4(50.0, 2.8, 1.4, 0.50),   // Manual: placeholder, never read
-    float4(58.0, 2.0, 2.0, 0.73),   // Helios 44-2 58 mm f/2
-    float4(85.0, 1.2, 1.2, 1.00),   // RF 85 mm f/1.2
-    float4(18.0, 3.5, 3.5, 0.40)    // Wide zoom at its short end
+    float4(50.0, 2.8, 1.4, 0.50),   // Manual
+    float4(58.0, 2.0, 2.0, 0.73),   // Helios 44-2 58/2      double-Gauss, 6 straight blades
+    float4(35.0, 1.4, 1.4, 0.55),   // Summilux-M 35/1.4     short flange, heavy off-axis clipping
+    float4(58.0, 1.2, 1.2, 0.85),   // Noct-Nikkor 58/1.2    wide-open barrel bite, coma-corrected field
+    float4(50.0, 1.4, 1.4, 0.60),   // Planar 50/1.4         double-Gauss, strong wide-open LoCA
+    float4(50.0, 1.2, 1.2, 0.80),   // RF 50/1.2L            eight to ten curved blades
+    float4(85.0, 1.2, 1.2, 1.00),   // RF 85/1.2             the other traced corner
+    float4(40.0, 3.5, 3.5, 0.45),   // Cooke Triplet 40/3.5  three elements, strong field curvature
+    float4(18.0, 3.5, 3.5, 0.40)    // Wide zoom, short end
 };
 
-static const float4 HC_PROFILE_B[4] =
+static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
 {
-    float4(0.35,  6.0, 0.00, 0.35), // Manual: placeholder, never read
+    float4(0.35,  6.0, 0.00, 0.35), // Manual
     float4(0.35,  6.0, 0.00, 0.35), // six straight blades
-    float4(0.30,  9.0, 0.55, 0.35), // nine rounded blades
-    float4(0.50,  7.0, 0.30, 0.35)  // seven blades, partly rounded
+    float4(0.45,  9.0, 0.25, 0.35), // rounded, clips from mid-field
+    float4(0.30,  7.0, 0.00, 0.35), // seven straight blades, early clip
+    float4(0.40,  6.0, 0.20, 0.35), // six, slightly rounded
+    float4(0.30, 10.0, 0.60, 0.35), // ten, well rounded
+    float4(0.30,  9.0, 0.55, 0.35), // nine rounded
+    float4(0.50,  5.0, 0.00, 0.35), // three to five blades, late clip
+    float4(0.50,  7.0, 0.30, 0.35)  // seven, partly rounded
 };
+
+// exit pupil factor, soap-bubble rim, hot center, ring. The exit pupil is what sets the natural cos^4 falloff:
+// a symmetric double-Gauss sits close to the image plane and loses corners fast, a retrofocus wide-angle holds
+// its pupil far out and loses little. The apodization is each design's spherical-aberration signature - a fast
+// vintage prime has a bright rim wide open, a well-corrected modern one is flat with a trace of ring.
+static const float4 HC_PROFILE_C[HC_PROFILE_ROWS] =
+{
+    float4(1.00, 0.00, 0.00, 0.00), // Manual
+    float4(0.90, 0.15, 0.00, 0.00), // Helios 44-2      symmetric, corners fall away early
+    float4(0.95, 0.10, 0.00, 0.05), // Summilux 35      aspheric, mild rim, hint of ring
+    float4(1.00, 0.25, 0.10, 0.00), // Noct 58          undercorrected wide open
+    float4(1.00, 0.15, 0.00, 0.00), // Planar 50        classic Gauss rim
+    float4(1.05, 0.05, 0.00, 0.10), // RF 50/1.2L       corrected, ring from the molded asphere
+    float4(1.10, 0.05, 0.00, 0.00), // RF 85/1.2        corrected, pupil held well out
+    float4(0.80, 0.20, 0.15, 0.00), // Cooke Triplet    compact, close pupil, steep falloff
+    float4(1.15, 0.10, 0.00, 0.00)  // Wide zoom 18     retrofocus, flattest falloff here
+};
+
+/*==============================================================================
+    The pupil field
+
+    Baked here, read by everyone. Storage writes rather than a render target, for the same reason the bloom's
+    own bake uses them: a pass that early-outs must not have its target cleared underneath it, and storage
+    writes are never cleared by the pass machinery.
+==============================================================================*/
+
+texture TexLensDirt < source = "LensDirt/dust.png"; > { Width = 1024; Height = 1024; Format = RGBA8; };
+
+sampler sLensDirt
+{
+    Texture   = TexLensDirt;
+    AddressU  = WRAP;
+    AddressV  = WRAP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
+texture HC_PupilFieldState { Width = 1; Height = 1; Format = R32F; };
+
+sampler sHC_PupilFieldState { Texture = HC_PupilFieldState; };
+
+storage2D stHC_PupilField      { Texture = HC_PupilField; };
+storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
+
+// Everything the field's geometry depends on. Softness, ring, rim and center are deliberately absent: they
+// multiply the field downstream, so moving them must not cost a bake.
+float FieldSignature()
+{
+    float s = 0.5;
+    s = HashStep(s, clamp((float)ApertureSides, 3.0, 32.0) / 32.0);
+    s = HashStep(s, ApertureBladeCurvature);
+    s = HashStep(s, ApertureSize / 0.6);
+    s = HashStep(s, LensDirtStrength);
+    s = HashStep(s, LensDirtGain / 8.0);
+    s = HashStep(s, LensDirtTiling / 4.0);
+
+    // Offset away from zero: a freshly created (zeroed) state texture must always read as changed, or the
+    // first bake is skipped and every consumer samples an empty field.
+    return 0.5 + 0.5 * s;
+}
+
+bool FieldNeeded()
+{
+    return SignatureChanged(tex2Dlod(sHC_PupilFieldState, float4(0.5, 0.5, 0.0, 0.0)).x, FieldSignature());
+}
+
+// The dust map, tiled and shuffled per cell so a repeated pattern does not read as a seam.
+float BakeDirt(float2 d, float pupilSize)
+{
+    if (LensDirtStrength <= 0.0)
+        return 1.0;
+
+    float  tiling = max(LensDirtTiling, 0.05);
+    float2 duv;
+
+    if (tiling > 1.0)
+    {
+        float2 tiled = d / pupilSize * tiling + 0.5;
+        float2 cell  = floor(tiled);
+        float2 f     = frac(tiled) - 0.5;
+
+        float2 h = frac(sin(float2(dot(cell, float2(127.1, 311.7)),
+                                   dot(cell, float2(269.5, 183.3)))) * 43758.5453);
+
+        float turn = floor(h.x * 4.0);
+        if      (turn == 1.0) f = float2(-f.y,  f.x);
+        else if (turn == 2.0) f = float2(-f.x, -f.y);
+        else if (turn == 3.0) f = float2( f.y, -f.x);
+
+        duv = frac(f + 0.5 + h.yx);
+    }
+    else
+    {
+        duv = d / pupilSize * tiling + 0.5;
+    }
+
+    float dust = dot(tex2Dlod(sLensDirt, float4(duv, 0.0, 0.0)).rgb, float3(0.2126, 0.7152, 0.0722));
+
+    return lerp(1.0, saturate(dust * LensDirtGain), saturate(LensDirtStrength));
+}
+
+[shader("compute")]
+void BakeFieldCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (!FieldNeeded())
+        return;
+
+    if (tid.x >= HC_PUPIL_SIZE || tid.y >= HC_PUPIL_SIZE)
+        return;
+
+    float2 d = (float2(tid.xy) + 0.5) / (float)HC_PUPIL_SIZE - 0.5;
+
+    // The values the consumers will see, not the raw uniforms: on a manual or preset lens those differ.
+    ApertureState ap = LoadAperture();
+
+    float rn   = min(PupilRnAnalytic(d, ap), 4.0);
+    float dirt = BakeDirt(d, max(ap.size, 1e-4));
+
+    tex2Dstore(stHC_PupilField, int2(tid.xy), float4(rn, dirt, 0.0, 0.0));
+}
+
+// In its own pass: the sizes differ (1x1 against 1024x1024, which cannot be bound together) and this must not
+// run in the same pass as the store that reads its own state.
+[shader("compute")]
+void CommitFieldCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x != 0 || tid.y != 0)
+        return;
+
+    tex2Dstore(stHC_PupilFieldState, int2(0, 0), float4(FieldSignature(), 0.0, 0.0, 0.0));
+}
 
 /*==============================================================================
     Publish
@@ -176,10 +350,11 @@ static const float4 HC_PROFILE_B[4] =
 
 float4 PublishPS(float4 vpos : SV_Position) : SV_Target
 {
-    int    profile = clamp(LensPreset, 0, 3);
+    int    profile = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
     bool   preset  = (profile > 0);
     float4 a       = HC_PROFILE_A[profile];
     float4 b       = HC_PROFILE_B[profile];
+    float4 c       = HC_PROFILE_C[profile];
 
     // The local names are the accessor names in HC_Camera.fxh with the prefix removed, because the test
     // harness matches them: a value read from the wrong component of the wrong texel is then a failing
@@ -187,24 +362,25 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     float focalMm         = preset ? a.x : FocalLength;
     float fNumber         = preset ? a.y : ApertureNumber;
     float maxAperture     = preset ? a.z : MaxAperture;
-    float exitPupilFactor = preset ? 1.0 : ExitPupilFactor;
+    float exitPupilFactor = preset ? c.x : ExitPupilFactor;
     float catEye          = preset ? a.w : CatEye;
     float catEyeStart     = preset ? b.x : CatEyeStart;
     float sides           = preset ? b.y : (float)ApertureSides;
     float curvature       = preset ? b.z : ApertureBladeCurvature;
     float size            = preset ? b.w : ApertureSize;
 
-    // Apodization is not a lens profile - it is a variant of the same glass, so it stays on the
-    // controls under every preset.
+    // Apodization comes from the preset as well: it is the design's spherical-aberration signature, not a free
+    // knob. Edge Softness stays on the control under every preset, because it is a bake quality rather than an
+    // optical property.
     float softness = ApertureSoftness;
-    float rim      = ApertureRim;
-    float center   = ApertureCenter;
-    float ring     = ApertureRing;
+    float rim      = preset ? c.y : ApertureRim;
+    float center   = preset ? c.z : ApertureCenter;
+    float ring     = preset ? c.w : ApertureRing;
 
     int i = (int)vpos.x;
 
     if (i == HC_CAM_T_HEAD)
-        return float4(HC_CAM_MAGIC, HC_CAM_VERSION, (float)HC_FRAMECOUNT,
+        return float4(HC_CAM_MAGIC, HC_CAM_VERSION, (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK),
                       preset ? HC_CAM_MODE_PRESET : HC_CAM_MODE_MANUAL);
 
     if (i == HC_CAM_T_LENS)
@@ -220,6 +396,11 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     if (i == HC_CAM_T_SIZE)
         return float4(clamp(size, 0.005, 0.6), focalMm / max(fNumber, 1.0), 0.0, 0.0);
 
+    // The field's hash, so a consumer can re-bake its own kernel exactly when the pupil changes without
+    // knowing which control moved.
+    if (i == HC_CAM_T_FIELD)
+        return float4(FieldSignature(), (float)HC_PUPIL_SIZE, 0.0, 0.0);
+
     return 0.0;
 }
 
@@ -228,5 +409,7 @@ technique HC_CameraLink <
     ui_tooltip = "Required. This is the only place the lens lives: focal length, aperture, cat's eye, blades, pupil.\n\nThe other HC effects read it from here, so leave it on and keep it above them. Without it they fall back to a 50 mm f/2.8 with six straight blades, with no control anywhere to change that.";
 >
 {
-    pass Publish { VertexShader = PostProcessVS; PixelShader = PublishPS; RenderTarget = HC_CameraState; }
+    pass Publish     { VertexShader = PostProcessVS; PixelShader = PublishPS; RenderTarget = HC_CameraState; }
+    pass BakeField   { ComputeShader = BakeFieldCS<8, 8, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 7) / 8; DispatchSizeY = (HC_PUPIL_SIZE + 7) / 8; DispatchSizeZ = 1; }
+    pass CommitField { ComputeShader = CommitFieldCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 }

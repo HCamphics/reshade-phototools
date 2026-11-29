@@ -74,7 +74,7 @@ uniform float LateralCA <
     ui_category = "Chromatic Aberration";
     ui_label = "Lateral CA";
     ui_tooltip = "Radial split in pixels at the frame corner: 0.5 for a Helios, 1.3 for a Rokkor 58. Negative flips it.";
-> = 0.6;
+> = 0.5;
 
 uniform float LateralFalloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -143,9 +143,15 @@ float CARadiusNorm(float2 uv)
     return length(d) / max(length(c), 1e-4);
 }
 
+// The fringe test compares neighbouring luminances, and doing that on encoded values weights shadows far too
+// heavily: a dark step reads as high contrast when it is not. Convert first, with the same piecewise curve
+// the vignette, the depth of field and the flare use, so stacked effects agree near black.
 float CALuma(float3 c)
 {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
+    c = max(c, 0.0);
+    float3 lin = (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
+
+    return dot(lin, float3(0.2126, 0.7152, 0.0722));
 }
 
 // Squared rather than a straight ratio, because real LoCA is close to gone by f/4: 1.0 at f/1.4, 0.25 at

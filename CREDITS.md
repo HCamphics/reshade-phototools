@@ -70,6 +70,32 @@ touched. Licenses are noted where they impose something: nothing here is copied 
 - **Lumenite, `LUMENITE_ColorManagement.fxh`** - a worked example of `BUFFER_COLOR_SPACE` handling for
   sRGB, scRGB and HDR buffers, which shaped `Blend In Linear Light`.
 
+## Halation
+
+- **Film halation, as described in cinematography literature** - light passing the emulsion, reflecting off the
+  base or the anti-halation backing and re-exposing the image from behind. The wide radius and the red-orange
+  colour both come from that path, not from the lens, which is why `HC_Halation.fx` is a separate effect from
+  the bloom and shares none of its code.
+- **Digital halation from the sensor stack** - the same signature at a smaller radius, off the IR-cut filter and
+  the cover glass. Same model, `Radius` turned down.
+
+## Camera emulation
+
+- **Manufacturer color-science documentation** - the published primary chromaticities of ARRI Wide Gamut 3,
+  Canon Cinema Gamut, Sony S-Gamut3.Cine, Panasonic V-Gamut, RED Wide Gamut RGB and Fujifilm F-Gamut. The 3x3 matrices in
+  `HC_SensorProfiles.fxh` are derived from them by `_dev/tools/gen_camera_profiles.py`, so the hue twist is
+  the documented one rather than a taste dial. The tone and saturation figures alongside them are class-typical
+  values, not per-body measurements.
+- **EMVA 1288 / photon transfer curve** - the separation of sensor noise into signal-dependent shot noise and a
+  signal-independent read floor, which is the model in `HC_DigitalSensor.fx`.
+- **Lens preset lineage** - `US5161060A` (Watz, Summilux-M 35/1.4 ASPH), `DE485798` (Merte, Biotar, the
+  Helios 44-2's ancestor), the Nikon 58/1.2 lineage behind the Noct-Nikkor, `JP 2020-38295` (RF 50/1.2L) and
+  the Cooke Triplet patents behind the Rollei 35 and Olympus Trip 35. These fix the focal length, wide-open
+  f-number and element count only; blade counts and coatings come from mechanical datasheets, and the cat-eye
+  amounts from this project's own traced corners.
+- **TreyM, SHADERDECK/FILMDECK and Pascal Gilcher, METEOR** - behavior references for how a profile-based
+  emulation is organized in ReShade. No code was copied: both are proprietary.
+
 ## Tooling
 
 - **CeeJayDK, SweetOpt (sopt)** - the rewrite search that produced `pow(s, 1.5)` to `s * sqrt(s)` and the

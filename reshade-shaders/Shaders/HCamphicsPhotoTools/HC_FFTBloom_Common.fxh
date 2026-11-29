@@ -78,6 +78,12 @@
     #define BAKE_DISP_STEPS 16
 #endif
 
+// DispWeight() puts blue at t = 0, green at 0.5 and red at 1, so with fewer than three samples a channel
+// receives no weight at all and the normalized PSF loses it entirely.
+#if BAKE_DISP_STEPS < 3
+    #error "BAKE_DISP_STEPS must be at least 3 (one sample per primary) or the PSF loses a channel"
+#endif
+
 #ifndef FFT_SIZE
     #define FFT_SIZE 512
 #endif
@@ -93,6 +99,12 @@
 #endif
 
 #define FFT_THREADS   (FFT_SIZE / 2)
+
+// The blue-noise caching in ImageFFTXCS keeps two texels live across loop iterations, which only holds while
+// there are exactly two iterations per lane. A different dispatch width would silently corrupt the spectrum.
+#if FFT_THREADS != (FFT_SIZE / 2)
+    #error "FFT_THREADS must stay FFT_SIZE / 2 (the fused FFT caches two butterflies per lane)"
+#endif
 // Threads in the kernel-sum reduction. Changing it means changing one line, but it has to stay in
 // step everywhere it is used: the groupshared array, the loop stride, the reduction start and the
 // group size in the pass below. A mismatch is silently wrong, not a compile error.
@@ -324,33 +336,15 @@ uniform float KernelDehaze <
 
 #if KERNEL_MODE == 1
 
-uniform float LensDirtStrength <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Lens Dirt";
-    ui_label = "Lens Dirt";
-    ui_tooltip = "How strongly the dust map dims the pupil. With Dust Scatter up, the blocked light returns as glare. 0 = clean lens.";
-> = 0.0;
-
-uniform float LensDirtGain <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.1;
-    ui_category = "Lens Dirt";
-    ui_label = "Dust Gain";
-    ui_tooltip = "Brightens the dust map before it dims the pupil. 4 keeps the clean field clear and darkens only the specks.";
-> = 4.0;
-
+// Lens Dirt, Dust Gain and Dust Tiling publish from HC_CameraLink.fx now: they are baked into the shared
+// pupil field, so the same specks dim the PSF, the bokeh and the ghosts. Only the scatter of the blocked
+// light is a bloom post-process, so only that stays here.
 uniform float LensDirtScatter <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Dust Scatter";
     ui_tooltip = "Turns the light the dust blocks into a faint veil plus a wide halo instead of only dimming. Baked once. 0 = off.";
 > = 0.0;
-
-uniform float LensDirtTiling <
-    ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.05;
-    ui_category = "Lens Dirt";
-    ui_tooltip = "Repeats the dust map. Above 1 each tile is shuffled so the repeat is hidden; 1 is one continuous pattern.";
-    ui_label = "Dust Tiling";
-> = 1.0;
 #endif
 
 uniform int DebugView <
@@ -445,11 +439,6 @@ sampler sBloomKernel6 { Texture = TexBloomKernel6; AddressU = WRAP; AddressV = W
 sampler sBloomKernel7 { Texture = TexBloomKernel7; AddressU = WRAP; AddressV = WRAP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 #endif
 
-#ifndef LENS_DIRT_TEXTURE
-
-    #define LENS_DIRT_TEXTURE "LensDirt/dust.png"
-#endif
-
 #if KERNEL_MODE == 1
 texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
 
@@ -489,6 +478,19 @@ sampler sBakeSpec
     MipFilter = POINT;
 };
 
+// The same spectrum, filtered and wrapped. The dispersion loop resamples it at non-integer coordinates, and a
+// point fetch there truncates: the spectral fan then shows stair-steps and Moire. Wrapping is the correct
+// addressing because a spectrum is periodic.
+sampler sBakeSpecLinear
+{
+    Texture   = TexBakeA;
+    AddressU  = WRAP;
+    AddressV  = WRAP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
 sampler sPupil
 {
     Texture   = TexPupil;
@@ -507,40 +509,17 @@ storage2D stBakeState   { Texture = TexBakeState; };
 
 #if KERNEL_MODE == 1
 
-// Width/Height must be declared: a source texture is created at the annotated size
-// (1x1 by default) and the image is resized to it.
-texture TexLensDirt < source = LENS_DIRT_TEXTURE; > { Width = 1024; Height = 1024; Format = RGBA8; };
+// The dust map and its sampler moved to HC_CameraLink.fx: dirt is baked into the shared pupil field, so this
+// effect reads it from there and no longer loads the texture itself.
 
-sampler sLensDirt
-{
-    Texture   = TexLensDirt;
-    AddressU  = WRAP;
-    AddressV  = WRAP;
-    MagFilter = LINEAR;
-    MinFilter = LINEAR;
-    MipFilter = POINT;
-};
 #endif
 
 /*==============================================================================
     Helpers
 ==============================================================================*/
 
-
-// Signature hash for the caches below. A slider step must move the result by far more than float
-// noise: the smallest step contributes ~2e-4, while a difference in FMA contraction between two
-// entry points is ~1e-7. The comparison is tolerant, so exact bit reproducibility is not needed.
-// The earlier s = s*3.17 + v chain grew to ~3e6, where one ulp is 0.25 and the last parameters
-// moved the result by only 1-2 ulp - too close to the noise floor for a cache to compare.
-float HashStep(float s, float v)
-{
-    return frac(s * 3.17 + v * 0.7331);
-}
-
-bool SignatureChanged(float stored, float fresh)
-{
-    return abs(stored - fresh) > 1e-5;
-}
+// HashStep and SignatureChanged live in HC_Camera.fxh now, so the camera link's pupil bake and this kernel
+// bake share one definition of "changed".
 
 float2 ComplexMul(float2 a, float2 b)
 {
@@ -580,21 +559,18 @@ float Luminance(float3 c)
     return dot(c, LUMA);
 }
 
+// The exact sRGB piecewise curve, not pow(x, 2.2): the two differ by several percent below 0.04, and the
+// depth of field, the vignette and the flare all use this one, so stacking them has to agree near black.
 float3 LinearToSRGB(float3 c)
 {
     c = max(c, 0.0);
-    return pow(c, 1.0 / 2.2);
+    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
 }
 
 float3 SRGBToLinear(float3 c)
 {
-    // sopt found the clamp is dead code: on an 8-bit SDR swapchain every channel is already in
-    // [0,1]. Kept behind the guard so an HDR swapchain still clamps.
-#if BUFFER_COLOR_SPACE <= 1
-    return pow(c, 2.2);
-#else
-    return pow(max(c, 0.0), 2.2);
-#endif
+    c = max(c, 0.0);
+    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
 }
 
 float2 ContentSize()
@@ -683,29 +659,21 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil)
 
 float BakeSignature()
 {
-    // The pupil state is read here rather than passed in: this is called once per thread in the bake
-    // passes, which only run on a bake frame, and five cached texel reads do not register against an FFT
-    // that just rewrote a 512x512 grid.
-    ApertureState pupil = LoadAperture();
+    // Bump this whenever the bake maths changes. The cache is keyed on parameters alone, so without a salt a
+    // fixed kernel would keep being reused until a slider moved - which is how a corrected bake can look broken.
+    #define BAKE_SIGNATURE_VERSION 2.0
 
-    // Every term is normalized to its slider range first, so the accumulator stays in [0, 1] and a
-    // single-step change is always far above the comparison tolerance.
+    // The pupil's own controls are hashed by the link, which bakes them into HC_PupilField once; reading that
+    // hash means this re-bakes exactly when the pupil or the dust changed, without repeating the list. The
+    // cat's eye is not in the field - it stores rn, the clip is applied here - so it stays.
     float s = 0.5;
-    s = HashStep(s, pupil.sides / 32.0);
-    s = HashStep(s, pupil.curvature);
-    s = HashStep(s, pupil.softness / 0.9);
-    s = HashStep(s, pupil.rim);
-    s = HashStep(s, pupil.center);
-    s = HashStep(s, pupil.ring / 0.95);
+    s = HashStep(s, BAKE_SIGNATURE_VERSION);
+    s = HashStep(s, HCCam_FieldSignature());
     s = HashStep(s, HCCam_CatEye());
     s = HashStep(s, (ApertureCatEyeAngle + 180.0) / 360.0);
     s = HashStep(s, ApertureDispersion / 0.5);
-    s = HashStep(s, pupil.size / 0.6);
     s = HashStep(s, ApertureBeamGain / 8.0);
 
-    s = HashStep(s, LensDirtStrength);
-    s = HashStep(s, LensDirtGain / 8.0);
-    s = HashStep(s, LensDirtTiling / 4.0);
     s = HashStep(s, LensDirtScatter);
     s = HashStep(s, (float)BAKE_DISP_STEPS / 64.0);
 
@@ -1046,7 +1014,7 @@ void FFTStages2Bake(uint lane, bool forward)
 ==============================================================================*/
 
 
-groupshared float2 g_kernel_stats[KERNEL_SUM_THREADS];
+groupshared float4 g_kernel_stats[KERNEL_SUM_THREADS];
 
 [shader("compute")]
 void KernelSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
@@ -1056,8 +1024,8 @@ void KernelSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 
     uint tid = gtid.x;
 
-    float acc = 0.0;
-    float mx  = 0.0;
+    float3 acc = 0.0;
+    float  mx  = 0.0;
     const uint count = FFT_SIZE * FFT_SIZE;
     for (uint i = tid; i < count; i += KERNEL_SUM_THREADS)
     {
@@ -1066,32 +1034,36 @@ void KernelSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
         // target pair - and it made the cache unsafe. The FFT passes sample the kernel the same way.
         float2 g = (float2((int)(i % FFT_SIZE), (int)(i / FFT_SIZE)) + 0.5) * RCP_FFT_SIZE;
         float3 k = SampleKernel(g);
-        acc += (k.r + k.g + k.b) / 3.0;
+        acc += k;
         mx   = max(mx, max(k.r, max(k.g, k.b)));
     }
 
-    g_kernel_stats[tid] = float2(acc, mx);
+    g_kernel_stats[tid] = float4(acc, mx);
     barrier();
 
     for (uint s = KERNEL_SUM_THREADS / 2u; s > 0u; s >>= 1)
     {
         if (tid < s)
         {
-            g_kernel_stats[tid].x += g_kernel_stats[tid + s].x;
-            g_kernel_stats[tid].y  = max(g_kernel_stats[tid].y, g_kernel_stats[tid + s].y);
+            g_kernel_stats[tid] = float4(g_kernel_stats[tid].rgb + g_kernel_stats[tid + s].rgb,
+                                         max(g_kernel_stats[tid].a, g_kernel_stats[tid + s].a));
         }
         barrier();
     }
 
     if (tid == 0)
     {
-        float mean = g_kernel_stats[0].x / (float)count;
-        float energy = (mean > 1e-8) ? (1.0 / ((float)FFT_SIZE * mean)) : 1.0;
+        // Per channel, not per kernel. A chromatic kernel deliberately has different energy in each channel -
+        // dispersion spends red outward and blue inward - so dividing all three by their mean would both rescale
+        // a neutral kernel and unbalance a colored one.
+        float3 mean   = g_kernel_stats[0].rgb / (float)count;
+        float3 energy = 1.0 / ((float)FFT_SIZE * max(mean, 1e-8));
+        energy = lerp(energy, float3(1.0, 1.0, 1.0), step(mean, float3(1e-8, 1e-8, 1e-8)));
 
-        float peak = max(g_kernel_stats[0].y, 1e-8);
+        float peak = max(g_kernel_stats[0].a, 1e-8);
         // Energy and peak only. The signature is committed by the last pass of the chain, in its
         // own texture, so nothing here reads a texel this pass writes.
-        tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak, 0.0, 0.0));
+        tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak));
     }
 }
 
@@ -1204,43 +1176,9 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     ApertureState pupil = LoadAperture();
     float catEye = HCCam_CatEye();
 
-    float dirt = 1.0;
-    if (LensDirtStrength > 0.0)
-    {
-
-        float  tiling = max(LensDirtTiling, 0.05);
-        float2 duv;
-        float  pupilSize = max(pupil.size, 1e-4);
-
-        if (tiling > 1.0)
-        {
-            // Tiling repeats the map, and at 2x the same specks show up four times across the pupil.
-            // Give each tile its own hashed offset and quarter turn instead: the dust is sparse on a
-            // clean field, so the boundary between two unrelated tiles reads as a fresh patch of
-            // dirt rather than as a seam, and the repeat is gone. One hash per bake texel.
-            float2 tiled = d / pupilSize * tiling + 0.5;
-            float2 cell  = floor(tiled);
-            float2 f     = frac(tiled) - 0.5;
-
-            float2 h = frac(sin(float2(dot(cell, float2(127.1, 311.7)),
-                                       dot(cell, float2(269.5, 183.3)))) * 43758.5453);
-
-            float turn = floor(h.x * 4.0);
-            if      (turn == 1.0) f = float2(-f.y,  f.x);
-            else if (turn == 2.0) f = float2(-f.x, -f.y);
-            else if (turn == 3.0) f = float2( f.y, -f.x);
-
-            duv = frac(f + 0.5 + h.yx);
-        }
-        else
-        {
-            duv = d / pupilSize * tiling + 0.5;
-        }
-
-        float dust = Luminance(tex2Dlod(sLensDirt, float4(duv, 0.0, 0.0)).rgb);
-
-        dirt = lerp(1.0, saturate(dust * LensDirtGain), saturate(LensDirtStrength));
-    }
+    // Dirt is inside the mask already - it comes from the shared field, which the link bakes - so this is only
+    // for the alpha channel, where the veiling wing reads how much light the dust blocked.
+    float dirt = PupilDirt(d);
 
     float2 o = RCP_BAKE_SIZE * 0.25;
     float2 dA = d + float2(-o.x, -o.y);
@@ -1249,11 +1187,11 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float2 dD = d + float2( o.x,  o.y);
 
     float mR = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
     float mG = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
     float mB = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25 * dirt;
+              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
 
     tex2Dstore(stBakeA, p, float4(mR, 0.0, mG, 0.0));
 
@@ -1382,12 +1320,15 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     if (!BakeNeeded())
         return;
 
-    int2  o   = int2((int)dtid.x, (int)dtid.y);
-    float2 uvC = (float2(o) + 0.5) * RCP_BAKE_SIZE;
-    float2 dC  = uvC - 0.5;
+    int2   o   = int2((int)dtid.x, (int)dtid.y);
+    // Center the grid on the DC texel, whose center is at uv 0.5 / BAKE_SIZE, so dC = 0 lands on it for every
+    // dispersion scale. Measured from uvC - 0.5 this would be a half-texel off, and a bilinear fetch of DC would
+    // then blend it with its neighbours.
+    float2 dC  = (float2(o) - (float)(BAKE_SIZE / 2)) * RCP_BAKE_SIZE;
 
     float  disp = saturate(ApertureDispersion);
     float3 acc  = 0.0;
+    float3 wSum = 0.0;
 
     int steps = BAKE_DISP_STEPS;
     for (int i = 0; i < steps; i++)
@@ -1398,14 +1339,22 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float s = 1.0 + disp * (2.0 * t - 1.0);
         s = max(s, 0.05);
 
-        float2 uvS = frac(dC / s);
-        int2   b2  = int2(uvS * BAKE_SIZE) & int2(BAKE_SIZE - 1, BAKE_SIZE - 1);
+        float2 uvS = frac(dC / s + 0.5 * RCP_BAKE_SIZE);
 
-        float4 a = tex2Dfetch(stBakeA, b2);
+        // Linear, not a truncated texel fetch: this is a fractional resample of a periodic spectrum, and
+        // truncating it printed stair-steps across the spectral fan.
+        float4 a  = tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0));
         float  m2 = dot(a.xy, a.xy) / (s * s);
+        float3 w  = DispWeight(t);
 
-        acc += DispWeight(t) * m2;
+        acc  += w * m2;
+        wSum += w;
     }
+
+    // Normalize by the accumulated weight *per channel*. The three tents sum to one at every step but integrate
+    // to (0.25, 0.50, 0.25): green owns the whole range while red and blue only own a half each, so without this
+    // the kernel came out of the bake with twice the green energy and tinted the bloom.
+    acc /= max(wSum, 1e-6);
 
     float3 psf = pow(max(acc, 0.0), 1.0 / max(ApertureBeamGain, 1.0));
 
@@ -1578,7 +1527,7 @@ void IFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint row  = dtid.y;
     uint lane = gtid.x;
 
-    float energy = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).x;
+    float3 energy = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).rgb;
 
     for (uint k = lane; k < FFT_SIZE; k += FFT_THREADS)
     {
@@ -1586,8 +1535,8 @@ void IFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float4 ka = tex2Dfetch(stKernelA, int2((int)k, (int)row));
 
         float sgn = (((k + row) & 1u) == 0u) ? 1.0 : -1.0;
-        g_fft0[GIDX(BitRev(k))] = ComplexMul(ia.xy, ka.xy) * (energy * sgn);
-        g_fft1[GIDX(BitRev(k))] = ComplexMul(ia.zw, ka.zw) * (energy * sgn);
+        g_fft0[GIDX(BitRev(k))] = ComplexMul(ia.xy, ka.xy) * (energy.r * sgn);
+        g_fft1[GIDX(BitRev(k))] = ComplexMul(ia.zw, ka.zw) * (energy.g * sgn);
     }
     barrier();
 
@@ -1606,7 +1555,7 @@ void IFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float4 ib = tex2Dfetch(stImageB, int2((int)k3, (int)row));
         float4 kb = tex2Dfetch(stKernelB, int2((int)k3, (int)row));
         float sgn = (((k3 + row) & 1u) == 0u) ? 1.0 : -1.0;
-        g_fft0[GIDX(BitRev(k3))] = ComplexMul(ib.xy, kb.xy) * (energy * sgn);
+        g_fft0[GIDX(BitRev(k3))] = ComplexMul(ib.xy, kb.xy) * (energy.b * sgn);
     }
     barrier();
 
@@ -1830,7 +1779,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 #else
         // A DDS kernel has no pupil: full PSF on the left, its core at 2x on the right.
         float2 kk = right ? (0.5 + (k - 0.5) * 0.5) : k;
-        float  kp = max(tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).y, 1e-12);
+        float  kp = max(tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a, 1e-12);
         v = saturate(max(SampleKernel(kk), 0.0) / kp);
 #endif
 
@@ -1893,7 +1842,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         else
         {
 
-            float pk5 = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).y;
+            float pk5 = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a;
             outc = saturate((log10(max(pk5, 1e-9)) + 9.0) / 9.0).xxx;
         }
     }

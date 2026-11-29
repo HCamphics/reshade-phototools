@@ -71,7 +71,7 @@ uniform float StreakLength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak Length";
-    ui_tooltip = "How far the line reaches from the light.";
+    ui_tooltip = "How far the line reaches from the light. Follows the aperture: diffraction at the iris widens as the pupil shrinks, so stopping down lengthens it.";
 > = 0.5;
 
 uniform float StreakDispersion <
@@ -113,7 +113,7 @@ uniform float GhostScale <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghost Scale";
-    ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame.";
+    ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame. A wider aperture magnifies the defocused reflection, so a faster stop spreads them more.";
 > = 1.0;
 
 uniform float3 GhostTint <
@@ -184,6 +184,13 @@ static const float GHOST_SCALE[GHOST_COUNT_MAX] = { 1.55, -1.05, 0.72, -0.48, 0.
     Passes
 ==============================================================================*/
 
+// The iris is what makes these artifacts, so both scale with the aperture the link publishes. Referenced to
+// f/2.8, the stock value, so an unlinked lens renders exactly what it did before.
+float FlareApertureGain()
+{
+    return clamp(HCCam_FNumber() / 2.8, 0.25, 4.0);
+}
+
 [shader("compute")]
 void FlareBrightCS(uint3 tid : SV_DispatchThreadID)
 {
@@ -215,7 +222,8 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_FLARE_W, RCP_FLARE_H);
 
     // The coating reflects blue most, so blue runs longest: that is the whole reason a real band is blue.
-    float  L  = max(StreakLength, 0.004) * 120.0;
+    // The length follows the aperture: a smaller pupil diffracts wider, so stopping down lengthens the line.
+    float  L  = max(StreakLength, 0.004) * 120.0 * FlareApertureGain();
     float3 Lc = L * float3(1.0, 1.0 + 0.18 * StreakDispersion, 1.0 + 0.42 * StreakDispersion);
 
     // Direction slides the sampled window: 0.5 is symmetric, the ends are one-sided.
@@ -285,7 +293,7 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (int k = 0; k < GHOST_COUNT_MAX; ++k)
     {
-        float  s     = GHOST_SCALE[k] * GhostScale;
+        float  s     = GHOST_SCALE[k] * GhostScale / FlareApertureGain();
         float3 blob  = 0.0;
         float  wsum  = 0.0;
 
@@ -298,10 +306,17 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
             float2 qp  = dir * (pupil.size * 0.5);        // pupil space: reaches the edge, so the mask has shape
             float2 quv = dir * GHOST_BLOB;                // screen space: the cluster one ghost is made of
 
-            float2 guv = saturate(0.5 + d0 * s + quv);
             float  ap  = PupilShape(qp, 0.0, 0.0, soft, pupil);
 
-            blob += tex2Dlod(sFlareBright, float4(guv, 0.0, 0.0)).rgb * ap;
+            // A ghost is a magnification of the entrance pupil, and glass disperses a magnification - which is
+            // why real ghosts fringe on their rims instead of being uniform blobs. Three scales, one per
+            // channel, is the cheapest honest way to say that.
+            float2 base  = 0.5 + quv;
+            float3 scale = s * float3(0.97, 1.0, 1.03);
+
+            blob.r += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.x), 0.0, 0.0)).r * ap;
+            blob.g += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.y), 0.0, 0.0)).g * ap;
+            blob.b += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.z), 0.0, 0.0)).b * ap;
             wsum += ap;
         }
 

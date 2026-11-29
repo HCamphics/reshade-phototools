@@ -1,0 +1,244 @@
+/*==============================================================================
+
+    HC Halation - light that came back.
+
+    Repo:    https://github.com/HCamphics/reshade-phototools
+    License: CC BY-NC 4.0 - see LICENSE in the repository root.
+
+    Halation is not bloom. Bloom is light scattered on its way *in*; halation is light that passed through the
+    emulsion or the sensor stack, reflected off the backing, and exposed the image again from behind. Two
+    consequences follow, and both are modelled here:
+
+      It is wide and soft. The reflected path is long and unfocused, so the halo is much broader than the glow
+      around the same highlight - a quarter-frame blur, not the PSF of the lens.
+
+      It is coloured. A film base passes red and absorbs blue, and an IR-cut filter on a digital body behaves the
+      same way, so the halo comes back red-orange regardless of the source colour. That is why a sunset halo and
+      a streetlight halo are both warm.
+
+    Pipeline, 4 passes
+        HaloBright   quarter  threshold the scene in linear light, soft knee
+        HaloBlurH    quarter  horizontal gaussian
+        HaloBlurV    quarter  vertical gaussian, into the other buffer
+        HaloMix      full     add the halo, tinted, in linear light
+
+    Needs no depth, no history and no other effect. Place it after anything that creates highlights.
+
+==============================================================================*/
+
+#include "ReShade.fxh"
+#include "ReShadeUI.fxh"
+#include "HC_Camera.fxh"
+
+#define HALO_DIV 4
+#define HALO_W ((BUFFER_WIDTH  + HALO_DIV - 1) / HALO_DIV)
+#define HALO_H ((BUFFER_HEIGHT + HALO_DIV - 1) / HALO_DIV)
+#define RCP_HALO_W (1.0 / (float)HALO_W)
+#define RCP_HALO_H (1.0 / (float)HALO_H)
+
+/*==============================================================================
+    UI uniforms
+==============================================================================*/
+
+uniform float Amount <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
+    ui_category = "Halation";
+    ui_label = "Amount";
+    ui_tooltip = "Strength of the reflected halo. 1 is a film-like highlight; above 1 is artistic.";
+> = 0.6;
+
+uniform float Threshold <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 4.0; ui_step = 0.01;
+    ui_category = "Halation";
+    ui_label = "Threshold";
+    ui_tooltip = "Linear luminance a pixel needs before it reflects. 1.0 catches only what is above display white, which is what a real backing sees.";
+> = 1.0;
+
+uniform float Radius <
+    ui_type = "drag"; ui_min = 0.1; ui_max = 4.0; ui_step = 0.01;
+    ui_category = "Halation";
+    ui_label = "Radius";
+    ui_tooltip = "How far the reflection spreads, as a multiple of the base blur. Real halation is far wider than bloom.";
+> = 1.0;
+
+uniform float3 HaloTint <
+    ui_type = "color";
+    ui_category = "Halation";
+    ui_label = "Tint";
+    ui_tooltip = "Color the halo comes back as. Red-orange is what a film base and an IR-cut filter both give.";
+> = float3(1.0, 0.32, 0.16);
+
+uniform int DebugView <
+    ui_type = "combo";
+    ui_items = "Final\0Halation Only\0Bright Pass\0";
+    ui_category = "Debug";
+    ui_category_closed = true;
+    ui_label = "Debug View";
+    ui_tooltip = "Halation Only shows the reflected halo on black; Bright Pass shows what was extracted to make it.";
+> = 0;
+
+/*==============================================================================
+    Resources
+==============================================================================*/
+
+texture TexHaloA { Width = HALO_W; Height = HALO_H; Format = RGBA16F; };
+texture TexHaloB { Width = HALO_W; Height = HALO_H; Format = RGBA16F; };
+
+sampler sHaloA { Texture = TexHaloA; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+sampler sHaloB { Texture = TexHaloB; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+
+storage2D stHaloA { Texture = TexHaloA; };
+storage2D stHaloB { Texture = TexHaloB; };
+
+/*==============================================================================
+    Helpers
+==============================================================================*/
+
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float3 SRGBToLinear3(float3 c)
+{
+    c = max(c, 0.0);
+    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
+}
+
+float3 LinearToSRGB3(float3 c)
+{
+    c = max(c, 0.0);
+    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
+}
+
+// Nine taps, gaussian weights, spacing scaled by Radius. Separable, so the halo costs two passes rather than 81.
+#define HALO_TAPS 9
+
+float HaloWeight(float i, float sigma)
+{
+    return exp(-(i * i) / (2.0 * sigma * sigma));
+}
+
+/*==============================================================================
+    Pass 1 - what is bright enough to reflect
+==============================================================================*/
+
+[shader("compute")]
+void HaloBrightCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= HALO_W || tid.y >= HALO_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
+
+    // Four taps of the full-resolution frame: the halo is a low-frequency thing, so there is nothing to lose.
+    float2 t = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * 2.0;
+    float3 c = SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5, -0.5) * t, 0, 0)).rgb)
+             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5, -0.5) * t, 0, 0)).rgb)
+             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5,  0.5) * t, 0, 0)).rgb)
+             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5,  0.5) * t, 0, 0)).rgb);
+    c *= 0.25;
+
+    // Soft knee above the threshold, so a highlight does not switch the halo on at an edge: the weight reaches 1 at
+    // twice the threshold and ramps from zero at it.
+    float l = dot(c, LUMA);
+    float w = saturate((l - Threshold) / max(Threshold, 1e-3));
+
+    tex2Dstore(stHaloA, int2(tid.xy), float4(c * w, 1.0));
+}
+
+/*==============================================================================
+    Pass 2 and 3 - the separable blur
+==============================================================================*/
+
+[shader("compute")]
+void HaloBlurHCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= HALO_W || tid.y >= HALO_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
+    float  sigma = 1.6 * max(Radius, 0.1);
+    float  sum = 0.0;
+    float3 acc = 0.0;
+
+    [unroll]
+    for (int i = 0; i < HALO_TAPS; ++i)
+    {
+        float k = (float)(i - HALO_TAPS / 2);
+        float w = HaloWeight(k, sigma);
+
+        acc += tex2Dlod(sHaloA, float4(uv + float2(k * RCP_HALO_W * max(Radius, 0.1), 0.0), 0.0, 0.0)).rgb * w;
+        sum += w;
+    }
+
+    tex2Dstore(stHaloB, int2(tid.xy), float4(acc / max(sum, 1e-5), 1.0));
+}
+
+[shader("compute")]
+void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= HALO_W || tid.y >= HALO_H)
+        return;
+
+    float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
+    float  sigma = 1.6 * max(Radius, 0.1);
+    float  sum = 0.0;
+    float3 acc = 0.0;
+
+    [unroll]
+    for (int i = 0; i < HALO_TAPS; ++i)
+    {
+        float k = (float)(i - HALO_TAPS / 2);
+        float w = HaloWeight(k, sigma);
+
+        acc += tex2Dlod(sHaloB, float4(uv + float2(0.0, k * RCP_HALO_H * max(Radius, 0.1)), 0.0, 0.0)).rgb * w;
+        sum += w;
+    }
+
+    tex2Dstore(stHaloA, int2(tid.xy), float4(acc / max(sum, 1e-5), 1.0));
+}
+
+/*==============================================================================
+    Pass 4 - composite, in linear light
+==============================================================================*/
+
+float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float3 scene = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 halo  = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
+
+    if (DebugView == 1)
+        return float4(LinearToSRGB3(halo * Amount), 1.0);
+
+    if (DebugView == 2)
+        return float4(LinearToSRGB3(halo), 1.0);
+
+    // Additive, because it is light that arrived at the sensor a second time. The tint is applied here rather
+    // than to the blur so the threshold stays a luminance decision.
+    scene += halo * HaloTint * Amount;
+
+    return float4(LinearToSRGB3(max(scene, 0.0)), 1.0);
+}
+
+float4 HaloComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    // Amount 0 leaves the frame untouched, and the warning rides on the same path as every other effect.
+    if (Amount <= 0.0)
+        return HCWarn(tex2D(ReShade::BackBuffer, uv), uv);
+
+    return HCWarn(HaloCompositeInner(vpos, uv), uv);
+}
+
+/*==============================================================================
+    Technique
+==============================================================================*/
+
+technique HC_Halation <
+    ui_label = "HC Halation";
+    ui_tooltip = "Light that passed through the image, reflected off the backing and came back: a wide, red-orange halo around highlights.\n\nNot a bloom - it is broader than the lens's own glow and always warm. Needs no depth.";
+>
+{
+    pass HaloBright { ComputeShader = HaloBrightCS<8, 8, 1>; DispatchSizeX = (HALO_W + 7) / 8; DispatchSizeY = (HALO_H + 7) / 8; DispatchSizeZ = 1; }
+    pass HaloBlurH  { ComputeShader = HaloBlurHCS<8, 8, 1>; DispatchSizeX = (HALO_W + 7) / 8; DispatchSizeY = (HALO_H + 7) / 8; DispatchSizeZ = 1; }
+    pass HaloBlurV  { ComputeShader = HaloBlurVCS<8, 8, 1>; DispatchSizeX = (HALO_W + 7) / 8; DispatchSizeY = (HALO_H + 7) / 8; DispatchSizeZ = 1; }
+    pass HaloMix    { VertexShader = PostProcessVS; PixelShader = HaloComposite_PS; }
+}
+

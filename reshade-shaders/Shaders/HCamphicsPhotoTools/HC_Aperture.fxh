@@ -38,13 +38,18 @@ struct ApertureState
     float center;
     float ring;
     float size;
+    // Resolved once, so PupilShape does not re-test the link on every gather tap: that would be one texture
+    // fetch per tap for a value that cannot change within a draw.
+    bool  baked;
 };
 
 ApertureState LoadAperture()
 {
     ApertureState s;
 
-    if (HCCam_Linked())
+    s.baked = HCCam_Linked();
+
+    if (s.baked)
     {
         float4 pupil = HCCam_Texel(HC_CAM_T_PUPIL);
         float4 apod  = HCCam_Texel(HC_CAM_T_APOD);
@@ -92,23 +97,48 @@ float2 CatEyeAtField(float2 uv, float amount, float start)
     return float2(amt, degrees(atan2(field.y, field.x)));
 }
 
-float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+// The polygon fold: normalized radial distance, 1.0 at the iris edge. This is the function the link bakes
+// into HC_PupilField, and the fallback when the link is not publishing - the reference implementation, so a
+// disagreement between the two means the bake has a bug rather than this.
+float PupilRnAnalytic(float2 d, ApertureState ap)
 {
-    float sides     = ap.sides;
-    float curvature = ap.curvature;
-    float size      = max(ap.size, 1e-4);
+    float sector = HC_TAU / max(ap.sides, 3.0);
 
-    float sector = HC_TAU / sides;
+    float2 sized  = d * (2.0 / max(ap.size, 1e-4));
+    float  radius = length(sized);
+    float  th     = atan2(sized.y, sized.x);
 
-    float radius = length(d) * 2.0 / size;
-    float th = atan2(d.y, d.x);
-
-    float a = th - sector * floor(th / sector) - 0.5 * sector;
-
-    float aa = a * (1.0 - 0.995 * saturate(curvature));
+    float a    = th - sector * floor(th / sector) - 0.5 * sector;
+    float aa   = a * (1.0 - 0.995 * saturate(ap.curvature));
     float edge = cos(0.5 * sector) / max(cos(aa), 1e-3);
 
-    float rn = radius / max(edge, 1e-4);
+    return radius / max(edge, 1e-4);
+}
+
+// The dust multiplier on its own. The bloom's veiling wing needs dirt separately from the mask, because the
+// light the dust blocks comes back as glare rather than disappearing.
+float PupilDirt(float2 d)
+{
+    return HCCam_Linked() ? HCCam_PupilFetch(d).y : 1.0;
+}
+
+float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+{
+    float size = max(ap.size, 1e-4);
+
+    // One fetch for both channels: this runs once per gather tap, and rn and dirt share a texel.
+    float rn, dirt;
+    if (ap.baked)
+    {
+        float2 field = HCCam_PupilFetch(d);
+        rn   = min(field.x, 4.0);
+        dirt = field.y;
+    }
+    else
+    {
+        rn   = PupilRnAnalytic(d, ap);
+        dirt = 1.0;
+    }
 
     float soft = clamp(max(ap.softness, pixSoft), 0.002, 0.9);
     float mask = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.5 * soft, rn);
@@ -148,7 +178,7 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, Apert
         mask *= 1.0 - smoothstep(1.0 - rimSoft, 1.0 + 0.5 * rimSoft, length(q));
     }
 
-    return max(mask, 0.0);
+    return max(mask * dirt, 0.0);
 }
 
 #endif // HC_APERTURE_INCLUDED

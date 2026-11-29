@@ -73,6 +73,7 @@ uniform uint HC_FRAMECOUNT < source = "framecount"; >;
 #define HC_CAM_T_PUPIL  2
 #define HC_CAM_T_APOD   3
 #define HC_CAM_T_SIZE   4
+#define HC_CAM_T_FIELD  5
 
 // Link modes, as the link effect writes them into texel 0's w.
 #define HC_CAM_MODE_OFF     0.0
@@ -102,6 +103,12 @@ float4 HCCam_Texel(int index)
     return tex2Dlod(sHC_CameraState, float4(((float)index + 0.5) * HC_CAM_TEXEL_W, 0.5, 0.0, 0.0));
 }
 
+// The stamp is masked to 16 bits on both sides, by the publisher and here. An RGBA32F texel holds every
+// integer exactly only up to 2^24, so an unmasked frame count would begin rounding after about 39 hours at
+// 120 fps and the difference would alternate between 0 and 2 - which flickers the warning banner. Masked, it
+// wraps every 18 minutes at 60 fps and the unsigned subtraction wraps with it.
+#define HC_CAM_STAMP_MASK 0xFFFFu
+
 // False when the link effect has not written this texture for at least two frames - not installed,
 // disabled, or reloading. Every accessor below falls through to its default on false.
 bool HCCam_Linked()
@@ -110,7 +117,7 @@ bool HCCam_Linked()
 
     return head.x == HC_CAM_MAGIC
         && head.y >= HC_CAM_VERSION
-        && ((float)HC_FRAMECOUNT - head.z) <= 1.0;
+        && ((HC_FRAMECOUNT - (uint)head.z) & HC_CAM_STAMP_MASK) <= 1u;
 }
 
 float HCCam_Mode()
@@ -199,6 +206,64 @@ float HCCam_Size()
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SIZE).x : HC_CAM_DEF_SIZE;
 }
 
+// The hash the link's pupil bake keys on. Reading it rather than recomputing it means a consumer re-bakes
+// its own kernel exactly when the pupil changes, without knowing which control changed.
+float HCCam_FieldSignature()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_FIELD).x : -1.0;
+}
+
+/*==============================================================================
+    The pupil field
+
+    The procedural aperture, evaluated once by HC_CameraLink.fx and shared: R is rn, the normalized radial
+    distance with 1.0 at the iris edge, and G is the dust multiplier. d runs over [-0.5, 0.5] in pupil
+    units - the edge sits at |d| = size / 2 - so the texture coordinate is d + 0.5.
+
+    Why a distance field rather than a baked mask: a mask would bake the edge softness too, and the consumers
+    need different ones. The bloom bakes a razor edge; the depth of field widens it to its own tap spacing or
+    the disc rim aliases as the spiral rotates. rn is the one thing the polygon maths produces, so each
+    consumer keeps its own smoothstep and only the atan2, the cos and the sector fold are memoized.
+==============================================================================*/
+
+// 1024, not 512: rn would be fine at 512 (about 0.003 pupil radii of error at the default size), but the
+// dust in G inherits the resolution, and the iris only spans ~360 of these texels at size 0.35.
+#define HC_PUPIL_SIZE 1024
+
+texture HC_PupilField { Width = HC_PUPIL_SIZE; Height = HC_PUPIL_SIZE; Format = RG16F; };
+
+sampler sHC_PupilField
+{
+    Texture   = HC_PupilField;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
+float2 HCCam_PupilFetch(float2 d)
+{
+    return tex2Dlod(sHC_PupilField, float4(d + 0.5, 0.0, 0.0)).xy;
+}
+
+/*==============================================================================
+    Cache hashing, shared by the link's field bake and the bloom's kernel bake
+==============================================================================*/
+
+// A slider step must move the result by far more than float noise: the smallest step contributes ~2e-4,
+// while a difference in FMA contraction between two entry points is ~1e-7. The comparison is tolerant, so
+// exact bit reproducibility is not needed.
+float HashStep(float s, float v)
+{
+    return frac(s * 3.17 + v * 0.7331);
+}
+
+bool SignatureChanged(float stored, float fresh)
+{
+    return abs(stored - fresh) > 1e-5;
+}
+
 /*==============================================================================
     The "camera link is not running" warning
 
@@ -207,7 +272,10 @@ float HCCam_Size()
     to any aspect ratio; the PNG is opaque, so the transparency is ours. Off the moment the link reports in.
 ==============================================================================*/
 
-texture TexWarning < source = "RequirementWarning.png"; > { Width = 1920; Height = 1080; Format = RGBA8; };
+// 1280x720, not the PNG's native 1920x1080: a source texture is created at the annotated size and the image
+// is resized to it, and this one is only ever sampled stretched across the frame - so the extra megapixels
+// were 8.3 MB of VRAM in every effect for no legibility anyone could see.
+texture TexWarning < source = "RequirementWarning.png"; > { Width = 1280; Height = 720; Format = RGBA8; };
 
 sampler sWarning
 {

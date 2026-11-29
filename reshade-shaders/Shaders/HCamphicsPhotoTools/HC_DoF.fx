@@ -173,7 +173,7 @@ uniform int Quality <
     ui_category = "Depth of Field";
     ui_label = "Taps";
     ui_tooltip = "Samples per pixel: grain falls as 1/N. 48 suits detail, 64 for clean bright bokeh.";
-> = 48;
+> = 64;
 
 uniform float Denoise <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;

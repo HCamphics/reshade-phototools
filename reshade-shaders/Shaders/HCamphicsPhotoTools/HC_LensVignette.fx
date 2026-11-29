@@ -149,6 +149,12 @@ float MechanicalTransmission(float2 uv)
 {
     ApertureState pupil = LoadAperture();
     float2 cat  = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
+
+    // Inside CatEyeStart the clip amount is exactly zero, so the clipped and open integrals are the same
+    // numbers and the ratio is 1 - no taps needed across the middle of the frame.
+    if (cat.x <= 0.0)
+        return 1.0;
+
     float  R    = pupil.size * 0.5;                   // the module puts the pupil edge at |d| = size/2
     float  soft = 0.6 * rsqrt((float)LENS_TAPS);      // half the tap spacing, so the rim cannot alias
 
