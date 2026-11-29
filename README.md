@@ -1,8 +1,46 @@
 # ReShade phototools
 
-Shaders for in-game photography that are mostly physically based. Artistic control is also important to me as much as realism is, but you can ignore artistic options have a (hopefully) entirely physically based camera effect emulation suite. 
+Shaders for in-game photography that are mostly physically based. Artistic control matters to me as much as
+realism does, but if you want to ignore the artistic options there is an entirely physically based camera-effect
+emulation suite underneath them.
 
-planned/future ideas of mine:  HDR pipeline (not sure if this will even work due to hdr kinda having weird stuff when it comes to image effects and has to wait for me to get an hdr monitor). Volumetric fog shader, i think this is a big one which will take alot of work to do, but i have ideas on implementation. Possible film/digital camera color and grain emulation, not sure if ill do this since there's existing shaders that do this pretty well, probably only if i want to model specific hardware outside the bounds of those. Possible image mastering/grading shader, not exactly fitting with the camera emulation theme, but its the next logical step.
+## Disclaimer
+
+This is made with AI - vibecoded, slop, whatever you want to call it. I am not a graphics programmer. I have only experience programming in Python, and as such I don't have the expertise required to make this myself. AI is not a
+replacement for that expertise, but it's the only crutch I have to make what I want to create.
+
+I love photography and video games, I love knowing how to make pretty visuals, and I love knowing how real-life
+physics works. I've done research, watched countless videos, and experimented with my own cameras. I make this
+repo as truly an expression of my passion. I know it can be discouraging for shader developers to see this,
+but they are the real heroes in my opinion. I would be nowhere if it weren't for their own passion for photography
+and graphics.
+
+I don't have a page for donations and don't plan to, I don't think I'm worthy of it. If you'd like to support
+shader development, please do it through the donation pages of some amazing shader developers:
+
+- <https://www.patreon.com/mcflypg/>
+- <https://www.patreon.com/Zenteon>
+- <https://www.patreon.com/TreyM/>
+- <https://ko-fi.com/alucarddh>
+- <https://buymeacoffee.com/blueskydefender>
+- <https://buymeacoffee.com/papadanku>
+
+Their work is truly amazing and a major inspiration for this repo. Although some of my shaders do the same things
+theirs do, they are not replacements for what they have made: there is so much tuning and research gone into them,
+and I couldn't replicate it if I tried. Marty's DoF is incredibly beautiful, TreyM's FILMDECK is super well made
+and accurate, Zenteon has amazing optimization. They all deserve to be recognized. I mean all of this with the
+kindest of regards to them.
+
+## Planned
+
+- **HDR pipeline.** Not sure it will even work, HDR has weird behaviour with image effects, and it has to wait
+  until I have an HDR monitor.
+- **Volumetric fog shader.** A big one that will take a lot of work, but I have ideas on implementation.
+- **Film and digital camera colour and grain emulation.** Not sure I'll do this, since existing shaders do it
+  pretty well; probably only if I want to model specific hardware outside what they cover.
+- **Image mastering and grading shader.** Not exactly in keeping with the camera-emulation theme, but it's the next
+  logical step.
+- **An add-on helper for the repo.** It would allow user made lens presets and solve some ReShade limitations.
 
 <!-- TODO: screenshots -->
 
@@ -11,46 +49,51 @@ planned/future ideas of mine:  HDR pipeline (not sure if this will even work due
 | shader | what it is | needs |
 |---|---|---|
 | `HC_CameraLink.fx` | the camera and the lens for the other effects | compute shaders |
-| `HC_FFTBloom_Aperture.fx` | Physically based FFT bloom  | compute shaders |
+| `HC_FFTBloom_Aperture.fx` | physically based FFT bloom | compute shaders |
 | `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | scatter-as-gather physically based depth of field | compute shaders, game depth buffer |
 | `HC_LensVignette.fx` | physically accurate vignette | compute shaders |
 | `HC_ChromaticAberration.fx` | physically accurate chromatic aberration | compute shaders, game depth buffer for the LoCA modes |
-| `HC_LensFlare.fx` | physically accurate lens flare | compute shaders|
-| `HC_DigitalSensor.fx` | a digital sensor emulation, CFA and noise plus the body's gamut matrix and tone | compute shaders |
+| `HC_LensFlare.fx` | physically accurate lens flare | compute shaders |
+| `HC_DigitalSensor.fx` | a digital sensor emulation: CFA and noise, plus the body's gamut matrix and tone | compute shaders |
 | `HC_Halation.fx` | light reflecting off the backing | compute shaders |
+| `HC_LensCoating.fx` | air-to-glass reflectance, the black-level lift and cast of uncoated or coated glass | compute shaders |
+| `HC_LensDistortion.fx` | Brown-Conrady radial and mustache distortion, anamorphic desqueeze | compute shaders |
 
-Everything is driven by `HC_CameraLink.fx`
+Everything is driven by `HC_CameraLink.fx`.
 
-## HC Camera Link — read this first
+## HC Camera Link - read this first
 
-**`HC_CameraLink.fx` is not optional.** It is the only shader that holds the camera and lens information. The other effects no
-longer have those controls.
+**`HC_CameraLink.fx` is not optional.** It is the only shader that holds the camera and lens information. The
+other effects no longer have those controls.
 
 - **Put `HC Camera Link` above the other HC effects.**
-- **`Sensor Gate` sets the sensor the lens is computed on** - full frame, Super 35, APS-C, Micro Four Thirds,
-  Medium Format or Super 16. The circles of confusion, the natural falloff and the chromatic aberration's
-  corner all follow it, so a smaller gate crops the field, blurs more at the same focus distance and loses its
-  corners sooner. Full frame is the default and is exactly what the pack used to hardcode.
+- **The lens preset carries the whole lens.**
+- **`Sensor Gate` in the link is the size of the sensor**
+- **The panel carries the recommended order.**
 
+Two switches decide who obeys the lens preset: `Follow Lens Preset` in the chromatic aberration, and `Coating Era`
+in the lens coating, which starts at *From Lens Preset*. With the lens preset on Manual, or with no link at all,
+both fall back to their sliders.
 
 ## Requirements
 
 - ReShade 6.8 or newer.
 - Any API with compute shader support: D3D11, D3D12, Vulkan, OpenGL 4.3+.
+- D3D9 and D3D10 are not supported - they have no compute shaders.
 
 ## Install
 
 1. Merge `reshade-shaders/` into `<game>/reshade-shaders/`.
 
-
 ## License
 
-[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) - free to use, modify and share
-for non-commercial purposes, with credit and a link back. See `LICENSE`. Developed with AI
-assistance. Human-authored contributions: the design, control set, kernel set, tuning, testing,
-and all modifications to generated code.
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) - free to use, modify and share for
+non-commercial purposes, with credit and a link back. See `LICENSE`. Developed with AI assistance.
+Human-authored contributions: the design, control set, kernel set, tuning, testing, and all modifications to
+generated code.
 
 ## Credits
 
 Every reference this project used is listed in [CREDITS.md](CREDITS.md).
+

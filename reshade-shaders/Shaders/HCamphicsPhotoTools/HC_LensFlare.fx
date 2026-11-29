@@ -180,6 +180,20 @@ storage2D stGhosts      { Texture = TexGhosts; };
 // ghosts land on the far side of the light, which is what they do in a real lens.
 static const float GHOST_SCALE[GHOST_COUNT_MAX] = { 1.55, -1.05, 0.72, -0.48, 0.33, -0.22 };
 
+// The 8-tap golden-angle disk the cluster is sampled over, precomputed: (cos, sin) * sqrt((j + 0.5) / 8).
+// Computed at compile time rather than per tap, because this runs 8 times per ghost, 6 ghosts, every pixel.
+static const float2 GHOST_DISK[8] =
+{
+    float2( 0.250000,  0.000000),
+    float2(-0.319290,  0.292496),
+    float2( 0.048872, -0.556877),
+    float2( 0.402444,  0.524918),
+    float2(-0.738535, -0.130636),
+    float2( 0.699605, -0.445031),
+    float2(-0.234004,  0.870484),
+    float2(-0.446271, -0.859268)
+};
+
 /*==============================================================================
     Passes
 ==============================================================================*/
@@ -300,9 +314,7 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
         [unroll]
         for (int j = 0; j < 8; ++j)
         {
-            float  t   = ((float)j + 0.5) / 8.0;
-            float  ang = (float)j * 2.39996323;
-            float2 dir = float2(cos(ang), sin(ang)) * sqrt(t);
+            float2 dir = GHOST_DISK[j];
             float2 qp  = dir * (pupil.size * 0.5);        // pupil space: reaches the edge, so the mask has shape
             float2 quv = dir * GHOST_BLOB;                // screen space: the cluster one ghost is made of
 

@@ -107,6 +107,12 @@ uniform int LoCATint <
 > = 0;
 
 
+uniform bool FollowLens <
+    ui_category = "Chromatic Aberration";
+    ui_label = "Follow Lens Preset";
+    ui_tooltip = "Takes the lateral and longitudinal amounts from HC Camera Link's lens, so a triplet and an RF no longer fringe alike. Off uses the sliders.";
+> = true;
+
 uniform float FocusDistance <
     ui_type = "drag"; ui_min = 0.05; ui_max = 100.0; ui_step = 0.01;
     ui_category = "Lens";
@@ -154,6 +160,23 @@ float CALuma(float3 c)
     return dot(lin, float3(0.2126, 0.7152, 0.0722));
 }
 
+// The lens's own amounts when the link is publishing a lens preset, the sliders otherwise. Manual is a real
+// choice here, not a sentinel: a lens with no preset should keep whatever the user dialled in.
+bool CALensDriven()
+{
+    return FollowLens && HCCam_Linked() && HCCam_Mode() == HC_CAM_MODE_PRESET;
+}
+
+float CALateral()
+{
+    return CALensDriven() ? HCCam_LateralCA() : LateralCA;
+}
+
+float CALongitudinal()
+{
+    return CALensDriven() ? HCCam_LoCA() : LoCA;
+}
+
 // Squared rather than a straight ratio, because real LoCA is close to gone by f/4: 1.0 at f/1.4, 0.25 at
 // f/2.8, 0.12 at f/4.
 float CAApertureFade()
@@ -190,14 +213,14 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
 
     // Lateral: a pure scale about the optical axis, green anchored, and the slider is in pixels at the
     // corner - so the fractional magnification is that divided by the corner's distance in pixels.
-    float eLat = (DebugView == 2) ? 0.0 : LateralCA * CACornerFactor() * shape;
+    float eLat = (DebugView == 2) ? 0.0 : CALateral() * CACornerFactor() * shape;
 
     // Longitudinal, in the two modes described in the header. Nothing here runs when the control is off or
     // when the debug view is isolating the other mechanism.
     float  eDepth  = 0.0;
     float2 gradOff = float2(0.0, 0.0);
 
-    if (LoCA > 0.0 && DebugView != 1)
+    if (CALongitudinal() > 0.0 && DebugView != 1)
     {
         float depth = CADepth(uv);
 
@@ -205,7 +228,7 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
         if (depth > 5e-4)
         {
             float coc  = CACoC(uv);
-            float fade = LoCA * CAApertureFade();
+            float fade = CALongitudinal() * CAApertureFade();
 
             if (LoCAMode == 1)
             {

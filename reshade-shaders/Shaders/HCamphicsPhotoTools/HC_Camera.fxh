@@ -77,6 +77,7 @@ uniform uint HC_FRAMECOUNT < source = "framecount"; >;
 #define HC_CAM_T_SIZE   4
 #define HC_CAM_T_FIELD  5
 #define HC_CAM_T_GATE   6
+#define HC_CAM_T_ABERR  7
 
 // Link modes, as the link effect writes them into texel 0's w.
 #define HC_CAM_MODE_OFF     0.0
@@ -224,6 +225,40 @@ float HCCam_GateH()
 float HCCam_PitchUm()
 {
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GATE).z : 8.4;
+}
+
+// Brown-Conrady radial coefficients for the active lens, so HC_LensDistortion can follow the preset instead of
+// asking for them twice. Zero is a valid value (rectilinear), so the shader decides between link and manual.
+float HCCam_DistortionK1()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SIZE).z : 0.0;
+}
+
+float HCCam_DistortionK2()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SIZE).w : 0.0;
+}
+
+// Per-lens aberrations the effects used to keep their own copies of. The coating era is the one the newer
+// shaders needed: a single-coated Helios and a nano-coated RF should not look the same at the same focal length.
+float HCCam_CoatingEra()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).x : 0.0;
+}
+
+float HCCam_LateralCA()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).y : 0.5;
+}
+
+float HCCam_LoCA()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).z : 0.0;
+}
+
+float HCCam_Anamorphic()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).w : 1.0;
 }
 
 // The hash the link's pupil bake keys on. Reading it rather than recomputing it means a consumer re-bakes

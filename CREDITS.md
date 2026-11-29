@@ -70,6 +70,25 @@ touched. Licenses are noted where they impose something: nothing here is copied 
 - **Lumenite, `LUMENITE_ColorManagement.fxh`** - a worked example of `BUFFER_COLOR_SPACE` handling for
   sRGB, scRGB and HDR buffers, which shaped `Blend In Linear Light`.
 
+## Lens distortion
+
+- **Brown-Conrady radial model** - r' = r (1 + k1 rn^2 + k2 rn^4), the standard two-term radial form every lens
+  review quotes and every DNG profile carries. Measured on the sensor gate in millimetres, so the same
+  coefficients behave differently on a cropped body, which is what cropping the image circle does.
+- **Mustache distortion on retrofocus wide-angles** - barrel through the mid-field reversing to pincushion at the
+  corner (k1 < 0, k2 > 0), and **anamorphic mumps** - a cylindrical front element adding its own vertical
+  curvature. Both are documented lens behaviours, not invented corrections.
+
+## Lens coating
+
+- **Fresnel reflectance per air-to-glass surface and quarter-wave coating behaviour** - the optical basis for
+  `HC_LensCoating.fx`: roughly 4 % of incident light reflected per uncoated surface, about 1.5 % with a
+  single MgF2 layer, and 0.2 % with a modern multi-coating. Six to ten elements turn that into the 35-55 %
+  transmission loss that gives uncoated glass its low micro-contrast.
+- **Coating colour as the complement of transmission** - a quarter-wave layer tuned near 550 nm passes green and
+  reflects amber-magenta, which is why the veiling veil of a single-coated lens is warm and that of a
+  multi-coated one is faintly green-cyan.
+
 ## Halation
 
 - **Film halation, as described in cinematography literature** - light passing the emulsion, reflecting off the

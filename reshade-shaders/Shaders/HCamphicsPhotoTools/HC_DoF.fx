@@ -304,6 +304,12 @@ storage2D stFocusPrev { Texture = TexFocusPrev; };
 storage2D stFarS  { Texture = TexFarS; };
 storage2D stNearS { Texture = TexNearS; };
 
+// Reads go through samplers, writes through the storage objects. Reading a texture back through its own UAV in a
+// pass that also writes it is undefined behaviour in D3D11 - the SRV is bound alongside the UAV - which is the
+// same trap the bloom's state textures document.
+sampler sFocus     { Texture = TexFocus;     AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+sampler sFocusPrev { Texture = TexFocusPrev; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+
 /*==============================================================================
     Helpers
 ==============================================================================*/
@@ -319,7 +325,7 @@ float LinearDepth(float2 uv)
 // slider when it is off. One texel read, broadcast to every pixel.
 float FocusPlane()
 {
-    return (AutoFocus == 1) ? max(tex2Dfetch(stFocus, int2(0, 0)).r, 1e-3) : max(FocusDistance, 1e-3);
+    return (AutoFocus == 1) ? max(tex2Dlod(sFocus, float4(0.5, 0.5, 0.0, 0.0)).r, 1e-3) : max(FocusDistance, 1e-3);
 }
 
 // The CoC law is in HC_Lens.fxh; the lens it needs comes from the link.
@@ -491,7 +497,7 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     if (i != 0)
         return;
 
-    float prev  = tex2Dfetch(stFocusPrev, int2(0, 0)).r;
+    float prev  = tex2Dlod(sFocusPrev, float4(0.5, 0.5, 0.0, 0.0)).r;
     float plane = (AutoFocus == 1) ? max(prev, 1e-3) : max(FocusDistance, 1e-3);
     float slope = LensCoCSlopeK(plane, HCCam_FocalMm(), HCCam_FNumber());
 
@@ -511,9 +517,17 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
         }
     }
 
-    // Nothing usable in the window: all sky, or every sample rejected. Leave the state alone.
+    // Nothing usable in the window: all sky, or every sample rejected. Write a valid plane rather than leaving
+    // the texel alone: on the first such frame TexFocus holds zero, so FocusPlane() clamps to 1e-3 - one
+    // millimetre - and the whole screen blurs.
     if (sumW <= 1e-6)
+    {
+        float keep = (prev > 1e-4) ? prev : max(FocusDistance, 1e-3);
+
+        tex2Dstore(stFocus,     int2(0, 0), float4(keep, 0.0, 0.0, 1.0));
+        tex2Dstore(stFocusPrev, int2(0, 0), float4(keep, 0.0, 0.0, 1.0));
         return;
+    }
 
     float target = lerp(sumZ / sumW, minZ, AF_MIN_BIAS);
 
@@ -692,7 +706,10 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 
         // How much of the pupil lets this direction through, including the cat's-eye clip.
         float  ap = PupilShape(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
-        float  hl = 1.0 + HighlightBoost * saturate(max(sc.r, max(sc.g, sc.b)));
+        // Weighted by the tap's own brightness. saturate() capped an HDR specular at the same boost as a white
+        // SDR pixel, so above 1.0 the term adds headroom instead - identical on an SDR frame, which tops out at 1.
+        float  lvl = max(sc.r, max(sc.g, sc.b));
+        float  hl  = 1.0 + HighlightBoost * (saturate(lvl) + 0.25 * max(lvl - 1.0, 0.0));
 
         // Longitudinal CA: each channel has its own disc radius, so the three soft edges land at
         // different distances from the center. The sign of the sample's CoC decides which way round,

@@ -182,6 +182,25 @@ uniform float LensDirtTiling <
 > = 1.0;
 
 /*==============================================================================
+    Ordering reference
+
+    The suite follows the optical path: the lens first, the sampling device last, and every effect that reads depth
+    or analyses the field before anything that moves a pixel. This is a list widget rather than a control - the
+    value is never read - because the order is a preset decision and ReShade has no dependency graph to state it in.
+    The reasoning, and the swaps that are safe, are in _dev/SHADER-ORDER.md.
+==============================================================================*/
+
+uniform int RecommendedOrder <
+    ui_type = "list";
+    ui_items = " 1  HC Camera Link\0 2  HC Depth of Field\0 3  HC Chromatic Aberration\0 4  HC Lens Vignette\0 5  HC Lens Coating\0 6  HC FFT Bloom  (one mode only)\0 7  HC Lens Flare\0 8  HC Lens Distortion\0 9  HC Halation\0 10  HC Digital Sensor\0";
+    ui_category = "Ordering";
+    ui_category_closed = true;
+    ui_label = "Recommended Order";
+    ui_tooltip = "Top to bottom. Reference only: nothing reads this. The lens first, depth before any warp, the sensor last.";
+> = 0;
+
+
+/*==============================================================================
     Preset table
 
     Two rows of four, one per profile, because a struct array is a dialect risk and a float4 array is
@@ -208,6 +227,38 @@ static const float4 HC_GATES[HC_GATE_COUNT] =
     float4(17.30, 13.00, 3.30, 0.0),   // Micro Four Thirds
     float4(43.80, 32.90, 3.76, 0.0),   // Medium Format
     float4(12.52,  7.41, 5.50, 0.0)    // Super 16
+};
+
+// k1, k2, spare, spare. Class-typical Brown-Conrady figures [EMPIRICAL]: a double-Gauss is near-rectilinear, a
+// retrofocus wide-angle barrels through the mid-field and reverses at the corner, a fast 85 sits slightly on the
+// pincushion side. Negative is barrel in the sampling convention HC_LensDistortion uses.
+static const float4 HC_PROFILE_D[HC_PROFILE_ROWS] =
+{
+    float4( 0.000, 0.000, 0.0, 0.0), // Manual
+    float4(-0.028, 0.004, 0.0, 0.0), // Helios 44-2
+    float4(-0.045, 0.008, 0.0, 0.0), // Summilux 35
+    float4(-0.030, 0.005, 0.0, 0.0), // Noct 58
+    float4(-0.025, 0.003, 0.0, 0.0), // Planar 50
+    float4(-0.020, 0.002, 0.0, 0.0), // RF 50/1.2L
+    float4( 0.010, 0.002, 0.0, 0.0), // RF 85/1.2, a touch of pincushion
+    float4(-0.060, 0.012, 0.0, 0.0), // Cooke Triplet, simple and weakest corrected
+    float4(-0.140, 0.055, 0.0, 0.0)  // Wide zoom 18, the mustache case
+};
+
+// coating era (1 uncoated, 2 single MgF2, 3 early multi, 4 modern nano), lateral CA in pixels at the corner,
+// longitudinal CA weight, anamorphic squeeze. [EMPIRICAL] class-typical values: the CA figures follow the glass
+// and the coating history, not a measurement, and the suite's own tooltip already quotes 0.5 px for a Helios.
+static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
+{
+    float4(0.0, 0.50, 0.00, 1.00), // Manual: no opinion, the effects use their own controls
+    float4(2.0, 0.50, 0.35, 1.00), // Helios 44-2      single-coated, the quoted 0.5 px, moderate LoCA at f/2
+    float4(3.0, 0.25, 0.15, 1.00), // Summilux 35      early multi, aspheric, well corrected
+    float4(3.0, 0.35, 0.55, 1.00), // Noct 58          NIC multi, but heavy wide-open LoCA
+    float4(3.0, 0.20, 0.45, 1.00), // Planar 50        T*, strong LoCA wide open, little lateral
+    float4(4.0, 0.15, 0.30, 1.00), // RF 50/1.2L       nano, both small
+    float4(4.0, 0.10, 0.25, 1.00), // RF 85/1.2        nano, smallest of the set
+    float4(1.0, 1.20, 0.60, 1.00), // Cooke Triplet    uncoated, no ED glass, worst of everything
+    float4(3.0, 0.60, 0.20, 1.00)  // Wide zoom 18     multi, lateral grows at the wide end
 };
 
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
@@ -280,14 +331,42 @@ sampler sHC_PupilFieldState { Texture = HC_PupilFieldState; };
 storage2D stHC_PupilField      { Texture = HC_PupilField; };
 storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 
+// The aperture the preset or the sliders resolve to, *without* reading HC_CameraState. Publish writes that
+// texture, so a resolver that read it would hash the previous frame's values - which is exactly how switching
+// Lens Preset used to leave HC_PupilField on the old geometry: the raw sliders never moved, so the signature
+// never changed and the bake early-outed.
+ApertureState ResolveAperture()
+{
+    ApertureState s;
+
+    int  profile = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
+    bool preset  = (profile > 0);
+    float4 b     = HC_PROFILE_B[profile];
+    float4 c     = HC_PROFILE_C[profile];
+
+    s.sides     = preset ? b.y : clamp((float)ApertureSides, 3.0, 32.0);
+    s.curvature = preset ? b.z : ApertureBladeCurvature;
+    s.softness  = ApertureSoftness;
+    s.rim       = preset ? c.y : ApertureRim;
+    s.center    = preset ? c.z : ApertureCenter;
+    s.ring      = preset ? c.w : ApertureRing;
+    s.size      = preset ? b.w : ApertureSize;
+    s.baked     = false;
+
+    return s;
+}
+
 // Everything the field's geometry depends on. Softness, ring, rim and center are deliberately absent: they
-// multiply the field downstream, so moving them must not cost a bake.
+// multiply the field downstream, so moving them must not cost a bake. The values are the *resolved* ones, so a
+// preset switch invalidates the field even though no slider moved.
 float FieldSignature()
 {
+    ApertureState ap = ResolveAperture();
+
     float s = 0.5;
-    s = HashStep(s, clamp((float)ApertureSides, 3.0, 32.0) / 32.0);
-    s = HashStep(s, ApertureBladeCurvature);
-    s = HashStep(s, ApertureSize / 0.6);
+    s = HashStep(s, ap.sides / 32.0);
+    s = HashStep(s, ap.curvature);
+    s = HashStep(s, ap.size / 0.6);
     s = HashStep(s, LensDirtStrength);
     s = HashStep(s, LensDirtGain / 8.0);
     s = HashStep(s, LensDirtTiling / 4.0);
@@ -389,17 +468,18 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     float exitPupilFactor = preset ? c.x : ExitPupilFactor;
     float catEye          = preset ? a.w : CatEye;
     float catEyeStart     = preset ? b.x : CatEyeStart;
-    float sides           = preset ? b.y : (float)ApertureSides;
-    float curvature       = preset ? b.z : ApertureBladeCurvature;
-    float size            = preset ? b.w : ApertureSize;
 
-    // Apodization comes from the preset as well: it is the design's spherical-aberration signature, not a free
-    // knob. Edge Softness stays on the control under every preset, because it is a bake quality rather than an
-    // optical property.
-    float softness = ApertureSoftness;
-    float rim      = preset ? c.y : ApertureRim;
-    float center   = preset ? c.z : ApertureCenter;
-    float ring     = preset ? c.w : ApertureRing;
+    // The aperture block comes from the same resolver the field signature hashes, so the two cannot disagree
+    // about what the current lens is.
+    ApertureState ap = ResolveAperture();
+
+    float sides     = ap.sides;
+    float curvature = ap.curvature;
+    float softness  = ap.softness;
+    float rim       = ap.rim;
+    float center    = ap.center;
+    float ring      = ap.ring;
+    float size      = ap.size;
 
     int i = (int)vpos.x;
 
@@ -418,7 +498,13 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
         return float4(clamp(softness, 0.002, 0.9), saturate(rim), saturate(center), saturate(ring));
 
     if (i == HC_CAM_T_SIZE)
-        return float4(clamp(size, 0.005, 0.6), focalMm / max(fNumber, 1.0), 0.0, 0.0);
+    {
+        float4 d          = HC_PROFILE_D[profile];
+        float  distortionK1 = preset ? d.x : 0.0;
+        float  distortionK2 = preset ? d.y : 0.0;
+
+        return float4(clamp(size, 0.005, 0.6), focalMm / max(fNumber, 1.0), distortionK1, distortionK2);
+    }
 
     if (i == HC_CAM_T_GATE)
     {
@@ -428,6 +514,17 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
         float  pitchUm = gate.z;
 
         return float4(gateW, gateH, pitchUm, 0.0);
+    }
+
+    if (i == HC_CAM_T_ABERR)
+    {
+        float4 e          = HC_PROFILE_E[profile];
+        float  coatingEra = preset ? e.x : 0.0;
+        float  lateralCA  = preset ? e.y : 0.50;
+        float  loca       = preset ? e.z : 0.0;
+        float  anamorphic = preset ? e.w : 1.0;
+
+        return float4(coatingEra, lateralCA, loca, anamorphic);
     }
 
     // The field's hash, so a consumer can re-bake its own kernel exactly when the pupil changes without

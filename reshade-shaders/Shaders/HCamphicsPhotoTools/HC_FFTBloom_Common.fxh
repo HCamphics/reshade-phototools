@@ -1009,6 +1009,17 @@ void FFTStages2Bake(uint lane, bool forward)
 #endif
 }
 
+// The bake needs one complex only: the mask is a real scalar, so the second channel was always transformed as
+// zeros and never read. This halves the bake FFT's arithmetic.
+void FFTStages1Bake(uint lane, bool forward)
+{
+#if FFT_FUSED
+    FFTStages1FusedN(lane, BAKE_SIZE, LOG2_BAKE, forward);
+#else
+    FFTStages1N(lane, BAKE_SIZE, LOG2_BAKE, forward);
+#endif
+}
+
 /*==============================================================================
     Kernel spectrum
 ==============================================================================*/
@@ -1166,7 +1177,7 @@ void KernelFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
 
 void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    if (!BakeNeeded())
+    if (!BakeNeeded() || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
         return;
 
     int2 p = int2((int)dtid.x, (int)dtid.y);
@@ -1186,16 +1197,14 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float2 dC = d + float2(-o.x,  o.y);
     float2 dD = d + float2( o.x,  o.y);
 
-    float mR = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
-    float mG = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
-    float mB = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-              + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
+    // One mask, four sub-texel taps. The three channels used to be computed separately with identical inputs and
+    // then transformed as two identical complexes, of which only the first was ever read.
+    float m = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
+             + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
 
-    tex2Dstore(stBakeA, p, float4(mR, 0.0, mG, 0.0));
+    tex2Dstore(stBakeA, p, float4(m, 0.0, 0.0, 0.0));
 
-    tex2Dstore(stPupil, p, float4(mR, mG, mB, dirt));
+    tex2Dstore(stPupil, p, float4(m, m, m, dirt));
 }
 
 groupshared float2 g_dust_stats[DUST_SUM_THREADS];
@@ -1260,20 +1269,15 @@ void BakeFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint lane = gtid.x;
 
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
-    {
-        float4 v = tex2Dfetch(stBakeA, int2((int)k, (int)row));
-        g_fft0[GIDX(BitRevBake(k))] = v.xy;
-        g_fft1[GIDX(BitRevBake(k))] = v.zw;
-    }
+        g_fft0[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)k, (int)row)).xy;
     barrier();
 
-    FFTStages2Bake(lane, true);
+    FFTStages1Bake(lane, true);
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
-        float2 r  = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
-        float2 gg = g_fft1[GIDX(k2)] * INV_SQRT_BAKE;
-        tex2Dstore(stBakeA, int2((int)k2, (int)row), float4(r.x, r.y, gg.x, gg.y));
+        float2 r = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
+        tex2Dstore(stBakeA, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
     }
     barrier();
 }
@@ -1288,20 +1292,15 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint lane = gtid.y;
 
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
-    {
-        float4 v = tex2Dfetch(stBakeA, int2((int)col, (int)k));
-        g_fft0[GIDX(BitRevBake(k))] = v.xy;
-        g_fft1[GIDX(BitRevBake(k))] = v.zw;
-    }
+        g_fft0[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)col, (int)k)).xy;
     barrier();
 
-    FFTStages2Bake(lane, true);
+    FFTStages1Bake(lane, true);
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
-        float2 r  = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
-        float2 gg = g_fft1[GIDX(k2)] * INV_SQRT_BAKE;
-        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(r.x, r.y, gg.x, gg.y));
+        float2 r = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
+        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(r.x, r.y, 0.0, 0.0));
     }
     barrier();
 }
@@ -1317,7 +1316,7 @@ float3 DispWeight(float t)
 [shader("compute")]
 void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    if (!BakeNeeded())
+    if (!BakeNeeded() || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
         return;
 
     int2   o   = int2((int)dtid.x, (int)dtid.y);

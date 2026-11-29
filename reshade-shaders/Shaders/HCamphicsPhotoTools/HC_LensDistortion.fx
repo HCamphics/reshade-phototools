@@ -1,0 +1,313 @@
+/*==============================================================================
+
+    HC Lens Distortion - radial geometry, mustache, and anamorphic desqueeze.
+
+    Repo:    https://github.com/HCamphics/reshade-phototools
+    License: CC BY-NC 4.0 - see LICENSE in the repository root.
+
+    A lens does not project a rectilinear pinhole. Brown-Conrady says the radius on the sensor bends as
+    r' = r (1 + k1 rn^2 + k2 rn^4), where r is measured in millimetres on the gate rather than in raw uv - so a
+    24 mm on full frame bends its corners hard while the same glass on Super 35, or on a Micro Four Thirds body,
+    crops the middle of the image circle and shows a fraction of it.
+
+    Two shapes matter beyond plain barrel and pincushion:
+
+      mustache    a retrofocus wide-angle barrels through the mid-field (k1 < 0) and reverses into pincushion at
+                  the corner (k2 > 0), so a straight horizon acquires a wave.
+      anamorphic  a cylindrical front element squeezes horizontally and adds its own vertical curvature, which is
+                  where the "mumps" of a 2x front anamorphic comes from.
+
+    rn is normalised against the *full-frame* half-diagonal, not the gate's, so k1 and k2 stay in the units lens
+    reviews quote them in. A smaller gate therefore sees less distortion by construction, which is what cropping
+    the image circle does.
+
+    Pipeline, 1 pass
+        LensDistort   full   remap in the backbuffer, optional auto-zoom, warning
+
+    Place AFTER the depth-dependent and field-dependent effects - the depth of field reads ReShade's unwarped
+    depth, and the chromatic aberration and the vignette both measure the field to decide where a ray lands. All
+    of them describe the *undistorted* field; distortion is the remap of where the result ends up. Place it BEFORE
+    the sensor, because grain and demosaic blotches live on the silicon grid and must not be resampled by glass.
+
+==============================================================================*/
+
+#include "ReShade.fxh"
+#include "ReShadeUI.fxh"
+#include "HC_Camera.fxh"
+#include "HC_Lens.fxh"
+
+// Full-frame 36x24 mm half-diagonal, the radius published distortion charts are quoted against.
+static const float HC_FF_HALF_DIAG_MM = 21.63330765;
+
+/*==============================================================================
+    UI uniforms
+==============================================================================*/
+
+uniform int DistortionPreset <
+    ui_type = "combo";
+    ui_items = "From Lens Preset\0Rectilinear\0Retrofocus Wide\0Double-Gauss 50\0Telephoto 85\0Anamorphic 2x\0Fisheye 8\0Manual\0";
+    ui_category = "Distortion";
+    ui_label = "Distortion Preset";
+    ui_tooltip = "From Lens Preset takes k1 and k2 from HC Camera Link, so the chosen lens bends the frame. Any other item overrides it locally.";
+> = 0;
+
+uniform float Amount <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Distortion";
+    ui_label = "Amount";
+    ui_tooltip = "Scales the coefficients. 0 hands the frame back untouched and is exactly inert.";
+> = 1.0;
+
+uniform float K1 <
+    ui_type = "drag"; ui_min = -0.60; ui_max = 0.60; ui_step = 0.002;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Barrel Amount";
+    ui_tooltip = "The quadratic term. Negative pulls the image outward at the edges (barrel); positive pinches it (pincushion).";
+> = -0.04;
+
+uniform float K2 <
+    ui_type = "drag"; ui_min = -0.40; ui_max = 0.40; ui_step = 0.002;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Mustache Amount";
+    ui_tooltip = "The fourth-order term. Opposite in sign to Barrel Amount, it waves a straight horizon - what a retrofocus wide-angle does.";
+> = 0.01;
+
+uniform float AnamorphicDesqueeze <
+    ui_type = "drag"; ui_min = 0.50; ui_max = 2.00; ui_step = 0.01;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Anamorphic Desqueeze";
+    ui_tooltip = "Horizontal stretch. 1 is spherical; 1.33 or 2 stretches the frame that much wider, as desqueezing 2x footage does. Pairs with the bloom's Anamorphic Stretch.";
+> = 1.0;
+
+uniform float CylindricalVerticalK1 <
+    ui_type = "drag"; ui_min = -0.30; ui_max = 0.30; ui_step = 0.002;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Cylindrical Squeeze";
+    ui_tooltip = "Extra vertical barrel from a cylindrical front element: the anamorphic mumps. Negative bulges vertically.";
+> = 0.0;
+
+uniform bool AutoCrop <
+    ui_category = "Framing";
+    ui_label = "Auto-Zoom to Fill Frame";
+    ui_tooltip = "Shrinks the sample just enough that pincushion cannot pull the gate edge into view. Turning it off shows the authentic curved gate.";
+> = true;
+
+uniform float ZoomTrim <
+    ui_type = "drag"; ui_min = 0.80; ui_max = 1.25; ui_step = 0.001;
+    ui_category = "Framing";
+    ui_label = "Manual Zoom Trim";
+    ui_tooltip = "Framing scale applied after the automatic correction. Above 1 crops in, below 1 shows more gate.";
+> = 1.0;
+
+uniform int FilterQuality <
+    ui_type = "combo";
+    ui_items = "Bilinear\0Catmull-Rom\0";
+    ui_category = "Framing";
+    ui_label = "Resample Filter";
+    ui_tooltip = "Catmull-Rom keeps fine texture when the center is magnified; bilinear is a quarter of the taps and slightly softer.";
+> = 1;
+
+uniform int DebugView <
+    ui_type = "combo";
+    ui_items = "Final\0Distortion Grid\0Displacement\0";
+    ui_category = "Debug";
+    ui_category_closed = true;
+    ui_label = "Debug View";
+    ui_tooltip = "Distortion Grid overlays a rectilinear chart so a bent line is obvious; Displacement shows the shift in pixels.";
+> = 0;
+
+/*==============================================================================
+    Helpers
+==============================================================================*/
+
+struct DistortParams
+{
+    float k1;
+    float k2;
+    float desqueeze;
+    float cylY;
+};
+
+DistortParams GetDistortParams()
+{
+    DistortParams p;
+
+    if (DistortionPreset == 1)          // Rectilinear: the control that proves the pass is inert
+    {
+        p.k1 = 0.0; p.k2 = 0.0; p.desqueeze = 1.0; p.cylY = 0.0;
+    }
+    else if (DistortionPreset == 2)     // Retrofocus wide-angle: barrel mid-field, pincushion at the corner
+    {
+        p.k1 = -0.140; p.k2 = 0.055; p.desqueeze = 1.0; p.cylY = 0.0;
+    }
+    else if (DistortionPreset == 3)     // Double-Gauss 50, near-rectilinear
+    {
+        p.k1 = -0.028; p.k2 = 0.004; p.desqueeze = 1.0; p.cylY = 0.0;
+    }
+    else if (DistortionPreset == 4)     // Telephoto 85, a touch of pincushion
+    {
+        p.k1 =  0.032; p.k2 = 0.006; p.desqueeze = 1.0; p.cylY = 0.0;
+    }
+    else if (DistortionPreset == 5)     // 2x front anamorphic: squeeze plus mumps
+    {
+        p.k1 = -0.065; p.k2 = 0.015; p.desqueeze = 1.33; p.cylY = -0.055;
+    }
+    else if (DistortionPreset == 6)     // Fisheye
+    {
+        p.k1 = -0.380; p.k2 = -0.060; p.desqueeze = 1.0; p.cylY = 0.0;
+    }
+    else if (DistortionPreset == 7)     // Manual
+    {
+        p.k1 = K1; p.k2 = K2; p.desqueeze = AnamorphicDesqueeze; p.cylY = CylindricalVerticalK1;
+    }
+    else                                // From Lens Preset: the link's opinion, or flat if it has none
+    {
+        p.k1       = HCCam_DistortionK1();
+        p.k2       = HCCam_DistortionK2();
+        p.desqueeze = AnamorphicDesqueeze;
+        p.cylY      = CylindricalVerticalK1;
+    }
+
+    p.k1       *= Amount;
+    p.k2       *= Amount;
+    p.cylY     *= Amount;
+    p.desqueeze = lerp(1.0, p.desqueeze, saturate(Amount));
+
+    return p;
+}
+
+// The radial scale at a normalized full-frame radius squared. Sampling with a scale below 1 pulls the source
+// inward, which magnifies the center and bows straight lines outward - the barrel look; above 1 is pincushion.
+float RadialScale(float rn2, float k1, float k2)
+{
+    return 1.0 + k1 * rn2 + k2 * rn2 * rn2;
+}
+
+// The zoom that keeps every sampled coordinate inside [0, 1]. Only pincushion needs it: barrel samples inward and
+// cannot leave the frame, so the correction clamps to 1 there and the pass stays exactly flat.
+float ComputeAutoCropScale(DistortParams p)
+{
+    if (!AutoCrop)
+        return 1.0;
+
+    float2 halfMm    = SensorHalfMm(ReShade::AspectRatio);
+    float  rn2Edge   = (halfMm.x * halfMm.x) / (HC_FF_HALF_DIAG_MM * HC_FF_HALF_DIAG_MM);
+    float  rn2Corner = dot(halfMm, halfMm) / (HC_FF_HALF_DIAG_MM * HC_FF_HALF_DIAG_MM);
+
+    float sEdge   = RadialScale(rn2Edge,   p.k1, p.k2);
+    float sCorner = RadialScale(rn2Corner, p.k1, p.k2) * (1.0 + p.cylY * rn2Corner);
+
+    return min(1.0, 1.0 / max(max(sEdge, sCorner), 1e-3));
+}
+
+// Five-tap Catmull-Rom (the Jimenez arrangement): a full 4x4 bicubic is sixteen fetches for a difference nobody
+// can see under magnification.
+float3 SampleBicubic(float2 uv)
+{
+    float2 texSize = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+    float2 pos     = uv * texSize;
+    float2 tc      = floor(pos - 0.5) + 0.5;
+    float2 f       = pos - tc;
+    float2 f2      = f * f;
+    float2 f3      = f2 * f;
+
+    float2 w0 = f2 - 0.5 * (f3 + f);
+    float2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+    float2 w3 = 0.5 * (f3 - f2);
+    float2 w2 = 1.0 - w0 - w1 - w3;
+
+    float2 w12  = w1 + w2;
+    float2 tc0  = (tc - 1.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float2 tc3  = (tc + 2.0) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float2 tc12 = (tc + w2 / max(w12, 1e-5)) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+
+    float3 s = tex2Dlod(ReShade::BackBuffer, float4(tc12.x, tc0.y,  0.0, 0.0)).rgb * (w12.x * w0.y)
+             + tex2Dlod(ReShade::BackBuffer, float4(tc0.x,  tc12.y, 0.0, 0.0)).rgb * (w0.x  * w12.y)
+             + tex2Dlod(ReShade::BackBuffer, float4(tc12.x, tc12.y, 0.0, 0.0)).rgb * (w12.x * w12.y)
+             + tex2Dlod(ReShade::BackBuffer, float4(tc3.x,  tc12.y, 0.0, 0.0)).rgb * (w3.x  * w12.y)
+             + tex2Dlod(ReShade::BackBuffer, float4(tc12.x, tc3.y,  0.0, 0.0)).rgb * (w12.x * w3.y);
+
+    float wSum = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
+
+    return s / max(wSum, 1e-5);
+}
+
+
+/*==============================================================================
+    Pass
+==============================================================================*/
+
+float4 LensDistortInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    DistortParams p = GetDistortParams();
+
+    float  cropScale = ComputeAutoCropScale(p) / max(ZoomTrim, 0.1);
+    float2 d = (uv - 0.5) * cropScale;
+
+    // Horizontal stretch first: a 2x front anamorphic is squeezed on the negative, so desqueezing widens x.
+    d.x /= max(p.desqueeze, 0.25);
+
+    // Position on the gate in millimetres, the same measurement HC_Lens.fxh uses everywhere else.
+    float2 mm  = d * 2.0 * SensorHalfMm(ReShade::AspectRatio);
+    float  rn2 = dot(mm, mm) / (HC_FF_HALF_DIAG_MM * HC_FF_HALF_DIAG_MM);
+
+    float  radial = RadialScale(rn2, p.k1, p.k2);
+    float2 scale  = float2(radial, radial * (1.0 + p.cylY * rn2));
+
+    float2 warpedUV = 0.5 + d * scale;
+
+    if (DebugView == 2)
+    {
+        float pxShift = length((warpedUV - uv) * float2(BUFFER_WIDTH, BUFFER_HEIGHT));
+
+        return float4(saturate(pxShift / 40.0).xxx, 1.0);
+    }
+
+    bool inside = (warpedUV.x >= 0.0 && warpedUV.x <= 1.0 && warpedUV.y >= 0.0 && warpedUV.y <= 1.0);
+
+    float3 color = 0.0;
+    if (inside)
+    {
+        color = (FilterQuality == 1) ? SampleBicubic(warpedUV)
+                                     : tex2Dlod(ReShade::BackBuffer, float4(warpedUV, 0.0, 0.0)).rgb;
+    }
+
+    if (DebugView == 1)
+    {
+        // The chart is drawn in warped space, so the bent line is the thing you are looking at.
+        float2 gridCoord = warpedUV * float2(16.0 * ReShade::AspectRatio, 16.0);
+        float2 lineDist  = abs(frac(gridCoord + 0.5) - 0.5);
+        float  gridLine  = 1.0 - smoothstep(0.0, 0.035, min(lineDist.x, lineDist.y));
+        float3 base      = inside ? color * 0.35 : float3(0.04, 0.04, 0.05);
+
+        return float4(lerp(base, float3(0.15, 0.95, 0.45), gridLine), 1.0);
+    }
+
+    return float4(color, 1.0);
+}
+
+float4 LensDistort_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    // Nothing to do: hand the frame back untouched, with the warning on the same path as everywhere else.
+    if (Amount <= 0.0 && DebugView == 0)
+        return HCWarn(tex2D(ReShade::BackBuffer, uv), uv);
+
+    return HCWarn(LensDistortInner(vpos, uv), uv);
+}
+
+/*==============================================================================
+    Technique
+==============================================================================*/
+
+technique HC_LensDistortion <
+    ui_label = "HC Lens Distortion";
+    ui_tooltip = "Brown-Conrady radial distortion, mustache and anamorphic desqueeze, measured on the active sensor gate.\n\nPlace after HC DoF, the chromatic aberration and the vignette, and before HC Digital Sensor.";
+>
+{
+    pass LensDistort { VertexShader = PostProcessVS; PixelShader = LensDistort_PS; }
+}
+

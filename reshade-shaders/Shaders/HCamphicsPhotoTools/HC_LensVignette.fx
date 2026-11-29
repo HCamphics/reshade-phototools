@@ -208,6 +208,55 @@ sampler sLensT { Texture = TexLensT; AddressU = CLAMP; AddressV = CLAMP; MagFilt
 
 storage2D stLensT { Texture = TexLensT; };
 
+// The transmission depends only on the lens, the gate and the two amount sliders - all of which sit still while
+// gameplay runs. Hashing them into a 1x1 texel lets the 32-tap integral be skipped entirely on a frame where
+// nothing moved, which is every frame that is not being tuned.
+texture TexLensSig { Width = 1; Height = 1; Format = R32F; };
+sampler sLensSig { Texture = TexLensSig; };
+storage2D stLensSig { Texture = TexLensSig; };
+
+float LensSignature()
+{
+    ApertureState ap = LoadAperture();
+
+    float s = 0.5;
+    s = HashStep(s, HCCam_FocalMm() / 300.0);
+    s = HashStep(s, HCCam_FNumber() / 32.0);
+    s = HashStep(s, HCCam_ExitPupilFactor());
+    s = HashStep(s, HCCam_CatEye());
+    s = HashStep(s, HCCam_CatEyeStart());
+    s = HashStep(s, HCCam_GateW() / 100.0);
+    s = HashStep(s, HCCam_GateH() / 100.0);
+    s = HashStep(s, ap.sides / 32.0);
+    s = HashStep(s, ap.curvature);
+    s = HashStep(s, ap.softness);
+    s = HashStep(s, ap.rim);
+    s = HashStep(s, ap.center);
+    s = HashStep(s, ap.ring);
+    s = HashStep(s, ap.size);
+    s = HashStep(s, NaturalFalloff);
+    s = HashStep(s, MechanicalVignette);
+
+    // Offset away from zero so a freshly created (zeroed) texel always reads as changed.
+    return 0.5 + 0.5 * s;
+}
+
+bool LensNeeded()
+{
+    return SignatureChanged(tex2Dlod(sLensSig, float4(0.5, 0.5, 0.0, 0.0)).x, LensSignature());
+}
+
+// Its own pass: the transmission pass must not read the texel it is about to write, and a 1x1 target cannot share
+// a pass with the quarter-res one anyway.
+[shader("compute")]
+void LensSigCommit_CS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x != 0 || tid.y != 0)
+        return;
+
+    tex2Dstore(stLensSig, int2(0, 0), float4(LensSignature(), 0.0, 0.0, 0.0));
+}
+
 /*==============================================================================
     Passes
 ==============================================================================*/
@@ -216,7 +265,7 @@ storage2D stLensT { Texture = TexLensT; };
 [shader("compute")]
 void LensTransmission_CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= LENS_W || tid.y >= LENS_H)
+    if (!LensNeeded() || tid.x >= LENS_W || tid.y >= LENS_H)
         return;
 
     float2 uv   = (float2(tid.xy) + 0.5) * float2(1.0 / (float)LENS_W, 1.0 / (float)LENS_H);
@@ -268,6 +317,7 @@ technique HC_LensVignette <
 >
 {
     pass LensTransmission { ComputeShader = LensTransmission_CS<8, 8, 1>; DispatchSizeX = (LENS_W + 7) / 8; DispatchSizeY = (LENS_H + 7) / 8; DispatchSizeZ = 1; }
+    pass LensSigCommit    { ComputeShader = LensSigCommit_CS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
     pass LensComposite    { VertexShader = PostProcessVS; PixelShader = LensComposite_PS; }
 }
 
