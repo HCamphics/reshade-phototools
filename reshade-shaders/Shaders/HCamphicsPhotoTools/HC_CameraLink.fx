@@ -55,6 +55,17 @@ uniform int LensPreset <
     ui_tooltip = "Publishes a measured lens instead of the controls below. Anything other than Manual ignores the Lens and Aperture controls except Edge Softness, which is a bake quality rather than an optical one.";
 > = 0;
 
+// The gate is the sensor the lens is drawn on. Everything downstream that measures in millimetres - the CoC, the
+// natural falloff, the chromatic aberration's corner - reads it, so a Super35 body crops and falls off like one
+// instead of like a full-frame camera with a longer lens.
+uniform int SensorGate <
+    ui_type = "combo";
+    ui_items = "Full Frame 36x24\0Super 35\0APS-C\0Micro Four Thirds\0Medium Format\0Super 16\0";
+    ui_category = "Lens";
+    ui_label = "Sensor Gate";
+    ui_tooltip = "The sensor the lens is computed on. A smaller gate crops the field, so the corners fall off sooner and the same focus distance blurs more.";
+> = 0;
+
 uniform float FocalLength <
     ui_type = "drag"; ui_min = 8.0; ui_max = 300.0; ui_step = 1.0;
     ui_category = "Lens";
@@ -185,6 +196,19 @@ uniform float LensDirtTiling <
 // Helios 44-2 at f/2 and 0.85 an RF 85/1.2, which is cat eye 0.73 and 1.0 here because the clip scales with the
 // square of the pupil. Row 0 is Manual and is never read.
 static const int HC_PROFILE_ROWS = 9;
+
+// width, height, pixel pitch, spare. [SPEC] - manufacturer gate dimensions.
+#define HC_GATE_COUNT 6
+
+static const float4 HC_GATES[HC_GATE_COUNT] =
+{
+    float4(36.00, 24.00, 8.40, 0.0),   // Full Frame
+    float4(24.89, 18.66, 6.40, 0.0),   // Super 35
+    float4(23.50, 15.60, 3.76, 0.0),   // APS-C
+    float4(17.30, 13.00, 3.30, 0.0),   // Micro Four Thirds
+    float4(43.80, 32.90, 3.76, 0.0),   // Medium Format
+    float4(12.52,  7.41, 5.50, 0.0)    // Super 16
+};
 
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 {
@@ -395,6 +419,16 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
 
     if (i == HC_CAM_T_SIZE)
         return float4(clamp(size, 0.005, 0.6), focalMm / max(fNumber, 1.0), 0.0, 0.0);
+
+    if (i == HC_CAM_T_GATE)
+    {
+        float4 gate    = HC_GATES[clamp(SensorGate, 0, HC_GATE_COUNT - 1)];
+        float  gateW   = gate.x;
+        float  gateH   = gate.y;
+        float  pitchUm = gate.z;
+
+        return float4(gateW, gateH, pitchUm, 0.0);
+    }
 
     // The field's hash, so a consumer can re-bake its own kernel exactly when the pupil changes without
     // knowing which control moved.

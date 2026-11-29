@@ -22,15 +22,17 @@
 #define HC_LENS_INCLUDED
 
 #include "ReShade.fxh"
-
-static const float HC_SENSOR_W_MM = 36.0;
-static const float HC_SENSOR_H_MM = 24.0;
+// The gate lives in HC_CameraState, so a Super35 or Micro Four Thirds body crops and falls off like one instead
+// of like a full-frame camera with a longer lens. 36x24 - the desktop default - is exactly what this file used to
+// hardcode, so a scene without the link renders as before.
+#include "HC_Camera.fxh"
 
 // Half the size, in millimeters, of the part of the sensor this render covers.
 float2 SensorHalfMm(float aspect)
 {
-    float h = (aspect >= HC_SENSOR_W_MM / HC_SENSOR_H_MM) ? HC_SENSOR_W_MM * 0.5 / aspect
-                                                         : HC_SENSOR_H_MM * 0.5;
+    float w = max(HCCam_GateW(), 1.0);
+    float h = (aspect >= w / max(HCCam_GateH(), 1.0)) ? w * 0.5 / aspect
+                                                     : max(HCCam_GateH(), 1.0) * 0.5;
     return float2(h * aspect, h);
 }
 
@@ -51,14 +53,14 @@ float CornerMm()
 // and the thin-lens form gives a diameter. Half the plane scale below - do not use it for a distance.
 float PixelsPerMm()
 {
-    return 0.5 * ((float)BUFFER_WIDTH / HC_SENSOR_W_MM) * 1000.0;
+    return 0.5 * ((float)BUFFER_WIDTH / max(HCCam_GateW(), 1.0)) * 1000.0;
 }
 
 // Pixels per millimeter on the sensor plane: the full scale, for distances rather than radii. A lateral
 // chromatic aberration is a displacement, so it quotes against this one - getting them mixed up doubles it.
 float PixelsPerMmPlane()
 {
-    return (float)BUFFER_WIDTH / HC_SENSOR_W_MM;
+    return (float)BUFFER_WIDTH / max(HCCam_GateW(), 1.0);
 }
 
 // k, the CoC in pixels a surface has at half the focus distance. Everything else is SignedCoCPixels.

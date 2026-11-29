@@ -240,8 +240,21 @@ texture TexDilate  { Width = DIL_W;    Height = DIL_H;    Format = R16F; };
 // The gather radius each texel used. The layers' alpha carries coverage now, so the denoise and the
 // upsample read their defocus signal from here.
 texture TexGatherCoC { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
+// Pooling lets ReShade alias these two with another effect's identically-described transient. The saving is exact
+// and small - 8.3 MB at 1080p, because 960x540 RGBA16F is 4.15 MB apiece - and the risk is silent aliasing if
+// another pooled effect holds one live at the same moment. Off by default; turn it on with DOF_POOLED=1 and
+// measure it with _dev/tools/probe_stats.py before and after, not the Statistics tab.
+#ifndef DOF_POOLED
+    #define DOF_POOLED 0
+#endif
+
+#if DOF_POOLED
+texture TexFar  < pooled = true; > { Width = GATHER_W; Height = GATHER_H; Format = RGBA16F; };
+texture TexNear < pooled = true; > { Width = GATHER_W; Height = GATHER_H; Format = RGBA16F; };
+#else
 texture TexFar  { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F; };
 texture TexNear { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F; };
+#endif
 // Quarter frame: a texel covers 2x2 gather texels, so one value serves the whole 3x3 the denoise reads.
 texture TexVariance { Width = VAR_W; Height = VAR_H; Format = RG16F; };
 
@@ -251,9 +264,14 @@ texture TexVariance { Width = VAR_W; Height = VAR_H; Format = RG16F; };
 texture TexFocus     { Width = 1; Height = 1; Format = R32F; };
 texture TexFocusPrev { Width = 1; Height = 1; Format = R32F; };
 
-// Denoised layers, written by DoFDenoise_CS.
+// Denoised layers, written by DoFDenoise_CS. Pooled with the raw pair above for the same reason.
+#if DOF_POOLED
+texture TexFarS  < pooled = true; > { Width = GATHER_W; Height = GATHER_H; Format = RGBA16F; };
+texture TexNearS < pooled = true; > { Width = GATHER_W; Height = GATHER_H; Format = RGBA16F; };
+#else
 texture TexFarS  { Width = GATHER_W;    Height = GATHER_H;     Format = RGBA16F; };
 texture TexNearS { Width = GATHER_W;    Height = GATHER_H;     Format = RGBA16F; };
+#endif
 
 sampler sColor { Texture = TexColor; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 // The gather reads the color unfiltered: TexColor is half res, so a filtered tap straddling a

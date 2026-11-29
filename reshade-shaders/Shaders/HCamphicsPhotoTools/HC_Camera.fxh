@@ -18,6 +18,8 @@
         texel 2     cat eye   clip start   blade count   blade curvature
         texel 3     softness  rim      center        ring
         texel 4     size      pupil mm  -             -
+        texel 5     field hash  field size  -           -
+        texel 6     gate mm w  gate mm h   pitch um    -
 
     Reading is one POINT fetch of a 32 x 4 byte texture, and the values do not change within a frame, so
     the compiler folds the fetches in a pixel shader into a handful of registers. Nothing here is
@@ -74,6 +76,7 @@ uniform uint HC_FRAMECOUNT < source = "framecount"; >;
 #define HC_CAM_T_APOD   3
 #define HC_CAM_T_SIZE   4
 #define HC_CAM_T_FIELD  5
+#define HC_CAM_T_GATE   6
 
 // Link modes, as the link effect writes them into texel 0's w.
 #define HC_CAM_MODE_OFF     0.0
@@ -204,6 +207,23 @@ float HCCam_Ring()
 float HCCam_Size()
 {
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SIZE).x : HC_CAM_DEF_SIZE;
+}
+
+// The sensor gate the lens maths is built on: width, height, pixel pitch. HC_Lens.fxh reads these instead of
+// assuming 36x24, so the CoC, the cos^4 falloff and the chromatic aberration's corner all follow the same gate.
+float HCCam_GateW()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GATE).x : 36.0;
+}
+
+float HCCam_GateH()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GATE).y : 24.0;
+}
+
+float HCCam_PitchUm()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GATE).z : 8.4;
 }
 
 // The hash the link's pupil bake keys on. Reading it rather than recomputing it means a consumer re-bakes

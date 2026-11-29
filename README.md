@@ -27,7 +27,12 @@ Everything is driven by `HC_CameraLink.fx`
 **`HC_CameraLink.fx` is not optional.** It is the only shader that holds the camera and lens information. The other effects no
 longer have those controls.
 
-- **Put `HC Camera Link` above the other HC effects.** 
+- **Put `HC Camera Link` above the other HC effects.**
+- **`Sensor Gate` sets the sensor the lens is computed on** - full frame, Super 35, APS-C, Micro Four Thirds,
+  Medium Format or Super 16. The circles of confusion, the natural falloff and the chromatic aberration's
+  corner all follow it, so a smaller gate crops the field, blurs more at the same focus distance and loses its
+  corners sooner. Full frame is the default and is exactly what the pack used to hardcode.
+
 
 ## Requirements
 
