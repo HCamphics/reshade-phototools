@@ -1,0 +1,686 @@
+/*==============================================================================
+
+    HC Auto Exposure - a camera meter, not a game's eye adaptation.
+
+    A camera does not try to make every frame look like noon. It solves for the metered brightness inside physical
+    limits, using a spatial weighting and a highlight policy that belong to the manufacturer. This effect is that
+    meter: a metering pattern, a percentile-clipped statistic over a 256-bin log2 histogram, and a two-rate chase
+    with a deadband, an EV clamp and an AE lock.
+
+    The three stages, and where each comes from:
+
+        weighting     the metering pattern. Average, centre-weighted, spot or highlight-weighted, which is what real
+                      bodies actually differ in - Canon's evaluative, Nikon's matrix database and Sony's highlight
+                      priority are priors over the same statistic, not different integrators.
+
+        statistic     a percentile-clipped mean over a log2-luminance histogram. This is Unreal's LowPercent and
+                      Unity HDRP's 128-bin histogram: drop the darkest and brightest tails by *area*, so a 2% sun
+                      disc or a black letterbox bar cannot drag the frame.
+
+        chase         two rates - brightening and darkening - with a deadband so it stops hunting once converged, and
+                      a clamp so a cutscene cannot pump the frame from black to white in one frame.
+
+    The honest ceiling. The backbuffer is display-referred: the game already tone-mapped. So the "exposure" here is
+    an EV shift on tone-mapped code values. It is not the same operator as opening an aperture, and it cannot recover
+    a highlight the game already clipped. That is why nothing here is called EV100, ISO or shutter: the calibration
+    control applies only the ISO 2720 difference between a camera's K = 12.5 and a meter's K = 14, a real sixth of a
+    stop, and nothing more.
+
+    Pipeline, 3 passes
+        AeMeter   grid        strided taps -> weighted log2 luminance -> groupshared -> R32U histogram
+        AeSolve   1x1         prefix sum, percentiles, the chase, the clamp -> 1x1 state, and clears the histogram
+        AeApply   full        multiply by exp2(EV + Compensation)
+
+    Cost: the meter is a fixed 9,216 taps whatever the resolution, the solve is one thread doing 256 adds, and the
+    apply is one fetch and one multiply. Nothing here reads depth or another effect's state.
+
+    Repo:    https://github.com/HCamphics/reshade-phototools
+    License: CC BY-NC 4.0 - see LICENSE in the repository root.
+
+==============================================================================*/
+
+#include "ReShade.fxh"
+#include "ReShadeUI.fxh"
+
+// AE reads the shared state - the body HC Digital Sensor publishes - but never draws the link warning, so the
+// banner texture stays undeclared here. That is 3.7 MB of VRAM this effect does not spend.
+#define HC_NO_LINK_WARNING
+#include "HC_Camera.fxh"
+#include "HC_Color.fxh"
+
+/*==============================================================================
+    Textures
+
+    The histogram needs integer storage: a float texture cannot be atomically incremented, and ReShade does expose
+    R32U with atomicAdd - confirmed by compiling it here, and by FlexAgX shipping the same construction. Bins 0..255
+    are the histogram, then two counters: samples taken, and how many arrived already clipped white.
+
+    The state is two texels of one RGBA32F, the pack's usual pattern:
+        texel 0: applied EV, target EV, metered statistic in EV, fraction of taps already clipped white
+        texel 1: initialised flag, EV limit (for the debug bar), spare, spare
+==============================================================================*/
+
+#define AE_BINS     256
+#define AE_EV_MIN (-12.0)
+#define AE_EV_MAX (   4.0)
+
+#define AE_MEAS_W 128
+#define AE_MEAS_H  72
+#define AE_TAPS (AE_MEAS_W * AE_MEAS_H)
+
+texture2D AeHist { Width = AE_BINS + 2; Height = 1; Format = R32U; };
+storage2D<uint> stAeHist { Texture = AeHist; };
+sampler2D<uint> sAeHist  { Texture = AeHist; };
+
+texture2D AeState { Width = 2; Height = 1; Format = RGBA32F; };
+storage2D stAeState { Texture = AeState; };
+sampler2D sAeState  { Texture = AeState; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+
+// The chase reads last frame's state and writes this frame's. They cannot be the same resource in one pass - reading
+// a texture back through its own UAV is undefined in D3D11, which is the trap HC_DoF's samplers document - so the
+// solve writes here and a one-thread commit pass copies it back.
+//
+// POINT filtering is not optional: this is a 2x1 texture, so u = 0.5 is the seam between the two texels and a linear
+// tap there returns the average of them. Reads use tex2Dfetch with integer coordinates for the same reason - a
+// filter that interpolates two unrelated numbers into one is not a subtle error, it is a different state.
+texture2D AeStateNext { Width = 2; Height = 1; Format = RGBA32F; };
+storage2D stAeStateNext { Texture = AeStateNext; };
+sampler2D sAeStateNext  { Texture = AeStateNext; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+
+// Written by HC Digital Sensor, which runs *after* this effect, so this reads the previous frame's body choice. Declared
+// in HC_Camera.fxh with the rest of the shared state; the header notes why the lag is the price of following at all.
+
+uniform float AeFrameTime < source = "frametime"; >;
+
+/*==============================================================================
+    UI
+
+    Four controls a photographer uses and five for the people who want them. `Meter Preset` is the same idea as the
+    lens presets: Manual leaves the sliders in charge, and picking a body overrides them with its metering philosophy.
+==============================================================================*/
+
+uniform int AeMode <
+    ui_type = "combo";
+    ui_items = "Average\0Center Weighted\0Spot\0Highlight Weighted\0";
+    ui_category = "Metering";
+    ui_label = "Metering";
+    ui_tooltip = "Which part of the frame the meter believes. Spot reads the middle 6%; Highlight shifts the statistic toward the bright end.";
+> = 1;
+
+uniform float AeCompensation <
+    ui_type = "drag"; ui_min = -5.0; ui_max = 5.0; ui_step = 0.3333333;
+    ui_category = "Metering";
+    ui_label = "Compensation";
+    ui_tooltip = "In thirds of a stop, as a camera's compensation dial. Negative protects highlights, positive opens the shadows. Leave the Exposure sliders in HC Mastering and HC Digital Sensor at zero while the meter runs, or the two double.";
+> = 0.0;
+
+uniform float AeAdaptation <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Metering";
+    ui_label = "Adaptation";
+    ui_tooltip = "How fast the meter follows the scene. 0 is the slowest, about a second and a half to settle a step; 1 is nearly instant, for judging a still. AE Lock holds the exposure outright.";
+> = 0.35;
+
+uniform int AeLock <
+    ui_type = "combo";
+    ui_items = "Off\0On\0";
+    ui_category = "Metering";
+    ui_label = "AE Lock";
+    ui_tooltip = "Freezes the exposure, so panning across a window no longer changes the frame. Off leaves the meter running.";
+> = 0;
+
+uniform int AeFollowBody <
+    ui_type = "checkbox";
+    ui_category = "Metering";
+    ui_label = "Follow Sensor";
+    ui_tooltip = "Meters the way the body chosen in HC Digital Sensor meters, a frame late because this effect runs first. With no body published - that effect off, or set to Manual - the preset below decides, and a sensor that stops reporting is noticed within three frames.";
+> = 1;
+
+uniform int AePreset <
+    ui_type = "combo";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0";
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Meter Preset";
+    ui_tooltip = "The same body list as HC Digital Sensor, because a camera meters the way its maker chose. The fallback: with Follow Sensor on, that effect decides and this is used only when it publishes no body. Manual uses the sliders here.";
+> = 0;
+
+uniform float AeLowPercent <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 50.0; ui_step = 1.0;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Low Trim";
+    ui_tooltip = "Percent of the darkest area to ignore, so black bars and deep shadow cannot drive the frame bright.";
+> = 12.0;
+
+uniform float AeHighPercent <
+    ui_type = "drag"; ui_min = 50.0; ui_max = 100.0; ui_step = 0.5;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "High Trim";
+    ui_tooltip = "Percent of the brightest area to ignore, so a sun disc or a specular glint cannot drive the frame dark. Too high and a bright sky counts as midtone, which is what over-brightens it.";
+> = 97.5;
+
+uniform float AeEVLimit <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 8.0; ui_step = 0.1;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "EV Limit";
+    ui_tooltip = "How far the meter may move the frame from its untouched exposure. The guard against pumping on a cutscene.";
+> = 4.0;
+
+uniform int AeCalibration <
+    ui_type = "combo";
+    ui_items = "Camera\0Meter\0";
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Calibration";
+    ui_tooltip = "ISO 2720 reflected-light constant: cameras use K 12.5, separate meters K 14, which is a sixth of a stop apart.";
+> = 0;
+
+uniform int AeShowMeter <
+    ui_type = "combo";
+    ui_items = "Off\0On\0";
+    ui_category = "Debug";
+    ui_category_closed = true;
+    ui_label = "Show Meter";
+    ui_tooltip = "Draws the metered band and the applied EV as a bar along the bottom of the frame.";
+> = 0;
+
+/*==============================================================================
+    The meter presets
+
+    One row per body, in the same order as HC_SensorProfiles.fxh, because a body's metering philosophy is part of the
+    camera just as its CFA and its primaries are. A second "house" list would be two ways to say one thing. Row i is
+    sensor index i + 1, because that combo leads with Manual, and Follow Sensor indexes this table directly - so the
+    order is load-bearing, and run_tests.py compares the two combos name by name.
+
+        mode      0 Average, 1 Centre, 2 Spot, 3 Highlight
+        low/high  the percentile window, in percent of area
+        tauUp     seconds to cover 63% of a brightening step; tauDown the same for darkening
+        limit     the EV clamp
+        bias      the calibration offset in EV
+
+    The numbers are `[EMPIRICAL]` in the pack's sense - the structure is from the sources, the per-body values are a
+    documented interpretation, exactly like the lens tables. Speeds are stored as time constants rather than EV/s so
+    the chase is frame-rate independent: 0.25 s is roughly 4 EV/s for a large step, and 1.25 s is roughly 0.8 EV/s,
+    which is a cinema iris.
+==============================================================================*/
+
+#define AE_PRESET_COUNT 12
+
+// ISO 2720: EV100 = log2(L * 100 / K). Going from a camera's K 12.5 to a meter's K 14 makes the meter read a lower
+// EV for the same scene, and a lower EV means more exposure: log2(14/12.5) = +0.163 stops *brighter*. Both the table
+// below and the Calibration control use the signed value for that reason.
+#define AE_K_METER_OFFSET 0.1631
+
+static const float4 AE_PRESET_A[AE_PRESET_COUNT] =
+{
+    float4(1.0, 12.0, 94.0, 0.35),   // Neutral      centre weighted, the pack's own default
+    float4(0.0, 10.0, 90.0, 1.25),   // ARRI         average, slow and damped: a cinema iris
+    float4(1.0, 15.0, 94.0, 0.45),   // Canon C300   evaluative centre, camera K
+    float4(3.0, 75.0, 98.0, 0.35),   // Sony Venice  highlight-weighted: protect the window
+    float4(1.0, 12.0, 92.0, 0.50),   // Panasonic    centre weighted, measured
+    float4(1.0, 10.0, 90.0, 0.55),   // RED          centre weighted, metered before the ISO curve
+    float4(0.0, 12.0, 95.0, 0.60),   // BMD 12K      average over the full frame
+    float4(1.0, 20.0, 92.0, 0.60),   // Hasselblad   classic centre, long window
+    float4(1.0, 12.0, 93.0, 0.40),   // Fuji X-H2S   centre weighted, brisk
+    float4(0.0, 15.0, 90.0, 0.50),   // Sigma Foveon average, no highlight protection of note
+    float4(0.0, 10.0, 88.0, 0.70),   // Bolex D16    average, wide and unhurried
+    float4(1.0,  8.0, 85.0, 0.30)    // Sony VX1000  centre, fast, and it blows highlights anyway
+};
+
+static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
+{
+    float4(0.33, 4.0,  0.0,               0.0),   // Neutral
+    float4(1.25, 3.0,  AE_K_METER_OFFSET, 0.0),   // ARRI: cinema meter K
+    float4(0.33, 4.0,  0.0,               0.0),   // Canon C300: camera K
+    float4(0.30, 4.0,  AE_K_METER_OFFSET, 0.0),   // Sony Venice: cinema meter K
+    float4(0.40, 3.5,  0.0,               0.0),   // Panasonic
+    float4(0.45, 4.0,  0.0,               0.0),   // RED
+    float4(0.40, 5.0,  0.0,               0.0),   // BMD 12K
+    float4(0.60, 3.5,  0.0,               0.0),   // Hasselblad
+    float4(0.30, 4.0,  0.0,               0.0),   // Fuji X-H2S
+    float4(0.45, 4.0,  0.0,               0.0),   // Sigma Foveon
+    float4(0.50, 4.5,  0.0,               0.0),   // Bolex D16
+    float4(0.25, 5.0,  AE_K_METER_OFFSET, 0.0)    // Sony VX1000: a meter's K, consumer tolerance
+};
+
+// where the metered statistic should sit: 18% grey is log2(0.18) in *linear* light, and the meter decodes to linear
+// before it measures, so this is the right anchor for both an SDR and an HDR buffer
+#define AE_ANCHOR_EV ( -2.4739312 )
+
+// A step larger than this is a cut, not a pan, so it snaps instead of ramping. It has to be well above what a
+// pan can do: swinging a window into frame moves the metered mean by a stop or two in one frame, and a 1.5 EV
+// threshold turned every such pan into a visible jump. At 3 the pops are gone and a cutscene cut still snaps;
+// the price is that a genuine cut below 3 EV ramps over roughly a second, which is the gentler failure.
+#define AE_CUT_EV 3.0
+
+// stops of disagreement tolerated once converged, so the meter stops hunting
+#define AE_DEADBAND 0.05
+
+struct AeParams
+{
+    int   mode;
+    float lowTrim;
+    float highTrim;
+    float tauUp;
+    float tauDown;
+    float evLimit;
+    float bias;
+};
+
+AeParams ResolveAe()
+{
+    AeParams p;
+
+    p.mode     = AeMode;
+    p.lowTrim  = AeLowPercent;
+    p.highTrim = AeHighPercent;
+    p.evLimit  = AeEVLimit;
+    p.bias     = (AeCalibration == 1) ? AE_K_METER_OFFSET : 0.0;
+
+    // The Adaptation slider maps to a time constant the way a camera's ladder does: slow enough to see, fast
+    // enough to be useful. Darkening is quicker than brightening, which is how an eye behaves and how the engines
+    // ship it (Unreal's SpeedUp 3.0 against SpeedDown 1.0 is a factor of three the other way round; here it is 0.7).
+    p.tauUp   = lerp(1.60, 0.04, saturate(AeAdaptation));
+    p.tauDown = p.tauUp * 0.70;
+
+    // The sensor's body choice, a frame late. Manual (0) and "the sensor has not run yet" are both 0 in that texel, so
+    // neither needs its own flag: either way the preset below decides. The offset is one because the sensor's combo
+    // leads with Manual and this table does not - run_tests.py checks that mapping name by name.
+    int i = -1;
+
+    if (AeFollowBody)
+    {
+        int body = (int)(HC_SensorBodyIndex() + 0.5);
+        i = (body <= 0) ? -1 : min(body - 1, AE_PRESET_COUNT - 1);
+    }
+
+    if (i < 0)
+        i = (AePreset <= 0) ? -1 : min(AePreset - 1, AE_PRESET_COUNT - 1);
+
+    if (i >= 0)
+    {
+        float4 a = AE_PRESET_A[i];
+        float4 b = AE_PRESET_B[i];
+
+        p.mode     = (int)a.x;
+        p.lowTrim  = a.y;
+        p.highTrim = a.z;
+        p.tauUp    = a.w;
+        p.tauDown  = b.x;
+        p.evLimit  = b.y;
+        p.bias     = b.z;
+    }
+
+    // Highlight weighting is a percentile policy, not a sampling pattern, so the mode alone has to move the
+    // window. Without this, picking it in Manual mode returns taps identical to Average and the control does
+    // nothing. The preset rows carry their own windows, so this only runs when the table did not answer: a body
+    // that asked for 98% (Sony Venice protects the window) must not be pushed to 99.5 by a Manual fallback.
+    if (i < 0 && p.mode == 3)
+    {
+        p.lowTrim  = max(p.lowTrim,  65.0);
+        p.highTrim = max(p.highTrim, 99.5);
+    }
+
+    return p;
+}
+
+/*==============================================================================
+    Metering
+
+    A strided grid of taps, fixed at 128x72 whatever the resolution, so the statistic does not drift with the size of
+    the framebuffer and a 4K frame costs the same as a 1080p one. Each tap is weighted by the metering pattern; a tap
+    below full weight is *included stochastically* against a fixed hash, which is what lets a uint histogram carry a
+    fractional spatial weight without float counters.
+
+    The histogram is 256 bins over -12..+4 EV, so about a sixteenth of a stop per bin. That is finer than Unity's
+    128 bins over the same range, and the reason is that this pack's frames can come from an HDR swapchain.
+==============================================================================*/
+
+#define AE_GROUP 8
+
+groupshared uint g_aeBins[AE_BINS];
+groupshared uint g_aeSamples;
+groupshared uint g_aeWhite;
+// The metering pattern, resolved once for the whole group. Calling ResolveAe() per thread meant 9,216 copies
+// of a texture fetch and a dynamic table lookup for one integer that is the same in every lane.
+groupshared int  g_aeMode;
+
+// The backbuffer is sRGB-encoded on SDR, so luminance has to be measured in linear light or the meter is reading a
+// gamma curve and aiming at the wrong grey. Two exact standards are a smaller liability than depending on another
+// effect's header, which is the same call HC_LensVignette and HC_DoF make.
+// What the back buffer actually holds. ReShade reports it: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear),
+// 3 HDR10 (ST.2084 PQ code values in Rec.2020), 4 HLG. Treating everything above 1 as linear - which this file
+// did - is only right for scRGB: on HDR10 it multiplies PQ code values directly, which bends the transfer curve,
+// shifts hue and measures highlights with the wrong weights.
+#define AE_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+#define AE_PQ      (BUFFER_COLOR_SPACE == 3)
+
+// Where the frame's own highlights run out, in the meter's units, and what counts as already clipped: 1.0 on an sRGB
+// frame; a 1000-nit display on PQ, whose units are 100 nits, so 10; four times SDR white on a linear buffer, which is
+// where a display stops. One definition, because the two numbers have to agree.
+#define AE_PEAK (AE_PQ ? 10.0 : (AE_ENCODED ? 1.0 : 4.0))
+#define AE_CLIP_LEVEL (AE_PEAK * 0.98)
+
+// HDR10 code values are PQ normalized to 10,000 nits. The meter works in linear light where 1.0 is SDR white, so
+// the decode target is this many nits; 100 is the SDR-reference convention, 203 is the common HDR10 grading
+// white. Get this wrong and the meter aims one or two stops off on an HDR display, which is why it is a named
+// constant rather than a magic factor.
+#define AE_PQ_WHITE_NITS 100.0
+
+float3 AeDecode(float3 c)
+{
+#if AE_PQ
+    float3 lin;
+    lin.r = HCColor_PQDecode(c.r);
+    lin.g = HCColor_PQDecode(c.g);
+    lin.b = HCColor_PQDecode(c.b);
+    return lin * AE_PQ_WHITE_NITS;
+#elif AE_ENCODED
+    float3 lo = c / 12.92;
+    float3 hi = pow(max(c + 0.055, 0.0) / 1.055, 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+#else
+    return c;
+#endif
+}
+
+float3 AeEncode(float3 c)
+{
+#if AE_PQ
+    float3 n;
+    n.r = HCColor_PQEncode(c.r / AE_PQ_WHITE_NITS);
+    n.g = HCColor_PQEncode(c.g / AE_PQ_WHITE_NITS);
+    n.b = HCColor_PQEncode(c.b / AE_PQ_WHITE_NITS);
+    return n;
+#elif AE_ENCODED
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
+#else
+    return c;
+#endif
+}
+
+// Luminance weights for the space the light is in. Rec.2020 for HDR10, Rec.709 everywhere else - weighting a wide
+// gamut with narrow-gamut weights is a hue-dependent error in the very number the meter aims.
+float3 AeLuma()
+{
+#if AE_PQ
+    return float3(0.2627, 0.6780, 0.0593);
+#else
+    return float3(0.2126, 0.7152, 0.0722);
+#endif
+}
+
+float AeHash(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+float AeTapWeight(float2 uv, int mode)
+{
+    float2 c = (uv - 0.5) * 2.0;
+    float  r = length(c);                       // 0 centre, 1 mid-edge, ~1.41 corner
+
+    if (mode == 0) return 1.0;                  // Average: every tap counts
+    if (mode == 1) return saturate(1.35 - r * 0.95);   // Center weighted: full at centre, nothing past ~1.4
+    if (mode == 2) return (r < 0.276) ? 1.0 : 0.0;     // Spot: a circle of about 6% of the area
+    return 1.0;                                 // Highlight weighted: same taps, high percentile (see ResolveAe)
+}
+
+[shader("compute")]
+void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+{
+    uint lane   = gtid.y * AE_GROUP + gtid.x;
+    uint stride = AE_GROUP * AE_GROUP;
+
+    for (uint i = lane; i < AE_BINS; i += stride)
+        g_aeBins[i] = 0u;
+
+    if (lane == 0)
+    {
+        g_aeSamples = 0u;
+        g_aeWhite   = 0u;
+        g_aeMode    = ResolveAe().mode;
+    }
+
+    barrier();
+
+    if (dtid.x < AE_MEAS_W && dtid.y < AE_MEAS_H)
+    {
+        int mode = g_aeMode;
+
+        float2 uv  = (float2(dtid.xy) + 0.5) / float2(AE_MEAS_W, AE_MEAS_H);
+        float3 lin = AeDecode(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
+        float  l   = max(dot(lin, AeLuma()), 1e-6);
+
+        float w = AeTapWeight(uv, mode);
+
+        if (w > 0.0 && AeHash(float2(dtid.xy)) <= w)
+        {
+            float ev  = log2(l);
+            float t   = saturate((ev - AE_EV_MIN) * (1.0 / (AE_EV_MAX - AE_EV_MIN)));
+            uint  bin = (uint)(t * (float)(AE_BINS - 1) + 0.5);
+
+            atomicAdd(g_aeBins[bin], 1u);
+            atomicAdd(g_aeSamples, 1u);
+
+            // Per channel, not luminance: saturated red neon clips at 1.0 with a luminance of about 0.21, and a
+            // luminance-only test never notices it. Real RGB histograms count clipped channels. The level is the
+            // buffer's own peak: a fixed 0.98 counted every PQ value over 98 nits as clipped, which is paper white.
+            if (max(lin.r, max(lin.g, lin.b)) >= AE_CLIP_LEVEL)
+                atomicAdd(g_aeWhite, 1u);
+        }
+    }
+
+    barrier();
+
+    for (uint b = lane; b < AE_BINS; b += stride)
+    {
+        if (g_aeBins[b] != 0u)
+            atomicAdd(stAeHist, int2((int)b, 0), g_aeBins[b]);
+    }
+
+    if (lane == 0)
+    {
+        if (g_aeSamples != 0u) atomicAdd(stAeHist, int2(AE_BINS, 0), g_aeSamples);
+        if (g_aeWhite   != 0u) atomicAdd(stAeHist, int2(AE_BINS + 1, 0), g_aeWhite);
+    }
+}
+
+/*==============================================================================
+    The chase
+
+    One thread, 256 adds. The percentile-clipped mean is a walk up the cumulative histogram: bins below the low trim
+    and above the high trim are simply not accumulated, which is exactly Unreal's LowPercent and HDRP's two-sided
+    exclusion. The histogram is zeroed here, at the end, so the next frame's meter has a clean slate without a
+    fourth pass.
+
+    Then the law: a target in EV, a clamp, a deadband, and two time constants. A step larger than AE_CUT_EV is a cut
+    rather than a pan, so it snaps - that is the anti-pumping guard, and it is what the engines' EV clamp exists for.
+==============================================================================*/
+
+[shader("compute")]
+void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
+{
+    if (any(dtid.xy != 0u))
+        return;
+
+    AeParams p = ResolveAe();
+
+    uint total = tex2Dfetch(stAeHist, int2(AE_BINS, 0)).x;
+    uint white = tex2Dfetch(stAeHist, int2(AE_BINS + 1, 0)).x;
+
+    float loFrac = saturate(p.lowTrim * 0.01);
+    float hiFrac = saturate(p.highTrim * 0.01);
+
+    float binStep = (AE_EV_MAX - AE_EV_MIN) / (float)(AE_BINS - 1);
+    float loCount = loFrac * (float)total;
+    float hiCount = hiFrac * (float)total;
+
+    // Where the brightest 1.5% of the frame starts, in EV. The same walk gives it away for free, and it is the number
+    // that decides how much gain the frame can actually take.
+    float p98Count = 0.985 * (float)total;
+    float p98Ev    = AE_EV_MAX;
+
+    float sum = 0.0;
+    float n   = 0.0;
+    uint  cum = 0u;
+
+    for (int i = 0; i < AE_BINS; ++i)
+    {
+        uint  c    = tex2Dfetch(stAeHist, int2(i, 0)).x;
+        float here = (float)cum;
+        float next = here + (float)c;
+
+        // Only the part of this bin inside the trimmed window counts. Testing the bin's *start* against the threshold
+        // instead would add or drop a whole bin when a large flat region straddles it - a sky or a dark interior
+        // crossing the trim by one sample - and that is a visible step in the exposure.
+        float take = max(0.0, min(next, hiCount) - max(here, loCount));
+
+        if (take > 0.0)
+        {
+            // Bin i's centre, exactly: the meter rounds to the nearest bin, so bin i *is* AE_EV_MIN + i * binStep. This
+            // read (i + 0.5) * binStep for a while, which aimed the meter a half bin - 0.031 EV - bright. Invisible in
+            // a frame, but a meter with a standing bias is a meter that cannot be calibrated. Unreal never meets the
+            // question: it averages the continuous scaled log luminance and inverts the scale exactly, never binning.
+            sum += (AE_EV_MIN + (float)i * binStep) * take;
+            n   += take;
+        }
+
+        if (here < p98Count && next >= p98Count)
+            p98Ev = AE_EV_MIN + (float)i * binStep;
+
+        cum += c;
+    }
+
+    for (int j = 0; j < AE_BINS + 2; ++j)
+        tex2Dstore(stAeHist, int2(j, 0), 0u);
+
+    float metered = (n > 0.0) ? (sum / n) : AE_ANCHOR_EV;
+
+    float4 s0 = tex2Dfetch(sAeState, int2(0, 0));
+    float4 s1 = tex2Dfetch(sAeState, int2(1, 0));
+
+    // A non-finite value in the state survives every clamp below unchanged, and NaN fails both comparisons in the
+    // chase - so it would be written back every frame for the rest of the session: a black or blown frame that only a
+    // preset reload clears. The test is a range, not isnan(): ReShade compiles without IEEE strictness, so fxc assumes
+    // a texture value is never NaN and folds isnan() to false (_dev/sopt/src/docs/inexact-tricks.md measured it). No
+    // finite value is known to be below 1e30, so nothing can fold this, and NaN and infinity both fail it. Everything
+    // in this state is a few stops or a fraction, so the bound costs nothing.
+    bool  sane    = all(abs(s0) < 1e30) && all(abs(s1) < 1e30);
+    bool  init    = sane && s1.x > 0.5;
+    float applied = init ? clamp(s0.x, -p.evLimit, p.evLimit) : 0.0;
+
+    float target = AE_ANCHOR_EV - metered + p.bias + AeCompensation;
+
+    // Clip guard: when a lot of the frame is already white the meter is being told about light it cannot use, so the
+    // target eases down instead of chasing the clipped area. Bounded at three quarters of a stop on purpose.
+    float whiteFrac = (float)white / max((float)total, 1.0);
+    target -= saturate((whiteFrac - 0.02) * 10.0) * 0.75;
+
+    // The meter may only ask for as much gain as the frame's highlights can take: pushing the 98.5th percentile past
+    // the buffer's peak is what turns a sky into a white slab, and no tone stage downstream brings the hue back. A
+    // frame whose brightest 1.5% already sit at the peak can only be darkened, which is the honest answer.
+    if (target > 0.0)
+        target = min(target, max(0.0, log2(AE_PEAK) - p98Ev));
+
+    target = clamp(target, -p.evLimit, p.evLimit);
+
+    // Frame-rate independent: ReShade hands us the frame's own duration, so 30 fps and 144 fps settle alike without
+    // carrying a timer in the state texture.
+    float dt = init ? clamp(AeFrameTime * 0.001, 1.0 / 240.0, 0.25) : (1.0 / 60.0);
+
+    // Frame 0 has no history to hold, so it takes the decision outright. Without this the start depended on how
+    // far from zero the first measurement happened to be: a -1.6 EV scene snapped, a -1.4 EV one faded in over a
+    // second and a half, and neither of those is something anybody asked for. It also gives AE Lock something to
+    // freeze instead of starting from zero.
+    if (!init)
+    {
+        applied = target;
+    }
+    else if (AeLock == 0)
+    {
+        float delta = target - applied;
+
+        if (abs(delta) > AE_CUT_EV)
+        {
+            applied = target;
+        }
+        else if (abs(delta) > AE_DEADBAND)
+        {
+            float tau = (delta > 0.0) ? p.tauUp : p.tauDown;
+            applied += delta * (1.0 - exp(-dt / max(tau, 1e-3)));
+        }
+    }
+
+    applied = clamp(applied, -p.evLimit, p.evLimit);
+
+    tex2Dstore(stAeStateNext, int2(0, 0), float4(applied, target, metered, whiteFrac));
+    tex2Dstore(stAeStateNext, int2(1, 0), float4(1.0, p.evLimit, 0.0, 0.0));
+}
+
+// Its own pass for the reason above: the solve reads the state it is about to replace.
+[shader("compute")]
+void AeCommit_CS(uint3 dtid : SV_DispatchThreadID)
+{
+    if (dtid.x >= 2u || dtid.y != 0u)
+        return;
+
+    tex2Dstore(stAeState, int2((int)dtid.x, 0), tex2Dfetch(sAeStateNext, int2((int)dtid.x, 0)));
+}
+
+
+/*==============================================================================
+    Apply
+==============================================================================*/
+
+float3 AeMeterBar(float2 uv, float4 s0)
+{
+    // The solve publishes the limit it used in texel 1, so the bar is a texel fetch rather than a resolve. This
+    // runs for every pixel of the strip - 7% of the frame - and the resolve it used to do was the same answer
+    // for all of them.
+    float span = max(tex2Dfetch(sAeStateNext, int2(1, 0)).y, 1.0);
+    float x    = (uv.x - 0.5) * 2.0;
+    float3 col = float3(0.02, 0.02, 0.02);
+
+    // applied EV as a bar growing from the centre: green brighter, orange darker
+    if (abs(x) < abs(s0.x) / span)
+        col = (s0.x >= 0.0) ? float3(0.2, 0.8, 0.3) : float3(0.9, 0.5, 0.2);
+
+    // The target, so the tick and the bar meet once the chase has converged.
+    float mx = clamp(s0.y / span, -1.0, 1.0);
+    if (abs(x - mx) < 0.012)
+        col = float3(1.0, 1.0, 1.0);
+
+    return col;
+}
+
+float4 AeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    // The freshly solved state, not the committed one: this frame should show this frame's decision.
+    float4 s0 = tex2Dfetch(sAeStateNext, int2(0, 0));
+
+    if (AeShowMeter != 0 && uv.y > 0.93)
+        return float4(AeMeterBar(uv, s0), 1.0);
+
+    float3 c = tex2D(ReShade::BackBuffer, uv).rgb;
+
+    // The gain is a light quantity, so it is applied in linear light: an sRGB-encoded multiply would be a power curve,
+    // not an exposure. No saturate - an HDR buffer legitimately exceeds 1.0 and the swapchain does its own clamping.
+    return float4(AeEncode(AeDecode(c) * exp2(s0.x)), 1.0);
+}
+
+technique HC_AutoExposure <
+    ui_label = "HC Auto Exposure";
+    ui_tooltip = "A camera meter: a metering pattern, a percentile-trimmed log2 histogram, and a two-rate chase with an EV clamp and an AE lock. It meters the way the body picked in HC Digital Sensor meters, a frame late.\n\nPost-tonemap, so it moves the exposure of the finished frame - it cannot recover a highlight the game already clipped. With this on, leave the Exposure sliders in HC Mastering and HC Digital Sensor at zero.";
+>
+{
+    pass AeMeter { ComputeShader = AeMeter_CS<8, 8, 1>; DispatchSizeX = (AE_MEAS_W + 7) / 8; DispatchSizeY = (AE_MEAS_H + 7) / 8; DispatchSizeZ = 1; }
+    pass AeSolve { ComputeShader = AeSolve_CS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
+    pass AeCommit { ComputeShader = AeCommit_CS<2, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
+    pass AeApply { VertexShader = PostProcessVS; PixelShader = AeApply_PS; }
+}

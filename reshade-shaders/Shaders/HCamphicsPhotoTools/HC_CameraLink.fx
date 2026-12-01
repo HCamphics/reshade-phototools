@@ -184,15 +184,15 @@ uniform float LensDirtTiling <
 /*==============================================================================
     Ordering reference
 
-    The suite follows the optical path: the lens first, the sampling device last, and every effect that reads depth
-    or analyses the field before anything that moves a pixel. This is a list widget rather than a control - the
-    value is never read - because the order is a preset decision and ReShade has no dependency graph to state it in.
-    The reasoning, and the swaps that are safe, are in _dev/SHADER-ORDER.md.
+    The suite follows the optical path: the lens first, the sampling device second to last, and the grade last of
+    all, and every effect that reads depth or analyses the field before anything that moves a pixel. This is a list
+    widget rather than a control - the value is never read - because the order is a preset decision and ReShade has
+    no dependency graph to state it in. The reasoning, and the swaps that are safe, are in _dev/SHADER-ORDER.md.
 ==============================================================================*/
 
 uniform int RecommendedOrder <
     ui_type = "list";
-    ui_items = " 1  HC Camera Link\0 2  HC Depth of Field\0 3  HC Chromatic Aberration\0 4  HC Lens Vignette\0 5  HC Lens Coating\0 6  HC FFT Bloom  (one mode only)\0 7  HC Lens Flare\0 8  HC Lens Distortion\0 9  HC Halation\0 10  HC Digital Sensor\0";
+    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Halation\0 11  HC Auto Exposure\0 12  HC Digital Sensor\0 13  HC Mastering\0";
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";
@@ -264,7 +264,7 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 {
     float4(50.0, 2.8, 1.4, 0.50),   // Manual
-    float4(58.0, 2.0, 2.0, 0.73),   // Helios 44-2 58/2      double-Gauss, 6 straight blades
+    float4(58.0, 2.0, 2.0, 0.73),   // Helios 44-2 58/2      double-Gauss, 8 straight blades
     float4(35.0, 1.4, 1.4, 0.55),   // Summilux-M 35/1.4     short flange, heavy off-axis clipping
     float4(58.0, 1.2, 1.2, 0.85),   // Noct-Nikkor 58/1.2    wide-open barrel bite, coma-corrected field
     float4(50.0, 1.4, 1.4, 0.60),   // Planar 50/1.4         double-Gauss, strong wide-open LoCA
@@ -277,7 +277,7 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
 {
     float4(0.35,  6.0, 0.00, 0.35), // Manual
-    float4(0.35,  6.0, 0.00, 0.35), // six straight blades
+    float4(0.35,  8.0, 0.00, 0.35), // eight straight blades: the octagonal opening the 44-2 is named for
     float4(0.45,  9.0, 0.25, 0.35), // rounded, clips from mid-field
     float4(0.30,  7.0, 0.00, 0.35), // seven straight blades, early clip
     float4(0.40,  6.0, 0.20, 0.35), // six, slightly rounded

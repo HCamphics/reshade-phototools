@@ -98,6 +98,29 @@ touched. Licenses are noted where they impose something: nothing here is copied 
 - **Digital halation from the sensor stack** - the same signature at a smaller radius, off the IR-cut filter and
   the cover glass. Same model, `Radius` turned down.
 
+## Lens filters
+
+- **Beer-Lambert absorption, `T = exp2(-density * eps)` per channel** - the optical basis for the neutral
+  density half of `HC_LensFilters.fx`. Absorption differs between the dyes, so a filter's cast grows
+  exponentially with density: the same glass is neutral at 2 stops and pink at 10.
+- **The diffusion filter families** - Pro-Mist, Black Pro-Mist, Glimmerglass and Black Diffusion FX as their
+  makers and the cinematography literature describe them: clear particles scatter into the shadows as well,
+  black carbon specks in the same resin absorb the light that travelled furthest, so the halo ring arrives
+  without the fog, and finer reflective particles give less halation for the same number on the ring. The four
+  modes follow those descriptions - including the ordering working cinematographers give for halation, Black
+  Pro-Mist then Glimmerglass then Black Diffusion FX - rather than a measurement of any one filter.
+- **Near-infrared contamination in ND filters** - documented in cinematography for decades: most ND dyes pass
+  700-1000 nm freely, and once the visible signal has been cut by 64x or more the leaked IR outweighs it and
+  turns the shadows muddy red. IRND coatings exist for exactly that reason, which is why the flag belongs to
+  the preset - it is a property of the glass, not of the scene.
+- **Malus's law and the variable-ND cross** - two crossed polarizers give `cos^2(theta)` on axis. Off axis the
+  effective angle changes with the azimuth relative to the polarizer's own axis, and the result is the
+  four-lobed dark X that wide lenses show at high density. This models that azimuth term, not a full
+  polarization renderer.
+
+The absorption coefficients in the preset table are illustrative values chosen to reproduce the described
+behaviour. A real filter is a measured spectral curve, and two samples of the same model differ.
+
 ## Camera emulation
 
 - **Manufacturer color-science documentation** - the published primary chromaticities of ARRI Wide Gamut 3,
@@ -115,14 +138,63 @@ touched. Licenses are noted where they impose something: nothing here is copied 
 - **TreyM, SHADERDECK/FILMDECK and Pascal Gilcher, METEOR** - behavior references for how a profile-based
   emulation is organized in ReShade. No code was copied: both are proprietary.
 
+## Color science
+
+- **Bjorn Ottosson, Oklab (2020)** - the matrix pair and the cube-root form behind `HC_Color.fxh`'s default working
+  space, and the reason it is the default: hue-linear across most of the wheel for about 80 ALU, with no PQ or XYZ
+  round trip. The constants are transcribed, and the harness checks them against a NumPy-free reference.
+- **ITU-R BT.2100** - the BT.2020 primaries, the ST.2084 PQ transfer, and the two integer `/4096` matrices that
+  derive ICtCp. Read from a secondary restatement of the derivation: the ITU document itself is paywalled and was
+  not read, so `run_tests.py` pins the properties a wrong matrix would break (the row sums, and `c1 = c3 - c2 + 1`)
+  rather than claiming more provenance than there is.
+- **Ebner and Fairchild, IPT (1998)** - the XYZ-to-LMS and LMS-to-IPT matrices and the 0.43 exponent, exposed as the
+  hue-linear working-space option because its `I` is not luminance.
+- **CIE 1976 L\*a\*b\*** - the 0.008856 / 7.787 piecewise fit used by the legacy CIELAB option, normalized to 1.0 at
+  white so one set of operators drives all five spaces.
+- **Kim et al. (2002), cubic spline fit of the Planckian locus** - the CCT-to-chromaticity fit behind the
+  `Temperature` slider, valid 1667 K to 25000 K, which is the fit most camera firmware uses.
+- **Adobe's published tone-control ordering (Camera Raw / Lightroom)** - the statement that Exposure, Highlights,
+  Shadows and Contrast must run in that order because the recovery stages are image-adaptive. `HC_Mastering`'s chain
+  follows it, and the UI order follows the panel the audience already knows.
+- **Marty McFly, iMMERSE Pro: ReGrade** - the architectural reference for a baked-LUT grade in ReShade, and the
+  source of the measurable claim this one improves on: ReGrade rebuilds its table every frame, `HC_Mastering`
+  rebuilds only when a hashed control moves. No code was copied; ReGrade is proprietary.
+- **Troy Sobotka, AgX** and **Liam Collod, AgXc** - the display-render-transform design, and its README statement of
+  the scene-referred limitation that makes an AgX stage here a look rather than a correction. The tonescale in
+  `HC_Mastering.fx` uses the config parameters from Sobotka's own notebook: -10..+6.5 EV around an 0.18 middle grey,
+  power 1.5, slope 2.4, with the sigmoid in its exact form and an odd extension for negative inputs (the reference
+  leaves those undefined). The gamut inset is derived from the documented 20% global compression rather than lifted
+  from Blender's per-channel matrices, so this is AgX's shape, not its bit-exact numbers - stated in the header and
+  in the control's tooltip too.
+
+- **El-Greco1541, FlexAgX (MIT)** - the proof that a compute-shader luminance histogram is even possible in ReShade:
+  an `R32U` texture with `storage2D<uint>` and `atomicAdd`, which is what makes `HC_AutoExposure`'s meter possible
+  at all. Its adaptation also contributed the ideas the meter borrows - a clip guard that backs off when too much of
+  the frame is already white, and snapping rather than ramping across a hard cut. `HC_AutoExposure` is written from
+  scratch and shares no code with it, but the construction and several of the control ideas are its, under MIT.
+- **ISO 2720 (reflected-light metering)** - EV100 = log2(L * 100 / K), with K around 12.5 for camera meters and 14
+  for separate meters. `HC_AutoExposure`'s `Calibration` control applies exactly that difference and no more,
+  because a display-referred buffer cannot support the rest of the standard's absolute chain.
+- **Unreal Engine eye adaptation** - the `LowPercent` percentile trimming, the asymmetric `SpeedUp` 3.0 against
+  `SpeedDown` 1.0, the brightness clamps and the EV clamp that exist to stop a cutscene pumping the exposure.
+- **Unity HDRP** - the two-sided percentile exclusion (low and high trims together), the 128-bin histogram, and the
+  rule to fall back to a fixed exposure when post-process history is lost.
+- **RED camera documentation** - the metering read areas the modes imitate: spot around 5% of the sensor, center
+  around 25%, average the whole frame.
+
 ## Tooling
 
 - **CeeJayDK, SweetOpt (sopt)** - the rewrite search that produced `pow(s, 1.5)` to `s * sqrt(s)` and the
-  `mad` constant folds, and surveyed 141 regions of the depth of field for cheaper equivalents.
+  `mad` constant folds, and surveyed 141 regions of the depth of field for cheaper equivalents. It was run over
+  `HC_Mastering.fx` and `HC_Color.fxh` too (184 regions, report in `sopt-out/`): 3215 -> 2863 cost just from folding
+  four constant `pow` chains in the AgX sigmoid into literals, which is the kind of win the tool cannot see because
+  its regions are single statements. Its own remaining suggestions took it to 2634, all of them on bake-only paths,
+  and two were declined for reasons recorded in `_dev/MASTERING-PLAN.md`.
 - **ReShade 6.8, DXVK/Proton and Mesa RADV** - the environment every measurement in these notes was taken
   in.
 
 ## Textures
 
-- The kernels in `Textures/Kernels` and the dust map in `Textures/LensDirt` were made for this project.
+- The kernels in `Textures/Kernels`, the dust map in `Textures/LensDirt` and the sensor fixed-pattern maps in
+  `Textures/Sensor` were made for this project.
 

@@ -30,11 +30,9 @@
     Needs depth only for the LoCA fades; lateral works with no depth at all. Order in the preset does not
     matter beyond running it after the effects that produce the image (depth of field, bloom).
 
-    The back buffer is assumed to be sRGB-encoded; no conversion is needed here, because a channel shift
-    moves hue without changing brightness, which is not true of the vignette's attenuation.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
-    License: CC BY-NC 4.0 - see LICENSE in the repository root.
+    License: CC BY-NC 4.0 - see in the repository root.
 
 ==============================================================================*/
 
@@ -110,7 +108,7 @@ uniform int LoCATint <
 uniform bool FollowLens <
     ui_category = "Chromatic Aberration";
     ui_label = "Follow Lens Preset";
-    ui_tooltip = "Takes the lateral and longitudinal amounts from HC Camera Link's lens, so a triplet and an RF no longer fringe alike. Off uses the sliders.";
+    ui_tooltip = "Takes the lateral and longitudinal amounts from HC Camera Link's lens, so a triplet and an RF no longer fringe alike. Only acts on a lens preset; otherwise the sliders.";
 > = true;
 
 uniform float FocusDistance <

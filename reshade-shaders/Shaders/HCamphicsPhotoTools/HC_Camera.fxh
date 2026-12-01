@@ -17,14 +17,25 @@
         texel 1     focal mm  f-number  max aperture  exit pupil factor
         texel 2     cat eye   clip start   blade count   blade curvature
         texel 3     softness  rim      center        ring
-        texel 4     size      pupil mm  -             -
+        texel 4     size      pupil mm  distortion k1  distortion k2
         texel 5     field hash  field size  -           -
         texel 6     gate mm w  gate mm h   pitch um    -
+        texel 7     coating era  lateral CA  LoCA      anamorphic
 
     Reading is one POINT fetch of a 32 x 4 byte texture, and the values do not change within a frame, so
     the compiler folds the fetches in a pixel shader into a handful of registers. Nothing here is
     per-tap: PupilShape takes the aperture block as an argument, loaded once per pixel, because a
     texture read inside a 96-tap gather would be 96 reads for one constant.
+
+    One texture is shared but not published by the link, because it is not the link's number:
+
+        HC_SensorBody   1 x 1 RG32F      the body HC_DigitalSensor has picked, and its frame stamp
+
+    HC_DigitalSensor writes its combo index there and HC_AutoExposure reads it, so the meter can meter
+    the way the chosen body meters instead of asking the user to pick the same camera twice. That
+    effect runs first, so it reads the value a frame late - the lag exists only on the frame the choice
+    changes, and it is the price of a link that costs no control. 0 means Manual, or that the sensor has
+    not run, and the meter treats those the same way: no body, so its own preset decides.
 
     Two things can go wrong, and both are handled rather than assumed:
 
@@ -62,7 +73,47 @@ sampler sHC_CameraState
     MipFilter = POINT;
 };
 
+// The body HC_DigitalSensor has picked: one number, so the meter can follow it without the user choosing twice. It is
+// not part of HC_CameraState on purpose - the link is the only writer of that texture, and this one is the sensor's.
+// The sensor runs *after* HC_AutoExposure, so the meter reads the previous frame's value: one frame of lag on the frame
+// the body changes, and none at all while it stays put.
+// The stamp is masked to 16 bits on both sides, by the publisher and here. An RGBA32F texel holds every
+// integer exactly only up to 2^24, so an unmasked frame count would begin rounding after about 39 hours at
+// 120 fps and the difference would alternate between 0 and 2 - which flickers the warning banner. Masked, it
+// wraps every 18 minutes at 60 fps and the unsigned subtraction wraps with it.
+#define HC_CAM_STAMP_MASK 0xFFFFu
+
 uniform uint HC_FRAMECOUNT < source = "framecount"; >;
+
+texture HC_SensorBody { Width = 1; Height = 1; Format = RG32F; };
+
+sampler sHC_SensorBody
+{
+    Texture   = HC_SensorBody;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = POINT;
+    MinFilter = POINT;
+    MipFilter = POINT;
+};
+
+// The combo index, or 0 for Manual and for "the sensor has not run yet". One texel carries both meanings because the
+// meter treats them the same way: no body, so its own preset decides.
+//
+// The second channel is the same masked frame stamp HC_CameraState uses, and for the same reason: without it a
+// disabled sensor left its last body in place for the rest of the session, and the only fix was a checkbox the
+// user had to remember to clear. The sensor runs *after* this shader, so a live sensor is always one frame old -
+// two frames of slack is what separates "alive" from "not running".
+float HC_SensorBodyIndex()
+{
+    const float2 v = tex2Dfetch(sHC_SensorBody, int2(0, 0)).xy;
+
+    const uint stamp = (uint)max(v.y, 0.0);
+    const uint age   = (HC_FRAMECOUNT - stamp) & HC_CAM_STAMP_MASK;
+
+    return (v.y > 0.0 && age <= 2u) ? v.x : 0.0;
+}
+
 
 // 18499, not a 32-bit magic: an RGBA32F texel holds integers exactly only up to 2^24, so a "proper"
 // constant like 0x48434331 would come back rounded and never compare equal.
@@ -107,11 +158,6 @@ float4 HCCam_Texel(int index)
     return tex2Dlod(sHC_CameraState, float4(((float)index + 0.5) * HC_CAM_TEXEL_W, 0.5, 0.0, 0.0));
 }
 
-// The stamp is masked to 16 bits on both sides, by the publisher and here. An RGBA32F texel holds every
-// integer exactly only up to 2^24, so an unmasked frame count would begin rounding after about 39 hours at
-// 120 fps and the difference would alternate between 0 and 2 - which flickers the warning banner. Masked, it
-// wraps every 18 minutes at 60 fps and the unsigned subtraction wraps with it.
-#define HC_CAM_STAMP_MASK 0xFFFFu
 
 // False when the link effect has not written this texture for at least two frames - not installed,
 // disabled, or reloading. Every accessor below falls through to its default on false.
@@ -314,9 +360,13 @@ float HashStep(float s, float v)
     return frac(s * 3.17 + v * 0.7331);
 }
 
+// NaN-safe on purpose: abs(NaN - fresh) > eps is false, so the obvious form reports "unchanged" for a stored
+// value that came back non-finite, and the cache then never rebakes - a bloom stuck on an old kernel with no
+// error anywhere. Negating an ordered comparison can only be true where the comparison itself is ordered, so a
+// NaN reads as "changed", the bake runs once, and the fresh signature repairs the state.
 bool SignatureChanged(float stored, float fresh)
 {
-    return abs(stored - fresh) > 1e-5;
+    return !(abs(stored - fresh) <= 1e-5);
 }
 
 /*==============================================================================
@@ -330,6 +380,11 @@ bool SignatureChanged(float stored, float fresh)
 // 1280x720, not the PNG's native 1920x1080: a source texture is created at the annotated size and the image
 // is resized to it, and this one is only ever sampled stretched across the frame - so the extra megapixels
 // were 8.3 MB of VRAM in every effect for no legibility anyone could see.
+//
+// An effect that never calls HCWarn - HC_AutoExposure is the one, because it needs nothing from the link's
+// numbers - defines HC_NO_LINK_WARNING before including this header and does not pay the 3.7 MB for a banner it
+// would never draw. It is opt-out rather than opt-in so a new effect cannot forget the warning by accident.
+#ifndef HC_NO_LINK_WARNING
 texture TexWarning < source = "RequirementWarning.png"; > { Width = 1280; Height = 720; Format = RGBA8; };
 
 sampler sWarning
@@ -351,5 +406,6 @@ float4 HCWarn(float4 color, float2 uv)
 
     return float4(lerp(color.rgb, tex2D(sWarning, uv).rgb, HC_WARN_OPACITY), color.a);
 }
+#endif // HC_NO_LINK_WARNING
 
 #endif // HC_CAMERA_INCLUDED

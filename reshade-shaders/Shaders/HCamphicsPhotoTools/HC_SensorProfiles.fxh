@@ -55,6 +55,48 @@ static const float3 HC_CAM_MAT[36] =
     float3( 0.000000, -0.000000,  1.000000),   // Sony VX1000  row 3
 };
 
+// The same bodies inverted: display-linear Rec.709 -> body-linear RGB. The sensor pass clips each
+// channel in the space the wells live in, which needs both directions.
+static const float3 HC_CAM_MAT_INV[36] =
+{
+    float3( 1.000000, -0.000000,  0.000000),   // Neutral      row 1
+    float3(-0.000000,  1.000000, -0.000000),   // Neutral      row 2
+    float3(-0.000000,  0.000000,  1.000000),   // Neutral      row 3
+    float3( 0.585656,  0.261726,  0.152618),   // ARRI         row 1
+    float3( 0.046927,  1.127805, -0.174731),   // ARRI         row 2
+    float3( 0.017370,  0.148789,  0.833841),   // ARRI         row 3
+    float3( 0.556157,  0.329175,  0.114668),   // Canon C300   row 1
+    float3( 0.082413,  0.757470,  0.160117),   // Canon C300   row 2
+    float3( 0.033104,  0.225812,  0.741084),   // Canon C300   row 3
+    float3( 0.602585,  0.249923,  0.147492),   // Sony Venice  row 1
+    float3( 0.106056,  0.990640, -0.096696),   // Sony Venice  row 2
+    float3( 0.036957,  0.129281,  0.833762),   // Sony Venice  row 3
+    float3( 0.577584,  0.319820,  0.102596),   // Panasonic    row 1
+    float3( 0.087239,  0.928989, -0.016228),   // Panasonic    row 2
+    float3( 0.022794,  0.114217,  0.862989),   // Panasonic    row 3
+    float3( 0.541946,  0.360148,  0.097906),   // RED          row 1
+    float3( 0.076989,  0.767968,  0.155042),   // RED          row 2
+    float3( 0.058872,  0.273495,  0.667633),   // RED          row 3
+    float3( 0.822462,  0.177538,  0.000000),   // BMD 12K      row 1
+    float3( 0.033194,  0.966806, -0.000000),   // BMD 12K      row 2
+    float3( 0.017083,  0.072397,  0.910520),   // BMD 12K      row 3
+    float3( 0.627404,  0.329283,  0.043313),   // Hasselblad   row 1
+    float3( 0.069097,  0.919540,  0.011362),   // Hasselblad   row 2
+    float3( 0.016391,  0.088013,  0.895595),   // Hasselblad   row 3
+    float3( 0.627404,  0.329283,  0.043313),   // Fuji X-H2S   row 1
+    float3( 0.069097,  0.919540,  0.011362),   // Fuji X-H2S   row 2
+    float3( 0.016391,  0.088013,  0.895595),   // Fuji X-H2S   row 3
+    float3( 1.000000, -0.000000,  0.000000),   // Sigma Foveon row 1
+    float3(-0.000000,  1.000000, -0.000000),   // Sigma Foveon row 2
+    float3(-0.000000,  0.000000,  1.000000),   // Sigma Foveon row 3
+    float3( 1.000000, -0.000000,  0.000000),   // Bolex D16    row 1
+    float3(-0.000000,  1.000000, -0.000000),   // Bolex D16    row 2
+    float3(-0.000000,  0.000000,  1.000000),   // Bolex D16    row 3
+    float3( 1.000000, -0.000000,  0.000000),   // Sony VX1000  row 1
+    float3(-0.000000,  1.000000, -0.000000),   // Sony VX1000  row 2
+    float3(-0.000000,  0.000000,  1.000000),   // Sony VX1000  row 3
+};
+
 // contrast, toe, shoulder, saturation
 static const float4 HC_CAM_LOOK[12] =
 {
@@ -78,7 +120,7 @@ static const float4 HC_CAM_SENSOR[12] =
     float4( 200.0,    0.0,  2.00, 30000.0),   // Neutral
     float4( 800.0,    0.0,  2.50, 40000.0),   // ARRI
     float4( 800.0, 3200.0,  1.50, 36000.0),   // Canon C300
-    float4( 800.0,    0.0,  1.80, 60000.0),   // Sony Venice
+    float4( 500.0, 2500.0,  1.80, 60000.0),   // Sony Venice
     float4( 640.0, 4000.0,  2.20, 45000.0),   // Panasonic
     float4( 800.0,    0.0,  3.00, 55000.0),   // RED
     float4( 800.0,    0.0,  2.40, 20000.0),   // BMD 12K
@@ -110,11 +152,11 @@ static const float4 HC_CAM_CFA[12] =
 static const float4 HC_CAM_GATE[12] =
 {
     float4( 36.00,  24.00,  8.40,  0.02),   // Neutral
-    float4( 36.00,  24.00,  8.25,  0.02),   // ARRI
+    float4( 28.25,  18.17,  8.25,  0.02),   // ARRI
     float4( 26.20,  13.80,  6.40,  0.02),   // Canon C300
     float4( 36.00,  24.00,  6.00,  0.02),   // Sony Venice
     float4( 35.60,  23.80,  5.93,  0.02),   // Panasonic
-    float4( 27.03,  14.25,  3.20,  0.03),   // RED
+    float4( 27.03,  14.25,  4.40,  0.03),   // RED
     float4( 27.03,  14.25,  2.20,  0.05),   // BMD 12K
     float4( 43.80,  32.90,  3.76,  0.02),   // Hasselblad
     float4( 23.50,  15.60,  3.76,  0.03),   // Fuji X-H2S

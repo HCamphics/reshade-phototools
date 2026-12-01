@@ -35,16 +35,21 @@
 #include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
 #include "HC_Lens.fxh"
+#include "HC_Color.fxh"
 
 #define FLARE_W ((BUFFER_WIDTH  + 3) / 4)
 #define FLARE_H ((BUFFER_HEIGHT + 3) / 4)
 #define RCP_FLARE_W (1.0 / (float)FLARE_W)
 #define RCP_FLARE_H (1.0 / (float)FLARE_H)
 
-// Taps each way for the streak, and the longest it can get: 12 taps of 4 screen px is 48 px each way,
-// which at Length 1 is the whole frame width on a 1080p render.
+// Taps each way for the streak, and how far apart they sit. Twelve taps of four pixels reach 48 px each way -
+// 96 px, about 5% of a 1920-wide frame, not "the whole frame width" as this comment used to claim.
+//
+// The step and the profile's length both scale with the frame height, so a bar covers the same fraction of the
+// picture at 1080p and at 4K. The step used to be raw pixels, which halved the bar's relative width on a 4K render.
 #define STREAK_TAPS 12
 #define STREAK_STEP 4.0
+#define STREAK_RES  (BUFFER_HEIGHT / 1080.0)
 
 // Six elements is what the film-gate reflections read as: enough for a cluster, few enough to place by hand.
 #define GHOST_COUNT_MAX 6
@@ -113,7 +118,7 @@ uniform float GhostScale <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghost Scale";
-    ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame. A wider aperture magnifies the defocused reflection, so a faster stop spreads them more.";
+    ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame. A faster stop makes each ghost bigger and softer, because the pupil image the reflection magnifies is larger.";
 > = 1.0;
 
 uniform float3 GhostTint <
@@ -137,16 +142,42 @@ uniform int DebugView <
 ==============================================================================*/
 
 // Same two curves as the vignette: exact standards, and each effect compiles on its own.
+// ReShade reports the buffer's encoding: 1 sRGB, 2 scRGB (linear), 3 HDR10 (ST.2084 in Rec.2020). Running the sRGB
+// curves on a PQ frame bends the transfer and flattens the highlights the flare is made of.
+#define FLARE_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+#define FLARE_PQ      (BUFFER_COLOR_SPACE == 3)
+#define FLARE_PQ_WHITE_NITS 100.0
+
 float3 SRGBToLinear3(float3 c)
 {
+#if FLARE_PQ
+    float3 lin;
+    lin.r = HCColor_PQDecode(c.r);
+    lin.g = HCColor_PQDecode(c.g);
+    lin.b = HCColor_PQDecode(c.b);
+    return lin * FLARE_PQ_WHITE_NITS;
+#elif FLARE_ENCODED
     c = max(c, 0.0);
     return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
+#else
+    return max(c, 0.0);
+#endif
 }
 
 float3 LinearToSRGB3(float3 c)
 {
+#if FLARE_PQ
+    float3 n;
+    n.r = HCColor_PQEncode(c.r / FLARE_PQ_WHITE_NITS);
+    n.g = HCColor_PQEncode(c.g / FLARE_PQ_WHITE_NITS);
+    n.b = HCColor_PQEncode(c.b / FLARE_PQ_WHITE_NITS);
+    return n;
+#elif FLARE_ENCODED
     c = max(c, 0.0);
     return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
+#else
+    return max(c, 0.0);
+#endif
 }
 
 // The bright pass: linear scene scaled by how far it sits above the threshold, so color survives and only
@@ -208,7 +239,9 @@ float FlareApertureGain()
 [shader("compute")]
 void FlareBrightCS(uint3 tid : SV_DispatchThreadID)
 {
-    if (Streak <= 0.0 && Ghosts <= 0.0)
+    // The early-out stays, but not in front of the debug view: Bright Pass has to keep showing what the threshold
+    // let through, and returning here left it displaying whatever the last active frame wrote.
+    if (Streak <= 0.0 && Ghosts <= 0.0 && DebugView != 3)
         return;
     if (tid.x >= FLARE_W || tid.y >= FLARE_H)
         return;
@@ -237,7 +270,7 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
 
     // The coating reflects blue most, so blue runs longest: that is the whole reason a real band is blue.
     // The length follows the aperture: a smaller pupil diffracts wider, so stopping down lengthens the line.
-    float  L  = max(StreakLength, 0.004) * 120.0 * FlareApertureGain();
+    float  L  = max(StreakLength, 0.004) * 120.0 * FlareApertureGain() * STREAK_RES;
     float3 Lc = L * float3(1.0, 1.0 + 0.18 * StreakDispersion, 1.0 + 0.42 * StreakDispersion);
 
     // Direction slides the sampled window: 0.5 is symmetric, the ends are one-sided.
@@ -249,7 +282,7 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     [loop]
     for (int i = -STREAK_TAPS; i <= STREAK_TAPS; ++i)
     {
-        float  d   = (float)i * STREAK_STEP;
+        float  d   = (float)i * STREAK_STEP * STREAK_RES;
         float  sx  = uv.x + (d + bias) * BUFFER_RCP_WIDTH;
         float2 suv = float2(saturate(sx), uv.y);
         float3 s   = tex2Dlod(sFlareBright, float4(suv, 0.0, 0.0)).rgb;
@@ -304,39 +337,50 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     // ghost.
     ApertureState pupil = LoadAperture();
 
-    [unroll]
-    for (int k = 0; k < GHOST_COUNT_MAX; ++k)
+    // The blob's shape in screen space: a circle needs x divided by the aspect ratio, and an anamorphic lens stretches
+    // it vertically. The stop magnifies the pupil's image, so the aperture gain scales the blob - it used to scale the
+    // ghost's *position*, which meant turning the ring slid the ghosts across the frame.
+    const float2 blobShape = float2(1.0 / ReShade::AspectRatio, max(HCCam_Anamorphic(), 1e-3))
+                           * (GHOST_BLOB / FlareApertureGain());
+
+    // Glass disperses a magnification, so the three channels see three slightly different ghosts, which fringes a real
+    // ghost's rim. Applied to the whole offset: scaling only the distance from the frame center left a centred light's
+    // ghost perfectly neutral.
+    const float3 dispersion = float3(0.97, 1.0, 1.03);
+
+    // Element spacing sets where a ghost lands, so raising Ghost Scale pushes it further out. Dividing by the control
+    // pulled them inward as it was raised - the opposite of what the tooltip promised.
+    const int ghosts = clamp(GhostCount, 1, GHOST_COUNT_MAX);
+
+    [loop]
+    for (int k = 0; k < ghosts; ++k)
     {
-        float  s     = GHOST_SCALE[k] * GhostScale / FlareApertureGain();
-        float3 blob  = 0.0;
-        float  wsum  = 0.0;
+        const float s    = GHOST_SCALE[k] / max(GhostScale, 1e-3);
+        const float flip = (s < 0.0) ? -1.0 : 1.0;   // an odd reflection mirrors the pupil as well as moving it
+
+        float3 blob = 0.0;
+        float  wsum = 0.0;
 
         [unroll]
         for (int j = 0; j < 8; ++j)
         {
-            float2 dir = GHOST_DISK[j];
-            float2 qp  = dir * (pupil.size * 0.5);        // pupil space: reaches the edge, so the mask has shape
-            float2 quv = dir * GHOST_BLOB;                // screen space: the cluster one ghost is made of
+            const float2 dir  = GHOST_DISK[j];
+            const float2 qp   = dir * (pupil.size * 0.5) * float2(1.0, flip);
+            const float2 quv  = dir * blobShape;
+            const float  ap   = PupilShape(qp, 0.0, 0.0, soft, pupil);
+            const float2 off  = quv + d0 * s;
 
-            float  ap  = PupilShape(qp, 0.0, 0.0, soft, pupil);
+            blob.r += tex2Dlod(sFlareBright, float4(saturate(0.5 + off * dispersion.r), 0.0, 0.0)).r * ap;
+            blob.g += tex2Dlod(sFlareBright, float4(saturate(0.5 + off * dispersion.g), 0.0, 0.0)).g * ap;
+            blob.b += tex2Dlod(sFlareBright, float4(saturate(0.5 + off * dispersion.b), 0.0, 0.0)).b * ap;
 
-            // A ghost is a magnification of the entrance pupil, and glass disperses a magnification - which is
-            // why real ghosts fringe on their rims instead of being uniform blobs. Three scales, one per
-            // channel, is the cheapest honest way to say that.
-            float2 base  = 0.5 + quv;
-            float3 scale = s * float3(0.97, 1.0, 1.03);
-
-            blob.r += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.x), 0.0, 0.0)).r * ap;
-            blob.g += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.y), 0.0, 0.0)).g * ap;
-            blob.b += tex2Dlod(sFlareBright, float4(saturate(base + d0 * scale.z), 0.0, 0.0)).b * ap;
             wsum += ap;
         }
 
-        // Later elements reflect less, and sit further out where the frame edge cuts them. `on` is the
-        // Count control as a step rather than a break, because an unrolled body may not break.
-        float weight = 1.0 / (1.0 + 0.6 * (float)k);
-        float on     = step((float)k, (float)GhostCount - 1.0);
-        sum += blob / max(wsum, 1e-6) * (weight * on * saturate(1.0 - 0.5 * dot(d0, d0)));
+        // Later elements reflect less, and sit further out where the frame edge cuts them. The count is the loop bound
+        // now, so a two-ghost flare costs two ghosts' work instead of six.
+        const float weight = 1.0 / (1.0 + 0.6 * (float)k);
+        sum += blob / max(wsum, 1e-6) * (weight * saturate(1.0 - 0.5 * dot(d0, d0)));
     }
 
     tex2Dstore(stGhosts, int2(tid.xy), float4(sum, 1.0));

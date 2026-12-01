@@ -36,8 +36,6 @@ kindest of regards to them.
 - **HDR pipeline.** Not sure it will even work, HDR has weird behaviour with image effects, and it has to wait
   until I have an HDR monitor.
 - **Volumetric fog shader.** A big one that will take a lot of work, but I have ideas on implementation.
-- **Film and digital camera colour and grain emulation.** Not sure I'll do this, since existing shaders do it
-  pretty well; probably only if I want to model specific hardware outside what they cover.
 - **Image mastering and grading shader.** Not exactly in keeping with the camera-emulation theme, but it's the next
   logical step.
 - **An add-on helper for the repo.** It would allow user made lens presets and solve some ReShade limitations.
@@ -49,16 +47,19 @@ kindest of regards to them.
 | shader | what it is | needs |
 |---|---|---|
 | `HC_CameraLink.fx` | the camera and the lens for the other effects | compute shaders |
+| `HC_LensFilters.fx` | front-of-lens glass: spectral ND cast, IR pollution and the variable-ND X; Pro-Mist, Black Pro-Mist, Glimmerglass and Black Diffusion FX as one scatter chain | compute shaders |
 | `HC_FFTBloom_Aperture.fx` | physically based FFT bloom | compute shaders |
 | `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | scatter-as-gather physically based depth of field | compute shaders, game depth buffer |
 | `HC_LensVignette.fx` | physically accurate vignette | compute shaders |
 | `HC_ChromaticAberration.fx` | physically accurate chromatic aberration | compute shaders, game depth buffer for the LoCA modes |
 | `HC_LensFlare.fx` | physically accurate lens flare | compute shaders |
-| `HC_DigitalSensor.fx` | a digital sensor emulation: CFA and noise, plus the body's gamut matrix and tone | compute shaders |
+| `HC_DigitalSensor.fx` | a digital sensor emulation: CFA and noise, baked photo-response and column FPN, the wells clipping in the body's own color space, then its gamut matrix and tone | compute shaders |
 | `HC_Halation.fx` | light reflecting off the backing | compute shaders |
 | `HC_LensCoating.fx` | air-to-glass reflectance, the black-level lift and cast of uncoated or coated glass | compute shaders |
 | `HC_LensDistortion.fx` | Brown-Conrady radial and mustache distortion, anamorphic desqueeze | compute shaders |
+| `HC_Mastering.fx` | the grade: white balance, exposure, tone, color, gamut compression, and the dither the output needs | compute shaders |
+| `HC_AutoExposure.fx` | a camera meter: metering pattern, percentile-trimmed histogram, two-rate chase with AE lock, following the sensor's body choice | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
 

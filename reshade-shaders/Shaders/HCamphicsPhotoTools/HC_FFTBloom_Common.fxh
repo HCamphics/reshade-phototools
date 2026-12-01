@@ -172,6 +172,11 @@
 
 // Shared-memory padding. On: 16F image spectra with padded shared arrays measured 0.192 ms against
 // 0.205 ms without the padding, on a 15-pass bloom at 1080p. Off is available for A/B.
+//
+// The shift is 4, not 5, because the arrays hold float2: two of the 32 LDS banks per element, so 32 banks
+// span 16 elements and a stride of 16 - which the butterfly schedule produces - puts both operands on the
+// same bank. i >> 5 leaves that collision in place; i >> 4 breaks it. Every size macro below pads with the
+// same shift it is indexed by, and run_tests.py section 17 checks the pair.
 // Two radix-2 stages per barrier in the transform (see FFTStages1FusedN). Off is the plain radix-2
 // schedule, for A/B.
 #ifndef FFT_FUSED
@@ -183,11 +188,17 @@
 #endif
 
 #if BANK_SKEW
-    #define GFFT_SIZE (BAKE_SIZE + (BAKE_SIZE >> 5))
-    #define GIDX(i)   ((i) + ((i) >> 5))
+    // Per-frame passes transform FFT_SIZE elements and the bake transforms BAKE_SIZE, so the two get their own
+    // slices. Sizing both from BAKE_SIZE - which only the bake needs - made every per-frame pass allocate twice
+    // the LDS it used, and at FFT_SIZE = 1024 that is two arrays of 2112 floats2: 33,792 bytes, past the 32 KB
+    // a D3D11 threadgroup is documented to have.
+    #define GFFT_SIZE      (FFT_SIZE  + (FFT_SIZE  >> 4))
+    #define GFFT_SIZE_BAKE (BAKE_SIZE + (BAKE_SIZE >> 4))
+    #define GIDX(i)        ((i) + ((i) >> 4))
 #else
-    #define GFFT_SIZE BAKE_SIZE
-    #define GIDX(i)   (i)
+    #define GFFT_SIZE      FFT_SIZE
+    #define GFFT_SIZE_BAKE BAKE_SIZE
+    #define GIDX(i)        (i)
 #endif
 
 static const float TAU = 6.28318530718;
@@ -313,7 +324,7 @@ uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Aperture";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. 2 puts them near 0.5% of the core; 3+ turns the tail into gray haze.";
+    ui_tooltip = "Artistic: lifts the diffraction rays out of the black. 2 puts them near 0.5% of the core; 3+ turns the tail into gray haze.";
 > = 2.0;
 #endif
 
@@ -762,13 +773,20 @@ float3 SampleKernel(float2 gridUV)
     d /= max(KernelScale, 1e-4);
     d.y /= max(AnamorphicStretch, 1e-4);
 
+    // The kernel lives on the unit square, and both samplers wrap. A sample outside it therefore comes back
+    // round the other side, which is why a KernelScale below 1 used to tile the PSF across the whole grid
+    // instead of shrinking it into the padding - the documented "below 1 keeps them all" was a repeating
+    // pattern. Two texels of taper at the kernel's own resolution: a full-size kernel keeps its edge, and
+    // nothing outside the square is ever read.
+    float  reach  = max(abs(d.x), abs(d.y));
+    float  window = saturate((0.5 - reach) * (0.5 * (float)FFT_SIZE));
+    float2 kuv    = frac(0.5 + d);
+
 #if KERNEL_MODE == 1
 
-    float3 k = tex2Dlod(sApertureKernel, float4(frac(0.5 + d), 0.0, 0.0)).rgb;
-    return DehazeKernel(max(k, 0.0));
+    float3 k = tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb;
+    return DehazeKernel(max(k, 0.0)) * window;
 #else
-    float2 kuv = frac(0.5 + d);
-
     float3 k;
     if      (KernelFile == 1) k = tex2Dlod(sBloomKernel1, float4(kuv, 0.0, 0.0)).rgb;
     else if (KernelFile == 2) k = tex2Dlod(sBloomKernel2, float4(kuv, 0.0, 0.0)).rgb;
@@ -779,12 +797,17 @@ float3 SampleKernel(float2 gridUV)
     else if (KernelFile == 7) k = tex2Dlod(sBloomKernel7, float4(kuv, 0.0, 0.0)).rgb;
     else                      k = tex2Dlod(sBloomKernel0, float4(kuv, 0.0, 0.0)).rgb;
     // sopt: an 8-bit kernel texture read is in [0,1], so the clamp is dead code (bit-exact).
-    return DehazeKernel(pow(k, 2.2));
+    return DehazeKernel(pow(k, 2.2)) * window;
 #endif
 }
 
 groupshared float2 g_fft0[GFFT_SIZE];
 groupshared float2 g_fft1[GFFT_SIZE];
+
+// The bake's own slice. It is written as a copy of the single-complex stage family below rather than a
+// parameterised version of it, because ReShade FX has no reference parameter: an array argument is copied
+// through registers, and for 2048 float2 that is worse than the duplication.
+groupshared float2 g_bake[GFFT_SIZE_BAKE];
 
 
 /*==============================================================================
@@ -1000,23 +1023,97 @@ void FFTStages2(uint lane, bool forward)
     FFTStages2N(lane, FFT_SIZE, LOG2_FFT, forward);
 #endif
 }
-void FFTStages2Bake(uint lane, bool forward)
+// The bake needs one complex only: the mask is a real scalar, so a second channel was always transformed as
+// zeros and never read. That is why this family touches g_bake alone, and why the two-complex FFTStages2Bake
+// that used to sit here is gone - it had no callers and would have needed the large slice back.
+void FFTStageHalf1Bake(uint lane, uint m, bool forward)
 {
-#if FFT_FUSED
-    FFTStages2FusedN(lane, BAKE_SIZE, LOG2_BAKE, forward);
-#else
-    FFTStages2N(lane, BAKE_SIZE, LOG2_BAKE, forward);
-#endif
+    for (uint idx = lane; idx < (BAKE_SIZE >> 1); idx += (BAKE_SIZE >> 1))
+    {
+        uint j  = idx & (m - 1u);
+        uint i0 = (idx << 1) - j;
+        uint i1 = i0 + m;
+        float ang = (forward ? -TAU : TAU) * (float)j / (float)(m << 1);
+        float sn, cs;
+        sincos(ang, sn, cs);
+        float2 t = ComplexMul(float2(cs, sn), g_bake[GIDX(i1)]);
+        float2 u = g_bake[GIDX(i0)];
+        g_bake[GIDX(i0)] = u + t;
+        g_bake[GIDX(i1)] = u - t;
+    }
 }
 
-// The bake needs one complex only: the mask is a real scalar, so the second channel was always transformed as
-// zeros and never read. This halves the bake FFT's arithmetic.
+void FFTStages1FusedBakeN(uint lane, bool forward)
+{
+    uint s = 0;
+    for (; s + 1 < LOG2_BAKE; s += 2)
+    {
+        uint m = 1u << s;
+        for (uint idx = lane; idx < (BAKE_SIZE >> 2); idx += (BAKE_SIZE >> 2))
+        {
+            uint j  = idx & (m - 1u);
+            uint i0 = (idx - j) * 4u + j;
+            uint i1 = i0 + m, i2 = i0 + 2u * m, i3 = i0 + 3u * m;
+
+            float ang = (forward ? -TAU : TAU) * (float)j / (float)(4u * m);
+            float sn, cs;
+            sincos(ang, sn, cs);
+            float2 w  = float2(cs, sn);
+            float2 ws = ComplexMul(w, w);
+            float2 wn = forward ? MulMinusI(w) : MulPlusI(w);
+
+            float2 a = g_bake[GIDX(i0)], b = g_bake[GIDX(i1)];
+            float2 c = g_bake[GIDX(i2)], d = g_bake[GIDX(i3)];
+            float2 t1 = ComplexMul(ws, b), t3 = ComplexMul(ws, d);
+            float2 A = a + t1, B = a - t1, C = c + t3, D = c - t3;
+            float2 tA = ComplexMul(w,  C), tB = ComplexMul(wn, D);
+            g_bake[GIDX(i0)] = A + tA;
+            g_bake[GIDX(i2)] = A - tA;
+            g_bake[GIDX(i1)] = B + tB;
+            g_bake[GIDX(i3)] = B - tB;
+        }
+        barrier();
+    }
+    if (s < LOG2_BAKE)
+    {
+        FFTStageHalf1Bake(lane, 1u << s, forward);
+        barrier();
+    }
+}
+
+void FFTStages1BakeN(uint lane, bool forward)
+{
+    uint halfSize = 1;
+    for (uint s = 0; s < LOG2_BAKE; ++s)
+    {
+        for (uint idx = lane; idx < (BAKE_SIZE >> 1); idx += (BAKE_SIZE >> 1))
+        {
+            uint j  = idx & (halfSize - 1u);
+            uint i0 = (idx << 1) - j;
+            uint i1 = i0 + halfSize;
+
+            float2 u = g_bake[GIDX(i0)];
+            float2 v = g_bake[GIDX(i1)];
+
+            float ang = (forward ? -TAU : TAU) * (float)j / (float)(halfSize << 1);
+            float sn, cs;
+            sincos(ang, sn, cs);
+
+            float2 t = ComplexMul(float2(cs, sn), v);
+            g_bake[GIDX(i0)] = u + t;
+            g_bake[GIDX(i1)] = u - t;
+        }
+        halfSize <<= 1;
+        barrier();
+    }
+}
+
 void FFTStages1Bake(uint lane, bool forward)
 {
 #if FFT_FUSED
-    FFTStages1FusedN(lane, BAKE_SIZE, LOG2_BAKE, forward);
+    FFTStages1FusedBakeN(lane, forward);
 #else
-    FFTStages1N(lane, BAKE_SIZE, LOG2_BAKE, forward);
+    FFTStages1BakeN(lane, forward);
 #endif
 }
 
@@ -1269,14 +1366,14 @@ void BakeFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint lane = gtid.x;
 
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
-        g_fft0[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)k, (int)row)).xy;
+        g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)k, (int)row)).xy;
     barrier();
 
     FFTStages1Bake(lane, true);
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
-        float2 r = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
+        float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
         tex2Dstore(stBakeA, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
     }
     barrier();
@@ -1292,14 +1389,14 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint lane = gtid.y;
 
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
-        g_fft0[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)col, (int)k)).xy;
+        g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)col, (int)k)).xy;
     barrier();
 
     FFTStages1Bake(lane, true);
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
-        float2 r = g_fft0[GIDX(k2)] * INV_SQRT_BAKE;
+        float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
         tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(r.x, r.y, 0.0, 0.0));
     }
     barrier();

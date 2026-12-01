@@ -201,7 +201,7 @@ uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Highlight Boost";
-    ui_tooltip = "Lets bright taps weigh more, as a real disc does. Renormalized, so it cannot darken.";
+    ui_tooltip = "Lets bright taps weigh more, as a real disc does. Renormalized so it cannot darken, and above white the weight keeps growing, which is HDR specular.";
 > = 0.25;
 
 uniform float Anamorphic <
