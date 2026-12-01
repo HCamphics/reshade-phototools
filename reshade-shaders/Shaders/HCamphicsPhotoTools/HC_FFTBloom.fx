@@ -11,9 +11,8 @@
     is a picture rather than a bake, so there is nothing to compute for it beyond its transform:
 
         DustSum       normalize the dust map
-        KernelSum     energy and statistics of the kernel
         KernelFFTX/Y  transform it
-        KernelCommit  store it with the same normalization the bake path uses
+        KernelCommit  transform it, then commit energy, peak and the signature
         ImageFFTX/Y   transform the frame
         IFFTX/Y       multiply by the kernel spectrum and transform back
         Composite     add the glow to the frame

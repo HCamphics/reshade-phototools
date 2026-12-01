@@ -59,7 +59,7 @@
 
 uniform int CameraPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Apple iPhone\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
     ui_tooltip = "Publishes a body's color matrix, tone and sensor figures instead of the controls below. Anything other than Manual ignores the Color controls. Each body also records its own gate; set Sensor Gate in HC Camera Link to match. HC Auto Exposure meters the way the same body does, through one texel this effect publishes.";

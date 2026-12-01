@@ -65,7 +65,7 @@ uniform float3 HaloTint <
     ui_type = "color";
     ui_category = "Halation";
     ui_label = "Tint";
-    ui_tooltip = "Color the halo comes back as. Red-orange is what a film base and an IR-cut filter both give.";
+    ui_tooltip = "Artistic. Color the halo comes back as. Red-orange is what a film base and an IR-cut filter both give.";
 > = float3(1.0, 0.32, 0.16);
 
 uniform int DebugView <

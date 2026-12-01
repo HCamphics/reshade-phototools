@@ -16,9 +16,8 @@
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
         BakeCommit    energy and phase normalization, stores the signature
-        KernelSum     energy and statistics
         KernelFFTX/Y  transform the kernel
-        KernelCommit
+        KernelCommit  energy, peak and the signature, read from the DC bin
         ImageFFTX/Y   transform the frame
         IFFTX/Y       multiply by the kernel spectrum and transform back
         Composite     add the glow to the frame

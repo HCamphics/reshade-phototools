@@ -21,9 +21,8 @@
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
         BakeCommit    energy and phase normalization, store the signature
-        KernelSum     energy and statistics
         KernelFFTX/Y  transform the kernel
-        KernelCommit  store it with the same normalization
+        KernelCommit  energy, peak and its signature, read from the DC bin
 
         every frame
         ImageFFTX     rows -> spectrum; red and green share one complex transform
@@ -51,6 +50,7 @@
 #include "ReShadeUI.fxh"
 // Both kernel modes draw the camera-link warning, so this is not inside the aperture branch.
 #include "HC_Camera.fxh"
+#include "HC_Color.fxh"
 
 /*==============================================================================
     Preprocessor settings
@@ -105,10 +105,7 @@
 #if FFT_THREADS != (FFT_SIZE / 2)
     #error "FFT_THREADS must stay FFT_SIZE / 2 (the fused FFT caches two butterflies per lane)"
 #endif
-// Threads in the kernel-sum reduction. Changing it means changing one line, but it has to stay in
-// step everywhere it is used: the groupshared array, the loop stride, the reduction start and the
-// group size in the pass below. A mismatch is silently wrong, not a compile error.
-#define KERNEL_SUM_THREADS 256
+
 #define DUST_SUM_THREADS 256
 #define RCP_FFT_SIZE  (1.0 / FFT_SIZE)
 #define INV_SQRT_N    rsqrt((float)FFT_SIZE)
@@ -127,7 +124,12 @@
 #define RCP_BAKE_SIZE    (1.0 / BAKE_SIZE)
 #define INV_SQRT_BAKE    rsqrt((float)BAKE_SIZE)
 
-#define EDGE_PADDING  0.15
+// 0.20 rather than 0.15: an FFT convolution is periodic, so a light near the left edge whose PSF reaches
+// further than the padding wraps onto the right edge as a ghost of itself. 0.20 costs about 14 percent of
+// the content resolution inside the grid and removes the wrap for every kernel the pack ships.
+#ifndef EDGE_PADDING
+    #define EDGE_PADDING  0.20
+#endif
 
 #ifndef SPECTRUM_16F
     #define SPECTRUM_16F 0
@@ -151,6 +153,21 @@
     #define IMG_FMT RGBA16F
 #else
     #define IMG_FMT RGBA32F
+#endif
+
+// The B spectra hold one complex pair per texel and nothing else, so they are two-channel textures: half the VRAM
+// and half the bytes on every pass that reads or writes them. RG16F and RG32F both have typed UAVs in D3D11 -
+// which is the same constraint that keeps the colour spectra at four channels for the packed R+G pair.
+#if IMAGE_16F
+    #define IMG_FMT_B RG16F
+#else
+    #define IMG_FMT_B RG32F
+#endif
+
+#if SPECTRUM_16F
+    #define SPEC_FMT_B RG16F
+#else
+    #define SPEC_FMT_B RG32F
 #endif
 
 #if KERNEL_MODE == 0
@@ -239,11 +256,18 @@ uniform float HighlightShoulder <
 
 uniform int BlendMode <
     ui_type = "combo";
-    ui_items = "Lerp (Unreal Style)\0Additive\0Screen\0";
+    ui_items = "Lerp (energy conserving)\0Additive\0Screen (display only)\0Physical Scatter\0";
     ui_category = "Bloom";
     ui_label = "Blend Mode";
-    ui_tooltip = "Additive adds the glow, which is physical but clips to white early. Lerp mixes toward it. Screen brightens without clipping.";
+    ui_tooltip = "How the glow is combined with the frame. Lerp takes the light out of the sharp image and puts it in the halo, which is what a lens does and the only mode that conserves energy - with Threshold at -1 all of the light scatters. Additive stacks the halo on top, which clips to white early but reads best on the clipped lamps of an SDR game. Screen is a display formula and is clamped here, because in linear light above 1.0 it would subtract instead of brighten. Physical Scatter is scene + k * (bloom - scene): the halo replaces a fraction of the light rather than adding to it, so the frame cannot gain energy.";
 > = 1;
+
+uniform float HighlightBoost <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Bloom";
+    ui_label = "Highlight Boost";
+    ui_tooltip = "Artistic. Pushes what is already near clipping further up before the transform, so a lamp the game clipped at 1.0 still drives aperture blades and rays. Only the top quarter of the range bends, so midtones do not move - but it does invent light, which is why it ships at zero.";
+> = 0.0;
 
 // Veiling glare: light scattering between the lens surfaces. It is a far wider and heavier-tailed blur than
 // the PSF, and it lifts blacks instead of adding a disc, so it is summed from a pyramid of the thresholded
@@ -252,21 +276,21 @@ uniform float VeilingGlare <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Veiling Glare";
-    ui_tooltip = "Milky haze over the whole frame, as light scattering inside a lens does. 0 = off; it lifts blacks, so a little goes a long way.";
+    ui_tooltip = "Artistic. Milky haze over the whole frame, as light scattering inside a lens does. 0 = off; it lifts blacks, so a little goes a long way.";
 > = 0.0;
 
 uniform float3 GlareTint <
     ui_type = "color";
     ui_category = "Bloom";
     ui_label = "Glare Tint";
-    ui_tooltip = "Color the scattered light takes: warm for tungsten, cyan for a cold LED.";
+    ui_tooltip = "Artistic. Color the scattered light takes: warm for tungsten, cyan for a cold LED.";
 > = float3(1.0, 0.86, 0.62);
 
 uniform float GlareSpread <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Glare Spread";
-    ui_tooltip = "How far the haze reaches: below 1 stays near the lights, above 1 floods the frame.";
+    ui_tooltip = "Artistic. How far the haze reaches: below 1 stays near the lights, above 1 floods the frame.";
 > = 1.0;
 
 uniform float KernelScale <
@@ -279,7 +303,7 @@ uniform float KernelScale <
 uniform float KernelRotation <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 0.1;
     ui_category = "Kernel";
-    ui_tooltip = "Degrees. Rotating the PSF never triggers a re-bake.";
+    ui_tooltip = "Artistic. Degrees. Rotating the PSF never triggers a re-bake.";
     ui_label = "Rotation";
 > = 0.0;
 
@@ -332,7 +356,7 @@ uniform float3 BloomTint <
     ui_type = "color";
     ui_category = "Color";
     ui_label = "Tint";
-    ui_tooltip = "Colors the glow. White keeps the kernel's own chromatic diffraction intact.";
+    ui_tooltip = "Artistic. Colors the glow. White keeps the kernel's own chromatic diffraction intact.";
 > = float3(1.0, 1.0, 1.0);
 
 // Post-processing of the finished kernel, so it sits next to Tint rather than with the controls that
@@ -399,9 +423,9 @@ storage2D stGlare2 { Texture = TexGlare2; };
 storage2D stGlare3 { Texture = TexGlare3; };
 
 texture TexImageA   { Width = FFT_SIZE; Height = FFT_SIZE; Format = IMG_FMT; };
-texture TexImageB   { Width = FFT_SIZE; Height = FFT_SIZE; Format = IMG_FMT; };
+texture TexImageB   { Width = FFT_SIZE; Height = FFT_SIZE; Format = IMG_FMT_B; };
 texture TexKernelA  { Width = FFT_SIZE; Height = FFT_SIZE; Format = SPEC_FMT; };
-texture TexKernelB  { Width = FFT_SIZE; Height = FFT_SIZE; Format = SPEC_FMT; };
+texture TexKernelB  { Width = FFT_SIZE; Height = FFT_SIZE; Format = SPEC_FMT_B; };
 
 sampler sImageA  { Texture = TexImageA;  AddressU = CLAMP; AddressV = CLAMP; };
 sampler sImageB  { Texture = TexImageB;  AddressU = CLAMP; AddressV = CLAMP; };
@@ -420,6 +444,17 @@ storage2D stKernelEnergy { Texture = TexKernelEnergy; };
 // behavior in D3D11 (the SRV is bound alongside the UAV) and zeroed energy and peak under
 // DXVK, which made the whole bloom composite multiply by zero.
 texture TexKernelState  { Width = 1; Height = 1; Format = RGBA32F; };
+
+// Which of the two shared bloom slots this effect owns. HC_Camera.fxh holds them and HCBloomTwice() reads the
+// other one; a chain with both bloom shaders in it is a frame-rate disaster and double-counts the highlight
+// energy, and neither effect can see the other from inside itself.
+#if KERNEL_MODE == 0
+    #define HC_BLOOM_SLOT HC_BloomSlot0
+#else
+    #define HC_BLOOM_SLOT HC_BloomSlot1
+#endif
+
+storage2D stHC_BloomSlot { Texture = HC_BLOOM_SLOT; };
 sampler sKernelState    { Texture = TexKernelState; };
 storage2D stKernelState { Texture = TexKernelState; };
 
@@ -584,6 +619,44 @@ float3 SRGBToLinear(float3 c)
     return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
 }
 
+// What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (linear), 3 HDR10 (ST.2084 code
+// values). The bloom does its arithmetic in linear light either way, so only the two ends of the chain care - and
+// they have to care, or an HDR10 frame gets the sRGB curve applied to PQ code values and a scRGB frame gets the
+// sRGB decode applied twice. HC_LensFilters and HC_AutoExposure already did this; this file did not.
+#define BLOOM_PQ      (BUFFER_COLOR_SPACE == 3)
+#define BLOOM_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+#define BLOOM_PQ_WHITE_NITS 100.0
+
+float3 DisplayToLinear(float3 c)
+{
+#if BLOOM_PQ
+    float3 lin;
+    lin.r = HCColor_PQDecode(c.r);
+    lin.g = HCColor_PQDecode(c.g);
+    lin.b = HCColor_PQDecode(c.b);
+    return lin * BLOOM_PQ_WHITE_NITS;
+#elif BLOOM_ENCODED
+    return SRGBToLinear(c);
+#else
+    return max(c, 0.0);
+#endif
+}
+
+float3 LinearToDisplay(float3 c)
+{
+#if BLOOM_PQ
+    float3 n;
+    n.r = HCColor_PQEncode(c.r / BLOOM_PQ_WHITE_NITS);
+    n.g = HCColor_PQEncode(c.g / BLOOM_PQ_WHITE_NITS);
+    n.b = HCColor_PQEncode(c.b / BLOOM_PQ_WHITE_NITS);
+    return n;
+#elif BLOOM_ENCODED
+    return LinearToSRGB(c);
+#else
+    return max(c, 0.0);
+#endif
+}
+
 float2 ContentSize()
 {
     float innerX = 1.0 - 2.0 * EDGE_PADDING;
@@ -619,7 +692,7 @@ float3 SceneLinear(float2 uv)
     return (length(uv - 0.5) < 0.004) ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
 #else
     float3 c = SampleSceneRaw(uv);
-    return SRGBToLinear(c);
+    return DisplayToLinear(c);
 #endif
 }
 
@@ -631,6 +704,12 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 
     if (HighlightShoulder > 0.0)
         c = c / (1.0 + HighlightShoulder * c);
+
+    // Lamps the game clipped at 1.0 have nowhere left to go, so their PSF is dim and the aperture does not read.
+    // This lifts only what is already above 0.75 - the top quarter of the range - which is why it is an artistic
+    // control and not part of the physical chain.
+    if (HighlightBoost > 0.0)
+        c *= 1.0 + 3.0 * HighlightBoost * saturate(Luminance(c) - 0.75);
 
     float L = Luminance(c);
     float w = 1.0;
@@ -797,7 +876,7 @@ float3 SampleKernel(float2 gridUV)
     else if (KernelFile == 7) k = tex2Dlod(sBloomKernel7, float4(kuv, 0.0, 0.0)).rgb;
     else                      k = tex2Dlod(sBloomKernel0, float4(kuv, 0.0, 0.0)).rgb;
     // sopt: an 8-bit kernel texture read is in [0,1], so the clamp is dead code (bit-exact).
-    return DehazeKernel(pow(k, 2.2)) * window;
+    return DehazeKernel(SRGBToLinear(k)) * window;
 #endif
 }
 
@@ -1122,59 +1201,6 @@ void FFTStages1Bake(uint lane, bool forward)
 ==============================================================================*/
 
 
-groupshared float4 g_kernel_stats[KERNEL_SUM_THREADS];
-
-[shader("compute")]
-void KernelSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
-{
-    if (!KernelNeeded())
-        return;
-
-    uint tid = gtid.x;
-
-    float3 acc = 0.0;
-    float  mx  = 0.0;
-    const uint count = FFT_SIZE * FFT_SIZE;
-    for (uint i = tid; i < count; i += KERNEL_SUM_THREADS)
-    {
-        // Sample the PSF here instead of fetching a prepared copy. The old KernelPrep pixel pass
-        // existed only to give this reduction something to read - a full grid pass plus a render
-        // target pair - and it made the cache unsafe. The FFT passes sample the kernel the same way.
-        float2 g = (float2((int)(i % FFT_SIZE), (int)(i / FFT_SIZE)) + 0.5) * RCP_FFT_SIZE;
-        float3 k = SampleKernel(g);
-        acc += k;
-        mx   = max(mx, max(k.r, max(k.g, k.b)));
-    }
-
-    g_kernel_stats[tid] = float4(acc, mx);
-    barrier();
-
-    for (uint s = KERNEL_SUM_THREADS / 2u; s > 0u; s >>= 1)
-    {
-        if (tid < s)
-        {
-            g_kernel_stats[tid] = float4(g_kernel_stats[tid].rgb + g_kernel_stats[tid + s].rgb,
-                                         max(g_kernel_stats[tid].a, g_kernel_stats[tid + s].a));
-        }
-        barrier();
-    }
-
-    if (tid == 0)
-    {
-        // Per channel, not per kernel. A chromatic kernel deliberately has different energy in each channel -
-        // dispersion spends red outward and blue inward - so dividing all three by their mean would both rescale
-        // a neutral kernel and unbalance a colored one.
-        float3 mean   = g_kernel_stats[0].rgb / (float)count;
-        float3 energy = 1.0 / ((float)FFT_SIZE * max(mean, 1e-8));
-        energy = lerp(energy, float3(1.0, 1.0, 1.0), step(mean, float3(1e-8, 1e-8, 1e-8)));
-
-        float peak = max(g_kernel_stats[0].a, 1e-8);
-        // Energy and peak only. The signature is committed by the last pass of the chain, in its
-        // own texture, so nothing here reads a texel this pass writes.
-        tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak));
-    }
-}
-
 [shader("compute")]
 void KernelFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
@@ -1486,9 +1512,31 @@ void BakeCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
 
 void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    // Ungated and write-only: the single point that commits the kernel signature, so no pass has to
-    // read and write the same texel. Re-writing an unchanged signature is a no-op.
-    tex2Dstore(stKernelState, int2(0, 0), float4(KernelSignature(), 0.0, 0.0, 0.0));
+    // Energy, peak, and the signature - all from texels nothing here writes.
+    //
+    // The energy used to come from KernelSum, a 262,144-iteration reduction with a 256-wide groupshared tree, and
+    // it was computing a number the transform had already produced: the transform is normalized by 1/sqrt(N) per
+    // axis, so the DC bin *is* the mean times FFT_SIZE, and the divisor this pass wants is
+    // FFT_SIZE * mean == that bin. One fetch per channel instead of a grid pass. The peak comes from the PSF
+    // centre, which is where a pupil puts its energy, so the same texel read covers both.
+    float4 dcA = tex2Dfetch(stKernelA, int2(0, 0));
+    float4 dcB = tex2Dfetch(stKernelB, int2(0, 0));
+
+    // Per channel, not per kernel: a chromatic kernel deliberately has different energy in each channel -
+    // dispersion spends red outward and blue inward - so dividing all three by their mean would both rescale a
+    // neutral kernel and unbalance a colored one.
+    float3 dc     = float3(dcA.x, dcA.z, dcB.x);
+    float3 energy = 1.0 / max(dc, 1e-8);
+    energy = lerp(energy, float3(1.0, 1.0, 1.0), step(dc, float3(1e-8, 1e-8, 1e-8)));
+
+    float3 centre = SampleKernel(float2(0.5, 0.5));
+    float  peak   = max(max(centre.r, centre.g), max(centre.b, 1e-8));
+
+    tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak));
+    tex2Dstore(stKernelState,  int2(0, 0), float4(KernelSignature(), 0.0, 0.0, 0.0));
+
+    // Publish this effect to the other bloom, from the pass that already writes two 1x1 texels every frame.
+    tex2Dstore(stHC_BloomSlot, int2(0, 0), float4((float)(HC_FRAMECOUNT & HC_BLOOM_STAMP_MASK), 1.0, 0.0, 0.0));
 }
 
 // The four image FFT passes only produce something the composite actually reads when the glow is
@@ -1496,7 +1544,9 @@ void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
 // early is safe: the previous frame's spectrum simply stays in the buffers, unread.
 bool BloomNeeded()
 {
-    return BloomIntensity > 0.0 || DebugView == 1 || DebugView == 4;
+    // 5 is the quadrant view, which shows the spectra themselves - leaving it out left two of its four
+    // quadrants reading whatever was in the buffers when the chain last ran.
+    return BloomIntensity > 0.0 || DebugView == 1 || DebugView == 4 || DebugView == 5;
 }
 
 void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
@@ -1816,7 +1866,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         if (VeilingGlare > 0.0)
             scene += GlareTint * (GlareAt(uv) * VeilingGlare);
 
-        o = float4(LinearToSRGB(scene), 1.0);
+        o = float4(LinearToDisplay(scene), 1.0);
         return;
     }
 
@@ -1831,8 +1881,14 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         outc = lerp(scene, bloom, saturate(BloomIntensity));
     else if (BlendMode == 1)
         outc = scene + bloom * BloomIntensity;
+    else if (BlendMode == 2)
+        // Clamped on both sides: this is a display formula, and in linear light a scene above 1.0 would make
+        // (1 - scene) negative and *subtract* the glow from the brightest objects.
+        outc = 1.0 - (1.0 - saturate(scene)) * (1.0 - saturate(bloom * BloomIntensity));
     else
-        outc = 1.0 - (1.0 - scene) * (1.0 - saturate(bloom * BloomIntensity));
+        // Physical scatter: the halo replaces a fraction of the light instead of stacking on it, so the frame
+        // keeps its energy and the glow reads as haze rather than as an addition.
+        outc = scene + saturate(BloomIntensity) * (bloom - scene);
 
     if (DebugView == 1)
     {
@@ -1949,7 +2005,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         outc += GlareTint * (GlareAt(uv) * VeilingGlare);
 
     outc = max(outc, 0.0);
-    outc = LinearToSRGB(outc);
+    outc = LinearToDisplay(outc);
 
     o = float4(outc, 1.0);
 }
@@ -1990,7 +2046,8 @@ void CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4 o 
 {
     float4 c;
     CompositeInner(vpos, uv, c);
-    o = HCWarn(c, uv);
+    // The third argument is the two-blooms warning: this effect is one of the two that can raise it.
+    o = HCWarn(c, uv, HCBloomTwice(KERNEL_MODE));
 }
 
 technique TECHNIQUE_NAME <
@@ -2007,7 +2064,6 @@ technique TECHNIQUE_NAME <
     pass BakeCommit   { ComputeShader = BakeCommitCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 #endif
 
-    pass KernelSum   { ComputeShader = KernelSumCS<KERNEL_SUM_THREADS, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 
     pass KernelFFTX  { ComputeShader = KernelFFTXCS<FFT_THREADS, 1, 1>; DispatchSizeX = 1;         DispatchSizeY = FFT_SIZE; DispatchSizeZ = 1; }
     pass KernelFFTY  { ComputeShader = KernelFFTYCS<1, FFT_THREADS, 1>; DispatchSizeX = FFT_SIZE;   DispatchSizeY = 1;        DispatchSizeZ = 1; }

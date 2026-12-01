@@ -138,7 +138,7 @@ uniform int AeFollowBody <
 
 uniform int AePreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Apple iPhone\0Sony FX3\0";
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Meter Preset";
@@ -207,7 +207,7 @@ uniform int AeShowMeter <
     which is a cinema iris.
 ==============================================================================*/
 
-#define AE_PRESET_COUNT 12
+#define AE_PRESET_COUNT 14
 
 // ISO 2720: EV100 = log2(L * 100 / K). Going from a camera's K 12.5 to a meter's K 14 makes the meter read a lower
 // EV for the same scene, and a lower EV means more exposure: log2(14/12.5) = +0.163 stops *brighter*. Both the table
@@ -227,7 +227,9 @@ static const float4 AE_PRESET_A[AE_PRESET_COUNT] =
     float4(1.0, 12.0, 93.0, 0.40),   // Fuji X-H2S   centre weighted, brisk
     float4(0.0, 15.0, 90.0, 0.50),   // Sigma Foveon average, no highlight protection of note
     float4(0.0, 10.0, 88.0, 0.70),   // Bolex D16    average, wide and unhurried
-    float4(1.0,  8.0, 85.0, 0.30)    // Sony VX1000  centre, fast, and it blows highlights anyway
+    float4(1.0,  8.0, 85.0, 0.30),   // Sony VX1000  centre, fast, and it blows highlights anyway
+    float4(1.0, 14.0, 96.0, 0.25),   // Apple iPhone centre, hard highlight protection, quick: a phone sets and forgets
+    float4(3.0, 70.0, 97.0, 0.40)    // Sony FX3     highlight-weighted like the Venice, but a run-and-gun chase
 };
 
 static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
@@ -243,7 +245,9 @@ static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
     float4(0.30, 4.0,  0.0,               0.0),   // Fuji X-H2S
     float4(0.45, 4.0,  0.0,               0.0),   // Sigma Foveon
     float4(0.50, 4.5,  0.0,               0.0),   // Bolex D16
-    float4(0.25, 5.0,  AE_K_METER_OFFSET, 0.0)    // Sony VX1000: a meter's K, consumer tolerance
+    float4(0.25, 5.0,  AE_K_METER_OFFSET, 0.0),   // Sony VX1000: a meter's K, consumer tolerance
+    float4(0.22, 4.5,  0.0,               0.0),   // Apple iPhone: camera K, and it recovers fast
+    float4(0.35, 4.0,  AE_K_METER_OFFSET, 0.0)    // Sony FX3: cinema meter K
 };
 
 // where the metered statistic should sit: 18% grey is log2(0.18) in *linear* light, and the meter decodes to linear

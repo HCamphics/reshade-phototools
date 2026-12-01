@@ -35,6 +35,7 @@
 #include "HC_Aperture.fxh"
 #include "HC_Denoise.fxh"
 #include "HC_Lens.fxh"
+#include "HC_Color.fxh"
 
 // Half resolution by default: the gather is the whole cost of this effect. Define DOF_FULLRES=1 in
 // the effect's preprocessor definitions for a full-resolution gather at roughly four times the work.
@@ -218,6 +219,13 @@ uniform float LoCA <
     ui_tooltip = "Magenta in front of the focus plane, green behind it, nothing at the plane. 0 = off.";
 > = 0.0;
 
+uniform float SphericalAberration <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Bokeh";
+    ui_label = "Spherical Aberration";
+    ui_tooltip = "Positive concentrates energy at the outer rim of a background disc and softens a foreground rim, as an under-corrected lens does; negative reverses it. 0 is a perfectly corrected pupil, which no real lens quite is but which most cinema glass approximates.";
+> = 0.0;
+
 uniform int DebugView <
     ui_type = "combo";
     ui_items = "Final\0Circle of Confusion\0Dilated CoC\0Aperture At Pixel\0Near Field\0Far Field\0Color Buffer\0Foreground Coverage\0";
@@ -362,17 +370,69 @@ float3 LinearToSRGB3(float3 c)
     return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
 }
 
+// What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear), 3 HDR10 (PQ code
+// values). The gather mixes light, so a PQ frame has to be decoded before it and re-encoded after, and an scRGB
+// frame must not be touched at either end. LinearBlend is the users choice on an SDR buffer and mandatory on a PQ
+// one - blending PQ code values would be averaging a logarithm of light.
+#define DOF_PQ      (BUFFER_COLOR_SPACE == 3)
+#define DOF_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+#define DOF_PQ_WHITE_NITS 100.0
+
+bool BlendInLinear()
+{
+    return DOF_PQ || (BUFFER_COLOR_SPACE == 2) || LinearBlend != 0;
+}
+
+float3 ToBlendSpace(float3 c)
+{
+#if DOF_PQ
+    float3 lin;
+    lin.r = HCColor_PQDecode(c.r);
+    lin.g = HCColor_PQDecode(c.g);
+    lin.b = HCColor_PQDecode(c.b);
+    return lin * DOF_PQ_WHITE_NITS;
+#elif DOF_ENCODED
+    return LinearBlend ? SRGBToLinear3(c) : max(c, 0.0);
+#else
+    return max(c, 0.0);
+#endif
+}
+
+float3 FromBlendSpace(float3 c)
+{
+#if DOF_PQ
+    float3 n;
+    n.r = HCColor_PQEncode(c.r / DOF_PQ_WHITE_NITS);
+    n.g = HCColor_PQEncode(c.g / DOF_PQ_WHITE_NITS);
+    n.b = HCColor_PQEncode(c.b / DOF_PQ_WHITE_NITS);
+    return n;
+#elif DOF_ENCODED
+    return LinearBlend ? LinearToSRGB3(c) : max(c, 0.0);
+#else
+    return max(c, 0.0);
+#endif
+}
+
 // Every read of the back buffer goes through here, so the blend happens in the space the switch selects
 // and nothing can quietly bypass it.
 float3 SampleSharp(float2 uv)
 {
-    float3 c = tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb;
-    return LinearBlend ? SRGBToLinear3(c) : c;
+    return ToBlendSpace(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
+}
+
+// Nothing to blur: both radius caps at zero is how a preset turns this off without disabling the technique. The
+// focus pass still runs - it drives the autofocus, which the readouts and the AE handshake depend on.
+bool DofActive()
+{
+    return MaxBlurFar > 0.0 || MaxBlurNear > 0.0;
 }
 
 [shader("compute")]
 void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= GATHER_W || tid.y >= GATHER_H)
         return;
 
@@ -420,6 +480,9 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void DoFCoC_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
         return;
 
@@ -563,6 +626,9 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
 [shader("compute")]
 void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= GATHER_W || tid.y >= GATHER_H)
         return;
 
@@ -591,6 +657,9 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= DIL_W || tid.y >= DIL_H)
         return;
 
@@ -627,6 +696,9 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= GATHER_W || tid.y >= GATHER_H)
         return;
 
@@ -706,6 +778,20 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 
         // How much of the pupil lets this direction through, including the cat's-eye clip.
         float  ap = PupilShape(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
+
+        // Spherical aberration: a real pupil does not weight its area evenly. Positive concentrates the
+        // energy at the rim of a background disc - under-corrected SA, the bright ring the note calls for -
+        // and softens a foreground rim; negative reverses it. The layer is a normalised average of its taps,
+        // so this reshapes the disc without changing how bright it is.
+        if (SphericalAberration != 0.0)
+        {
+            float saSign = (scoc.y >= scoc.x) ? 1.0 : -1.0;
+            float rNorm  = saturate(rr * rcpR);
+            float sa     = (SphericalAberration >= 0.0) ? lerp(0.35, 1.45, rNorm * rNorm)
+                                                       : lerp(1.45, 0.35, rNorm * rNorm);
+            float saEff  = (saSign > 0.0) ? sa : (1.8 - sa);
+            ap *= lerp(1.0, saEff, abs(SphericalAberration));
+        }
         // Weighted by the tap's own brightness. saturate() capped an HDR specular at the same boost as a white
         // SDR pixel, so above 1.0 the term adds headroom instead - identical on an SDR frame, which tops out at 1.
         float  lvl = max(sc.r, max(sc.g, sc.b));
@@ -722,7 +808,12 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 
         // The weight this tap would carry if nothing were in its way, and the weight it does carry.
         // Keeping both is what lets the composite know how much of the disc landed here.
-        float3 wBase = ap * hl * lc;
+        // Area weighting. A wider disc spreads the same energy over more texels, so a tap from it stands for
+        // less light than a tap from a tighter one; without this a slightly soft midground outweighs a
+        // heavily blurred background in the same average. It cancels exactly in a region where every sample
+        // has the same radius, which is why the layers cannot darken.
+        float  areaW = rcp(max(srad * srad, 1.0));
+        float3 wBase = ap * hl * lc * areaW;
         wAll += wBase;
 
         float3 wc = wBase * occl;
@@ -782,6 +873,9 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void DoFVariance_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (DenoiseVariance <= 0.0)
         return;
 
@@ -853,6 +947,9 @@ void DenoiseTap(float2 t, float coc0, float n0a, float lumStop, float2 variance,
 [shader("compute")]
 void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
 {
+    if (!DofActive())
+        return;
+
     if (tid.x >= GATHER_W || tid.y >= GATHER_H)
         return;
 
@@ -866,8 +963,9 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
     float  coc0 = tex2Dlod(sGatherCoC, float4(uv, 0.0, 0.0)).r;
 
     // At zero strength the filter is an identity, so pass the layers through instead of averaging them
-    // with weights of zero.
-    if (Denoise <= 0.0)
+    // with weights of zero. In-focus pixels are the same case: the gather wrote zeros into both layers there, so
+    // eight taps and their variance would only reproduce zero.
+    if (Denoise <= 0.0 || coc0 < 1.5)
     {
         tex2Dstore(stFarS,  p, f0);
         tex2Dstore(stNearS, p, n0);
@@ -876,7 +974,10 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
 
     // Luminance tolerance in linear luma. A wide disc is sampled by fewer taps per unit area, so it
     // has more variance and may look further afield for samples that agree with it.
-    float lumStop = 0.08 + 0.02 * f0.a;
+    // Tied to the local level as well as to the radius: a flat dark bokeh disc has almost no variance to
+    // smooth, and a tolerance that big turns its polygonal rim into a circle.
+    float peakLuma = max(dot(f0.rgb, HC_LUMA), dot(n0.rgb, HC_LUMA));
+    float lumStop  = 0.02 + 0.06 * peakLuma + 0.02 * f0.a;
 
     // The tolerance inflation comes from the quarter-res pre-pass, read bilinearly so one value serves
     // this pixel's whole 3x3. At zero it is not fetched at all and the arithmetic is the original.
@@ -965,6 +1066,10 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     // This pixel's own blur. It is only used for the sub-pixel bridge and the upsample's validity
     // check now: the layers carry their own coverage, so nothing downstream has to infer a blend
     // weight from this number.
+    // With both radii at zero the layers were never written, so this must not read them.
+    if (!DofActive() && !FocusHelper)
+        return float4(FromBlendSpace(sharp), 1.0);
+
     float  ownCoc = max(coc.x, coc.y);
 
     float4 farT, nearT;
@@ -1013,8 +1118,7 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     // A NaN upstream would turn the whole frame black.
     color = (dot(color, color) < 3.0e38) ? color : sharp;
 
-    if (LinearBlend)
-        color = LinearToSRGB3(color);
+    color = FromBlendSpace(color);
 
     // Focus helper: peaking, white where the pixel is sharp enough to see and nothing elsewhere, over the
     // final image only. A fixed half, so what is behind the highlight stays readable.

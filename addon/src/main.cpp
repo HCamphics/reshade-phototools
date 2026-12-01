@@ -48,6 +48,25 @@ struct technique_row
     bool             enabled = false;
 };
 
+// One labelled control of the pack, discovered at load time rather than listed by hand: the annotation
+// vocabulary is already there (`ui_label`), and a uniform without one is a number the runtime supplies - the
+// frame counter is a uniform too, and a look that saved it would be saving nonsense.
+struct look_control
+{
+    std::string             effect;   // HC_DoF.fx
+    std::string             name;     // MaxBlurFar
+    effect_uniform_variable var {};
+    uint32_t                count = 1;   // components: 1 for a scalar, 3 for a colour
+    bool                    is_float = true;
+};
+
+bool is_float_format(format base)
+{
+    return base == format::r32_float || base == format::r32g32_float
+        || base == format::r32g32b32_float || base == format::r32g32b32a32_float
+        || base == format::r16_float || base == format::r16g16_float;
+}
+
 struct state
 {
     HMODULE         module = nullptr;
@@ -57,6 +76,11 @@ struct state
     std::vector<resolved_control> status;
     std::vector<technique_row>    techniques; // HC_* only, in execution order
     std::vector<std::string>      lens_files; // file names, not paths
+
+    std::vector<look_control>     look_controls;   // every labelled uniform of the pack
+    std::vector<std::string>      look_files;      // Looks/*.ini, file names only
+    int                           selected_look = -1;
+    char                          look_name[64] = "My look";
 
     int         selected_lens = -1;
     char        save_name[64] = "My lens";
@@ -82,6 +106,13 @@ std::filesystem::path addon_directory()
 std::filesystem::path lens_directory()
 {
     return addon_directory() / "LensPresets";
+}
+
+// A look is a preset for the whole pack, so it lives in its own folder rather than among the lenses: one file
+// next to the add-on that a user can copy to another machine without also copying a lens.
+std::filesystem::path look_directory()
+{
+    return addon_directory() / "Looks";
 }
 
 bool has_prefix(const std::string &text, const char *prefix)
@@ -156,6 +187,28 @@ void refresh_lens_files()
         g.selected_lens = g.lens_files.empty() ? -1 : 0;
 }
 
+void refresh_look_files()
+{
+    g.look_files.clear();
+
+    std::error_code ec;
+    const std::filesystem::path directory = look_directory();
+
+    if (std::filesystem::exists(directory, ec))
+        for (const auto &item : std::filesystem::directory_iterator(directory, ec))
+            if (item.is_regular_file(ec) && item.path().extension() == ".ini")
+                g.look_files.push_back(item.path().filename().string());
+
+    std::sort(g.look_files.begin(), g.look_files.end());
+
+    if (g.selected_look >= static_cast<int>(g.look_files.size()))
+        g.selected_look = g.look_files.empty() ? -1 : 0;
+}
+
+// Defined further down, next to the machinery they belong to: the panel fills them from a runtime that has
+// already been enumerated.
+void rebuild_controls(effect_runtime *runtime);
+
 void rebuild(effect_runtime *runtime)
 {
     g.runtime = runtime;
@@ -216,6 +269,190 @@ void rebuild(effect_runtime *runtime)
         if (g.selected_lens < 0)
             g.selected_lens = 0;
     }
+
+    rebuild_controls(runtime);
+    refresh_look_files();
+}
+
+// ---------------------------------------------------------------------------------------- look
+
+// Every labelled uniform of the pack, discovered rather than listed. The alternative - a hand-written table of a
+// hundred and fifty controls - is a table that goes stale the first time a shader gains a slider. Annotations
+// cannot go stale, and a uniform with no label is a number the runtime supplies: the frame counter is a uniform
+// too, and a look that saved it would be saving nonsense.
+void rebuild_controls(effect_runtime *runtime)
+{
+    g.look_controls.clear();
+
+    if (runtime == nullptr)
+        return;
+
+    effect_runtime *self = runtime;
+
+    for (std::size_t i = 0; i < hc::kRecommendedCount; ++i)
+    {
+        // The technique names in the recommended order are the effect file stems, so the effect a look writes to
+        // is one suffix away. A pack that grows an effect grows this list with the same edit.
+        const std::string effect = std::string(hc::kRecommendedOrder[i]) + ".fx";
+
+        self->enumerate_uniform_variables(effect.c_str(), [self, effect](effect_runtime *,
+                                                                        effect_uniform_variable var) {
+            char label[128] = {};
+
+            if (!self->get_annotation_string_from_uniform_variable(var, "ui_label", label))
+                return;
+
+            char name[128] = {};
+            self->get_uniform_variable_name(var, name);
+
+            format   base   = format::unknown;
+            uint32_t rows   = 1;
+            uint32_t cols   = 1;
+            uint32_t length = 1;
+            self->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+
+            const uint32_t count = rows * cols * length;
+            if (count == 0 || count > 4)
+                return;   // a matrix uniform is not something a look should carry
+
+            // Everything that is not a float is treated as a 32-bit integer, which covers bools: ReShade stores a
+            // bool uniform in four bytes, so 0 and 1 read back as false and true.
+            const bool floats = is_float_format(base) || base == format::unknown;
+            if (!floats && count != 1)
+                return;
+
+            g.look_controls.push_back({ effect, name, var, count, floats });
+        });
+    }
+}
+
+// A look captures what the shaders hold, not what the files say, so a value a preset or the camera link wrote is
+// captured as the number it became.
+std::vector<hc::preset_entry> capture_look(effect_runtime *runtime)
+{
+    std::vector<hc::preset_entry> entries;
+    entries.reserve(g.look_controls.size());
+
+    for (const look_control &control : g.look_controls)
+    {
+        std::string value;
+
+        if (control.is_float)
+        {
+            float components[4] = {};
+            runtime->get_uniform_value_float(control.var, components, control.count);
+
+            for (uint32_t i = 0; i < control.count; ++i)
+            {
+                if (i > 0)
+                    value += ',';
+                value += hc::from_float(components[i]);
+            }
+        }
+        else
+        {
+            int32_t number = 0;
+            runtime->get_uniform_value_int(control.var, &number, 1);
+            value = std::to_string(number);
+        }
+
+        entries.push_back({ control.effect, control.name, value });
+    }
+
+    return entries;
+}
+
+// Applied by name rather than through the handles the panel holds, so a look written for a pack with a control this
+// build has never heard of still applies everything else and says what it skipped.
+bool apply_look(effect_runtime *runtime, const std::vector<hc::preset_entry> &entries)
+{
+    int written = 0;
+    int missing = 0;
+    int refused = 0;
+
+    for (const hc::preset_entry &entry : entries)
+    {
+        const effect_uniform_variable var = runtime->find_uniform_variable(entry.section.c_str(),
+                                                                          entry.key.c_str());
+        if (var == 0)
+        {
+            ++missing;
+            continue;
+        }
+
+        format   base   = format::unknown;
+        uint32_t rows   = 1;
+        uint32_t cols   = 1;
+        uint32_t length = 1;
+        runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+
+        const uint32_t count  = std::max<uint32_t>(rows * cols * length, 1);
+        const bool     floats = is_float_format(base) || base == format::unknown;
+
+        if (floats)
+        {
+            float       components[4] = {};
+            uint32_t    parsed = 0;
+            std::size_t start  = 0;
+
+            while (start <= entry.value.size() && parsed < count && parsed < 4)
+            {
+                const std::size_t comma = entry.value.find(',', start);
+                const std::string part  = entry.value.substr(
+                    start, comma == std::string::npos ? std::string::npos : comma - start);
+
+                double number = 0.0;
+                if (!hc::to_number(part, number))
+                    break;
+
+                components[parsed++] = static_cast<float>(number);
+
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1;
+            }
+
+            if (parsed == 0)
+            {
+                ++refused;
+                continue;
+            }
+
+            // A short list keeps its last value rather than turning the tail of a colour black.
+            for (uint32_t i = parsed; i < count && i < 4; ++i)
+                components[i] = components[parsed - 1];
+
+            runtime->set_uniform_value_float(var, components, count);
+            ++written;
+            continue;
+        }
+
+        double number = 0.0;
+        if (!hc::to_number(entry.value, number))
+        {
+            ++refused;
+            continue;
+        }
+
+        const int32_t value = static_cast<int32_t>(number);
+        runtime->set_uniform_value_int(var, &value, 1);
+        ++written;
+    }
+
+    if (written == 0)
+    {
+        set_message("Nothing applied: no key in that file matches a control this build knows.");
+        return false;
+    }
+
+    std::string text = "Applied " + std::to_string(written) + " controls.";
+    if (missing > 0)
+        text += " " + std::to_string(missing) + " skipped: this build has no such control.";
+    if (refused > 0)
+        text += " " + std::to_string(refused) + " skipped: not a number.";
+
+    set_message(text);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------- stack
@@ -547,6 +784,90 @@ void draw_panel(effect_runtime *runtime)
         }
     }
 
+
+    // ---- a look: every control of the pack in one file
+    if (ImGui::CollapsingHeader("Look"))
+    {
+        // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
+        // installed or its uniforms have not been enumerated yet.
+        int effect_count = 0;
+        for (std::size_t i = 0; i < g.look_controls.size(); ++i)
+            if (i == 0 || g.look_controls[i].effect != g.look_controls[i - 1].effect)
+                ++effect_count;
+
+        ImGui::TextDisabled("%d controls across %d effects", static_cast<int>(g.look_controls.size()), effect_count);
+
+        const std::string preview =
+            (g.selected_look >= 0 && g.selected_look < static_cast<int>(g.look_files.size()))
+                ? g.look_files[g.selected_look]
+                : std::string("(no files in Looks)");
+
+        if (ImGui::BeginCombo("File##look", preview.c_str()))
+        {
+            for (std::size_t i = 0; i < g.look_files.size(); ++i)
+                if (ImGui::Selectable(g.look_files[i].c_str(), static_cast<int>(i) == g.selected_look))
+                    g.selected_look = static_cast<int>(i);
+
+            ImGui::EndCombo();
+        }
+
+        ImGui::BeginDisabled(g.selected_look < 0);
+        if (ImGui::Button("Apply look"))
+        {
+            std::vector<hc::preset_entry> entries;
+            std::string name;
+            std::string error;
+            const std::filesystem::path path = look_directory() / g.look_files[g.selected_look];
+
+            if (!hc::load_preset(path, entries, name, error))
+                set_message(error);
+            else
+                apply_look(runtime, entries);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        if (ImGui::Button("Reload list##look"))
+        {
+            refresh_look_files();
+            set_message("Re-read Looks.");
+        }
+
+        ImGui::Spacing();
+        ImGui::InputText("Look name", g.look_name, sizeof(g.look_name));
+        if (ImGui::IsItemActive())
+            runtime->block_input_next_frame();   // the name is typed, not played
+
+        if (ImGui::Button("Save look"))
+        {
+            std::string error;
+            const std::string stem = sanitise_name(g.look_name);
+            const std::string file = stem + ".ini";
+            const std::vector<hc::preset_entry> entries = capture_look(runtime);
+
+            if (entries.empty())
+            {
+                set_message("Nothing to save: no HC effect has enumerated a labelled control yet.");
+            }
+            else if (!hc::save_preset(look_directory() / file, stem, entries, error))
+            {
+                set_message(error);
+            }
+            else
+            {
+                refresh_look_files();
+
+                for (std::size_t i = 0; i < g.look_files.size(); ++i)
+                    if (g.look_files[i] == file)
+                        g.selected_look = static_cast<int>(i);
+
+                set_message("Wrote Looks/" + file + " (" + std::to_string(entries.size()) + " controls).");
+            }
+        }
+
+        ImGui::SetItemTooltip("Saves every labelled control of the pack as a ReShade preset: a section per "
+                              "effect, one line per uniform. ReShade itself can load the file too.");
+    }
 
     // ---- what the downstream effects are doing with the lens
     if (ImGui::CollapsingHeader("Status"))

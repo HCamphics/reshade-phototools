@@ -12,10 +12,10 @@
 #ifndef HC_SENSOR_PROFILES_INCLUDED
 #define HC_SENSOR_PROFILES_INCLUDED
 
-#define HC_CAM_PROFILE_COUNT 12
+#define HC_CAM_PROFILE_COUNT 14
 
 // Per body, three rows of (r, g, b): HC_CAM_MAT[body * 3 + row]
-static const float3 HC_CAM_MAT[36] =
+static const float3 HC_CAM_MAT[42] =
 {
     float3( 1.000000,  0.000000, -0.000000),   // Neutral      row 1
     float3( 0.000000,  1.000000,  0.000000),   // Neutral      row 2
@@ -53,11 +53,17 @@ static const float3 HC_CAM_MAT[36] =
     float3( 1.000000,  0.000000, -0.000000),   // Sony VX1000  row 1
     float3( 0.000000,  1.000000,  0.000000),   // Sony VX1000  row 2
     float3( 0.000000, -0.000000,  1.000000),   // Sony VX1000  row 3
+    float3( 1.660491, -0.587641, -0.072850),   // Apple iPhone row 1
+    float3(-0.124550,  1.132900, -0.008349),   // Apple iPhone row 2
+    float3(-0.018151, -0.100579,  1.118730),   // Apple iPhone row 3
+    float3( 1.750903, -0.395321, -0.355582),   // Sony FX3     row 1
+    float3(-0.192116,  1.037775,  0.154342),   // Sony FX3     row 2
+    float3(-0.047822, -0.143392,  1.191213),   // Sony FX3     row 3
 };
 
 // The same bodies inverted: display-linear Rec.709 -> body-linear RGB. The sensor pass clips each
 // channel in the space the wells live in, which needs both directions.
-static const float3 HC_CAM_MAT_INV[36] =
+static const float3 HC_CAM_MAT_INV[42] =
 {
     float3( 1.000000, -0.000000,  0.000000),   // Neutral      row 1
     float3(-0.000000,  1.000000, -0.000000),   // Neutral      row 2
@@ -95,10 +101,16 @@ static const float3 HC_CAM_MAT_INV[36] =
     float3( 1.000000, -0.000000,  0.000000),   // Sony VX1000  row 1
     float3(-0.000000,  1.000000, -0.000000),   // Sony VX1000  row 2
     float3(-0.000000,  0.000000,  1.000000),   // Sony VX1000  row 3
+    float3( 0.627404,  0.329283,  0.043313),   // Apple iPhone row 1
+    float3( 0.069097,  0.919540,  0.011362),   // Apple iPhone row 2
+    float3( 0.016391,  0.088013,  0.895595),   // Apple iPhone row 3
+    float3( 0.602585,  0.249923,  0.147492),   // Sony FX3     row 1
+    float3( 0.106056,  0.990640, -0.096696),   // Sony FX3     row 2
+    float3( 0.036957,  0.129281,  0.833762),   // Sony FX3     row 3
 };
 
 // contrast, toe, shoulder, saturation
-static const float4 HC_CAM_LOOK[12] =
+static const float4 HC_CAM_LOOK[14] =
 {
     float4( 1.00,  0.00,  0.00,  1.00),   // Neutral
     float4( 0.95,  0.10,  0.35,  0.95),   // ARRI
@@ -112,10 +124,12 @@ static const float4 HC_CAM_LOOK[12] =
     float4( 1.10,  0.10,  0.15,  1.05),   // Sigma Foveon
     float4( 1.05,  0.18,  0.25,  0.95),   // Bolex D16
     float4( 1.20,  0.30,  0.10,  1.10),   // Sony VX1000
+    float4( 1.12,  0.22,  0.12,  1.12),   // Apple iPhone
+    float4( 1.08,  0.18,  0.28,  1.03),   // Sony FX3
 };
 
 // base ISO, dual-gain switch ISO (0 = none), read noise e-, full well e-
-static const float4 HC_CAM_SENSOR[12] =
+static const float4 HC_CAM_SENSOR[14] =
 {
     float4( 200.0,    0.0,  2.00, 30000.0),   // Neutral
     float4( 800.0,    0.0,  2.50, 40000.0),   // ARRI
@@ -129,10 +143,12 @@ static const float4 HC_CAM_SENSOR[12] =
     float4( 100.0,    0.0,  4.50,  9000.0),   // Sigma Foveon
     float4( 100.0,    0.0,  4.00, 16000.0),   // Bolex D16
     float4( 100.0,    0.0,  6.00,  1500.0),   // Sony VX1000
+    float4( 100.0,    0.0,  3.50,  4500.0),   // Apple iPhone
+    float4( 800.0, 12800.0,  2.00, 55000.0),   // Sony FX3
 };
 
 // CFA type, chroma scale, noise quantum px, edge enhancement
-static const float4 HC_CAM_CFA[12] =
+static const float4 HC_CAM_CFA[14] =
 {
     float4( 0.00,  1.00,  2.00,  0.00),   // Neutral
     float4( 0.00,  1.05,  2.00,  0.00),   // ARRI
@@ -146,10 +162,12 @@ static const float4 HC_CAM_CFA[12] =
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
     float4( 0.00,  1.00,  2.00,  0.15),   // Bolex D16
     float4( 4.00,  1.20,  4.00,  0.45),   // Sony VX1000
+    float4( 0.00,  1.25,  2.00,  0.35),   // Apple iPhone
+    float4( 0.00,  1.12,  2.00,  0.00),   // Sony FX3
 };
 
 // gate width mm, gate height mm, pixel pitch um, colour crosstalk
-static const float4 HC_CAM_GATE[12] =
+static const float4 HC_CAM_GATE[14] =
 {
     float4( 36.00,  24.00,  8.40,  0.02),   // Neutral
     float4( 28.25,  18.17,  8.25,  0.02),   // ARRI
@@ -163,6 +181,8 @@ static const float4 HC_CAM_GATE[12] =
     float4( 23.50,  15.70,  5.00,  0.18),   // Sigma Foveon
     float4( 12.85,   9.64,  5.50,  0.08),   // Bolex D16
     float4(  4.80,   3.60,  6.70,  0.04),   // Sony VX1000
+    float4(  9.84,   7.38,  1.22,  0.06),   // Apple iPhone
+    float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
 };
 
 // The CFA types, so the shader reads a name rather than a number.

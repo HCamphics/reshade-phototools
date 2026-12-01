@@ -97,7 +97,7 @@ uniform float3 StreakTint <
     ui_type = "color";
     ui_category = "Flare";
     ui_label = "Streak Tint";
-    ui_tooltip = "Color of the band. Cool blue suits most anamorphic coatings.";
+    ui_tooltip = "Artistic. Color of the band. Cool blue suits most anamorphic coatings.";
 > = float3(0.35, 0.55, 1.0);
 
 uniform float Ghosts <
@@ -111,7 +111,7 @@ uniform int GhostCount <
     ui_type = "drag"; ui_min = 1; ui_max = GHOST_COUNT_MAX; ui_step = 1;
     ui_category = "Flare";
     ui_label = "Ghost Count";
-    ui_tooltip = "How many elements reflect. Each one is the aperture, scaled and mirrored about the frame center.";
+    ui_tooltip = "Artistic. How many elements reflect. Each one is the aperture, scaled and mirrored about the frame center.";
 > = 4;
 
 uniform float GhostScale <
@@ -125,7 +125,7 @@ uniform float3 GhostTint <
     ui_type = "color";
     ui_category = "Flare";
     ui_label = "Ghost Tint";
-    ui_tooltip = "Color of the reflections, which the coating decides. Cool cyan and violet is the usual.";
+    ui_tooltip = "Artistic. Color of the reflections, which the coating decides. Cool cyan and violet is the usual.";
 > = float3(0.55, 0.65, 1.0);
 
 uniform int DebugView <

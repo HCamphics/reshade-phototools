@@ -87,6 +87,19 @@ both fall back to their sliders.
 
 1. Merge `reshade-shaders/` into `<game>/reshade-shaders/`.
 
+## Performance while editing
+
+Several effects bake rather than compute: the aperture point spread function, the FFT kernel and its
+statistics, the vignette signature, the dust normalisation. A bake runs when a parameter it depends on changes,
+which means **a slider drag can hitch for a frame or two** - the FFT aperture bake alone transforms a 2x
+oversampled grid. It settles as soon as the values stop moving, and it costs nothing when nothing changes: every
+bake pass is gated on a signature comparison, so a still camera at still settings re-bakes zero times.
+
+Rotating a kernel, moving the aperture rotation or changing a radius only invalidates what depends on them, which
+is why some controls re-bake and others do not. If a hitch is a problem on slower hardware, lower `FTB_QUALITY`
+(a preset preprocessor definition) or set the bloom's kernel mode to the DDS path, which reads a pre-transformed
+kernel from `Textures/Kernels` and needs no bake at all.
+
 ## License
 
 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) - free to use, modify and share for

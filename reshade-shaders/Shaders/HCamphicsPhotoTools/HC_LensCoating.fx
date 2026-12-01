@@ -68,7 +68,7 @@ uniform float VeilSpread <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Veil Spread";
-    ui_tooltip = "How broadly the internal reflections wash across the image plane. Larger is more diffuse, smaller keeps the source's shape.";
+    ui_tooltip = "Artistic. How broadly the internal reflections wash across the image plane. Larger is more diffuse, smaller keeps the source's shape.";
 > = 1.0;
 
 uniform float3 ReflectionTint <
@@ -76,7 +76,7 @@ uniform float3 ReflectionTint <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Veil Reflection Tint";
-    ui_tooltip = "Color of light reflected twice between elements: amber-magenta for MgF2, green-cyan for a multi-coating.";
+    ui_tooltip = "Artistic. Color of light reflected twice between elements: amber-magenta for MgF2, green-cyan for a multi-coating.";
 > = float3(1.0, 0.78, 0.86);
 
 uniform float3 TransmissionTint <
@@ -84,7 +84,7 @@ uniform float3 TransmissionTint <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Glass Transmission Tint";
-    ui_tooltip = "Spectral bias of the glass itself. Vintage flint and lanthanum lean warm; modern ED glass is neutral.";
+    ui_tooltip = "Artistic. Spectral bias of the glass itself. Vintage flint and lanthanum lean warm; modern ED glass is neutral.";
 > = float3(1.0, 0.985, 0.94);
 
 uniform int DebugView <

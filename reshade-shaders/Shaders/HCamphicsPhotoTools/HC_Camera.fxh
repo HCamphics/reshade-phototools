@@ -104,6 +104,32 @@ sampler sHC_SensorBody
 // disabled sensor left its last body in place for the rest of the session, and the only fix was a checkbox the
 // user had to remember to clear. The sensor runs *after* this shader, so a live sensor is always one frame old -
 // two frames of slack is what separates "alive" from "not running".
+// Two FFT blooms in one chain halve the frame rate and double-count the highlight energy, and neither effect can
+// see the other from inside itself. Each of the two bloom shaders owns one of these texels and stamps it every
+// frame; each reads the other, and a stamp from the current frame means the other one is running too.
+//
+// One slot per effect rather than one shared counter: a counter would need an atomic across two dispatches and
+// would never be able to say *which* one was the duplicate.
+texture HC_BloomSlot0 { Width = 1; Height = 1; Format = RG32F; };
+texture HC_BloomSlot1 { Width = 1; Height = 1; Format = RG32F; };
+
+sampler sHC_BloomSlot0 { Texture = HC_BloomSlot0; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+sampler sHC_BloomSlot1 { Texture = HC_BloomSlot1; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+
+#define HC_BLOOM_STAMP_MASK 0xFFFFu
+
+// True when the *other* bloom effect stamped this frame. Slot 0 is HC_FFTBloom, slot 1 is HC_FFTBloom_Aperture.
+bool HCBloomTwice(int own)
+{
+    const float2 peer = (own == 0) ? tex2Dfetch(sHC_BloomSlot1, int2(0, 0)).xy
+                                   : tex2Dfetch(sHC_BloomSlot0, int2(0, 0)).xy;
+
+    const uint stamp = (uint)max(peer.x, 0.0);
+    const uint age   = (HC_FRAMECOUNT - stamp) & HC_BLOOM_STAMP_MASK;
+
+    return peer.y > 0.5 && age == 0u;
+}
+
 float HC_SensorBodyIndex()
 {
     const float2 v = tex2Dfetch(sHC_SensorBody, int2(0, 0)).xy;
@@ -389,22 +415,45 @@ texture TexWarning < source = "RequirementWarning.png"; > { Width = 1280; Height
 
 sampler sWarning
 {
-    Texture   = TexWarning;
-    AddressU  = CLAMP;
-    AddressV  = CLAMP;
-    MagFilter = LINEAR;
-    MinFilter = LINEAR;
-    MipFilter = POINT;
+    Texture     = TexWarning;
+    AddressU    = CLAMP;
+    AddressV    = CLAMP;
+    MagFilter   = LINEAR;
+    MinFilter   = LINEAR;
+    MipFilter   = POINT;
+    // The art is a hard-edged grayscale icon, so a gamma decode would bend its anti-aliased edges and the mask
+    // below reads it as coverage rather than as a colour.
+    SRGBTexture = FALSE;
 };
 
 #define HC_WARN_OPACITY 0.75
 
-float4 HCWarn(float4 color, float2 uv)
+// One toggle for every effect, because the situation it silences is the same in all of them: a shader used on its
+// own, with no camera link behind it, is a legitimate way to run these and does not need a banner over the frame.
+uniform bool HC_IgnoreWarnings <
+    ui_category = "Debug";
+    ui_label = "Ignore Warnings";
+    ui_tooltip = "Hides the requirement banner. Useful when a single effect is used on its own without the camera link; nothing else changes, the effect still runs.";
+> = false;
+
+// The banner texture carries one grayscale warning per channel - R the camera link, G two FFT blooms at once, B
+// unused - and the highest-priority one that is active is the one drawn, which is a select rather than a
+// composite. Blending is by the icon's own coverage: the art is an icon on black, so a constant blend would dim the
+// picture instead of drawing on it.
+float4 HCWarn(float4 color, float2 uv, bool bloomTwice = false)
 {
-    if (HCCam_Linked())
+    const bool linkWarn = !HCCam_Linked();
+
+    if (!linkWarn && !bloomTwice)
         return color;
 
-    return float4(lerp(color.rgb, tex2D(sWarning, uv).rgb, HC_WARN_OPACITY), color.a);
+    if (HC_IgnoreWarnings)
+        return color;
+
+    const float3 w    = tex2D(sWarning, uv).rgb;
+    const float  mask = linkWarn ? w.r : w.g;
+
+    return float4(lerp(color.rgb, mask.xxx, mask * HC_WARN_OPACITY), color.a);
 }
 #endif // HC_NO_LINK_WARNING
 
