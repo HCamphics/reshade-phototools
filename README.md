@@ -88,6 +88,9 @@ both fall back to their sliders.
 ## Install
 
 1. Merge `reshade-shaders/` into `<game>/reshade-shaders/`.
+2. Coming from an older version: the lens controls moved into `HC Camera Link`. Set the lens there once and
+   re-save your preset - the old per-effect focus, aperture and cat's-eye keys are ignored now, so a preset
+   that relied on them will look like it reset.
 
 ## Performance while editing
 
