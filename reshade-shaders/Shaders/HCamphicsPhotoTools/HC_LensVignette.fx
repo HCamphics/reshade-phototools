@@ -32,12 +32,11 @@
     focal length, aperture, exit pupil factor, cat's eye, pupil shape - is published by HC_CameraLink.fx,
     so there is nothing here to keep in agreement with the other effects by hand.
 
-    The attenuation is a light quantity, so it is applied in linear light: the back buffer is converted
-    from sRGB, multiplied, and converted back. That assumes an sRGB-encoded back buffer, which is every
-    SDR game. An HDR swapchain is already linear and would be darkened twice - deliberately not handled
-    yet, because the encoding cannot be detected from inside an effect and guessing it is worse than a
-    documented limitation. When the add-on reports the swapchain format, this becomes a switch on that
-    flag; the conversion is already isolated in SRGBToLinear3 / LinearToSRGB3, so it is one line then.
+    The attenuation is a light quantity, so it is applied in linear light: the back buffer is decoded, multiplied, and
+    encoded again. Which decode depends on the swapchain, and ReShade hands that over as BUFFER_COLOR_SPACE, so it is
+    detected rather than assumed: sRGB for an SDR game, scRGB passed through (already linear), ST.2084 for an HDR10
+    buffer. The first version of this file hardcoded sRGB on the belief that the encoding could not be detected from
+    inside an effect, which double-darkened linear buffers and distorted PQ ones.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
@@ -48,6 +47,7 @@
 #include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
 #include "HC_Lens.fxh"
+#include "HC_Color.fxh"
 
 // Taps in the pupil integral. Both sums share their tap positions, so their difference is only the clipped
 // part and the ratio is well conditioned. Measured against the closed-form vesica: 2% of the transmission on
@@ -81,21 +81,35 @@ uniform float NaturalFalloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Vignette";
     ui_label = "Natural Falloff";
-    ui_tooltip = "How much of the cos^4 loss to apply. 0 isolates the mechanical stage; 1 is the physical value.";
+    ui_tooltip = "How much of the physical brightness falloff to apply. 0 leaves it out; 1 is the real amount.";
 > = 1.0;
+
+uniform float OpticalVignetting <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Vignette";
+    ui_label = "Optical Vignetting";
+    ui_tooltip = "How much extra the corners darken wide open, the way a real lens does. It fades as you stop down; 0 leaves only the natural falloff.";
+> = 0.65;
+
+uniform float HighlightPreservation <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Vignette";
+    ui_label = "Keep Highlights";
+    ui_tooltip = "Artistic. Holds bright corners back from the falloff, so a bright sky dims in tone instead of turning muddy gray. 0 darkens everything alike.";
+> = 0.35;
 
 uniform float MechanicalVignette <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Vignette";
     ui_label = "Mechanical";
-    ui_tooltip = "How much barrel clipping to apply. 0 isolates the natural stage; it fades as you stop down.";
+    ui_tooltip = "How much the lens barrel blocks light at the corners, which is what makes the bokeh cat-eye shaped. It fades as you stop down.";
 > = 1.0;
 
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Vignette";
     ui_label = "Amount";
-    ui_tooltip = "Overall strength, applied after both stages. 0 leaves the frame untouched and is exactly inert.";
+    ui_tooltip = "Overall strength, applied after both stages. 0 leaves the frame untouched.";
 > = 1.0;
 
 uniform int DebugView <
@@ -104,68 +118,111 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Transmission is the white-field lens chart; Stops draws it in half-stop bands.";
+    ui_tooltip = "Transmission shows the lens as a white field; Stops draws it in half-stop bands.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Helpers
 
-    The two sRGB transfer curves are the same expressions the depth of field uses. Each effect compiles on
-    its own, so there is no way to share them without a header for color maths alone, and two exact
-    standards are a smaller liability than a third file.
+    The back buffer's encoding is a ReShade macro, so it is detected rather than assumed: BUFFER_COLOR_SPACE is 0 for
+    an unknown sRGB-ish buffer, 1 for sRGB, 2 for scRGB (already linear) and 3 for HDR10/PQ. The original note in this
+    file said the encoding "cannot be detected from inside an effect" and hardcoded sRGB - that was simply wrong, and
+    it double-darkened linear buffers and distorted PQ ones. Same three branches HC_LensFilters.fx uses.
 ==============================================================================*/
+
+#define VIG_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+#define VIG_PQ      (BUFFER_COLOR_SPACE == 3)
+
+// PQ is normalized to 10,000 nits; the filter works where 1.0 is SDR white.
+#define VIG_PQ_NITS 100.0
+
+float3 VignetteToLinear(float3 c)
+{
+#if VIG_PQ
+    return float3(HCColor_PQDecode(c.r), HCColor_PQDecode(c.g), HCColor_PQDecode(c.b)) * VIG_PQ_NITS;
+#elif VIG_ENCODED
+    return HCColor_SRGBToLinear(max(c, 0.0));
+#else
+    return max(c, 0.0);
+#endif
+}
+
+float3 VignetteToDisplay(float3 c)
+{
+#if VIG_PQ
+    return float3(HCColor_PQEncode(c.r / VIG_PQ_NITS),
+                  HCColor_PQEncode(c.g / VIG_PQ_NITS),
+                  HCColor_PQEncode(c.b / VIG_PQ_NITS));
+#elif VIG_ENCODED
+    return HCColor_LinearToSRGB(max(c, 0.0));
+#else
+    return max(c, 0.0);
+#endif
+}
 
 #define GOLDEN_ANGLE 2.39996323
 #define SIN_GA       0.67549029      // sin(GOLDEN_ANGLE)
 #define COS_GA      -0.73736888      // cos(GOLDEN_ANGLE)
 
-float3 SRGBToLinear3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-}
-
-float3 LinearToSRGB3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-}
-
 // cos^4 of the chief ray: tan(theta) = r/f, so cos(theta) = 1/sqrt(1 + (r/f)^2) and its fourth power is
 // the square of 1/(1 + (r/f)^2). The exit-pupil factor scales the angle rather than the result, which is
 // the only way to flatten a retrofocus design without moving its lens elements.
+//
+// cos^4 alone is a weak function at normal and long focal lengths: -0.50 EV at the corner of a 50 mm and -0.18 EV at
+// 85 mm, which is invisible. Real fast primes lose 1.5-2.5 EV wide open because an oblique bundle is cut by the barrel
+// *length*, and that clears as the iris closes. That term is aperture-dependent on purpose: at f/1.4 the factor is 1,
+// at f/5.6 it is 0.21, so stopping down does the cleaning up a real lens does. r is normalised against the full-frame
+// corner (21.633 mm) so focal length and sensor size scale it physically rather than by taste.
 float NaturalTransmission(float2 uv)
 {
-    float t = length(FieldMm(uv)) * HCCam_ExitPupilFactor() / max(HCCam_FocalMm(), 1e-3);
-    float c = 1.0 / (1.0 + t * t);
+    float f = max(HCCam_FocalMm(), 1e-3);
+    float r = length(FieldMm(uv));
 
-    return c * c;
+    float t    = r * HCCam_ExitPupilFactor() / f;
+    float c    = 1.0 / (1.0 + t * t);
+    float cos4 = c * c;
+
+    // 1/N, scaled so f/1.4 is 1 and f/5.6 is 0: the barrel cuts an oblique bundle in proportion to the pupil radius, so
+    // the term has to keep rising as the lens opens. The first version was `saturate(4/N - 0.5)`, which reached 1.0 at
+    // f/2.67 and therefore gave f/1.4, f/2 and f/2.5 exactly the same vignetting - a fast prime stopped down one stop
+    // looked identical to wide open.
+    const float openFactor = saturate((1.0 / max(HCCam_FNumber(), 0.7) - 0.17857) * 1.86667);
+    float rNorm      = r / 21.633;
+    float barrel     = exp(-OpticalVignetting * openFactor * rNorm * rNorm * 0.85);
+
+    return cos4 * barrel;
 }
 
 // The share of the pupil that survives the barrel rims here, against the same pupil un-clipped: a
-// uniform-area spiral with two evaluations per tap, once with the cat's-eye clip and once without. Blades,
-// curvature, softness, apodization and the ring come along free because it is the module's own mask.
-float MechanicalTransmission(float2 uv)
+// uniform-area spiral, rotating so a fixed pattern cannot print its own sampling rings into a field that is meant to
+// be smooth. Blades, curvature, softness, apodization and the ring come along free because it is the module's own mask.
+//
+// The un-clipped integral does not depend on the pixel at all - the mask is radially symmetric - so it is computed
+// once per thread group and passed in. It used to be summed per pixel, which doubled the PupilShape calls in the loop
+// for a number that was the same everywhere.
+float MechanicalTransmission(float2 uv, ApertureState pupil, float openArea)
 {
-    ApertureState pupil = LoadAperture();
-    float2 cat  = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
+    float2 cat = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
 
     // Inside CatEyeStart the clip amount is exactly zero, so the clipped and open integrals are the same
     // numbers and the ratio is 1 - no taps needed across the middle of the frame.
-    if (cat.x <= 0.0)
+    if (cat.x <= 0.0 || openArea <= 1e-6)
         return 1.0;
 
-    float  R    = pupil.size * 0.5;                   // the module puts the pupil edge at |d| = size/2
-    float  soft = 0.6 * rsqrt((float)LENS_TAPS);      // half the tap spacing, so the rim cannot alias
+    float R = pupil.size * 0.5;                       // the module puts the pupil edge at |d| = size/2
 
-    // Rotate the spiral per point: a fixed one would print its own sampling rings into a field that is
-    // meant to be smooth.
+    // Anti-alias width for the rim, in the same units as p - which means it has to scale with the pupil. It did not,
+    // and at a stopped-down size the softness was wider than the whole pupil, washing the cat's-eye clip out entirely.
+    float soft = 0.6 * rsqrt((float)LENS_TAPS) * pupil.size;
+
     float sn, cs;
     sincos(frac(sin(dot(uv, float2(12.9898, 78.233))) * 43758.5453) * 6.28318530718, sn, cs);
     float2 dir = float2(cs, sn);
 
     float clipped = 0.0;
-    float open    = 0.0;
 
     [loop]
     for (int i = 0; i < LENS_TAPS; ++i)
@@ -176,10 +233,9 @@ float MechanicalTransmission(float2 uv)
                      dir.x * SIN_GA + dir.y * COS_GA);
 
         clipped += PupilShape(p, cat.x, cat.y, soft, pupil);
-        open    += PupilShape(p, 0.0,   cat.y, soft, pupil);
     }
 
-    return saturate(clipped / max(open, 1e-6));
+    return saturate(clipped / openArea);
 }
 
 // Half-stop bands from green through yellow and orange to red, which is what a lens test's EV contour
@@ -235,6 +291,7 @@ float LensSignature()
     s = HashStep(s, ap.ring);
     s = HashStep(s, ap.size);
     s = HashStep(s, NaturalFalloff);
+    s = HashStep(s, OpticalVignetting / 2.0);
     s = HashStep(s, MechanicalVignette);
 
     // Offset away from zero so a freshly created (zeroed) texel always reads as changed.
@@ -262,15 +319,55 @@ void LensSigCommit_CS(uint3 tid : SV_DispatchThreadID)
 ==============================================================================*/
 
 
+// The un-clipped pupil integral, shared by the group: it depends only on the pupil, so every thread in the group would
+// otherwise compute the same 32-tap sum.
+groupshared float g_openPupilArea;
+
 [shader("compute")]
-void LensTransmission_CS(uint3 tid : SV_DispatchThreadID)
+void LensTransmission_CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    if (!LensNeeded() || tid.x >= LENS_W || tid.y >= LENS_H)
+    // A barrier below has to be reached by the whole group, so this is a flag rather than an early return. The
+    // condition is uniform across the dispatch - one state texel against uniforms - so the group always agrees.
+    const bool needed = LensNeeded();
+
+    ApertureState pupil = LoadAperture();
+
+    if (gtid.x == 0 && gtid.y == 0)
+    {
+        float open = 0.0;
+
+        // Mechanical Vignette at zero means nothing reads it, so nothing pays for it. The debug view still needs it.
+        if (needed && (MechanicalVignette > 0.0 || DebugView == 4))
+        {
+            const float R    = pupil.size * 0.5;
+            const float soft = 0.6 * rsqrt((float)LENS_TAPS) * pupil.size;
+            float2      dir  = float2(1.0, 0.0);
+
+            [loop]
+            for (int i = 0; i < LENS_TAPS; ++i)
+            {
+                const float t = ((float)i + 0.5) / (float)LENS_TAPS;
+                open += PupilShape(dir * (sqrt(t) * R), 0.0, 0.0, soft, pupil);
+                dir = float2(dir.x * COS_GA - dir.y * SIN_GA,
+                             dir.x * SIN_GA + dir.y * COS_GA);
+            }
+        }
+
+        g_openPupilArea = open;
+    }
+
+    barrier();
+
+    if (!needed || tid.x >= LENS_W || tid.y >= LENS_H)
         return;
 
     float2 uv   = (float2(tid.xy) + 0.5) * float2(1.0 / (float)LENS_W, 1.0 / (float)LENS_H);
     float  nat  = NaturalTransmission(uv);
-    float  mech = MechanicalTransmission(uv);
+
+    float  mech = (MechanicalVignette > 0.0 || DebugView == 4)
+                ? MechanicalTransmission(uv, pupil, g_openPupilArea)
+                : 1.0;
+
     float  t    = lerp(1.0, nat, NaturalFalloff) * lerp(1.0, mech, MechanicalVignette);
 
     // Both stage transmissions are stored beside the result, so the debug views can show either one
@@ -294,12 +391,25 @@ float4 LensCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
     if (DebugView == 4)
         return float4(lens.yyy, 1.0);
 
-    // sRGB in, linear multiply, sRGB out: the falloff is a light quantity. See the header for why the
-    // encoding is assumed rather than detected.
-    float3 lin = SRGBToLinear3(color);
-    lin *= lerp(1.0, lens.x, Amount);
+    // Nothing to do at Amount 0: returning the back buffer as it came avoids a round trip through the transfer
+    // curves, which is not bit-exact and used to cost an 8-bit requantisation for a control set to zero.
+    if (Amount <= 0.0 || (NaturalFalloff <= 0.0 && MechanicalVignette <= 0.0 && OpticalVignetting <= 0.0))
+        return float4(color, 1.0);
 
-    return float4(LinearToSRGB3(lin), 1.0);
+    // Linear multiply, back to display: the falloff is a light quantity, and the encoding is detected rather than
+    // assumed now.
+    float3 lin  = VignetteToLinear(color);
+    float  gain = lerp(1.0, lens.x, Amount);
+
+    // Bright corners are held back from the falloff. A real lens loses them too, but the eye reads a sky that dims in
+    // tone as a sky, and a sky multiplied down as grey paint. The weight is the pixel's own luma normalised to 0..1,
+    // so shadows take the full falloff.
+    const float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
+    const float prot = HighlightPreservation * saturate(luma / (1.0 + luma));
+
+    lin *= lerp(gain, 1.0, prot);
+
+    return float4(VignetteToDisplay(lin), 1.0);
 }
 
 /*==============================================================================
@@ -313,7 +423,7 @@ float4 LensComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
 technique HC_LensVignette <
     ui_label = "HC Lens Vignette";
-    ui_tooltip = "Corner falloff from the focal length and the aperture: cos^4, plus the barrel clipping the pupil.\n\nThe lens comes from HC Camera Link, so the corners stop clipping at the same stop the bokeh goes round.";
+    ui_tooltip = "Corner darkening from the focal length and the aperture: natural falloff plus the lens barrel clipping the pupil.";
 >
 {
     pass LensTransmission { ComputeShader = LensTransmission_CS<8, 8, 1>; DispatchSizeX = (LENS_W + 7) / 8; DispatchSizeY = (LENS_H + 7) / 8; DispatchSizeZ = 1; }

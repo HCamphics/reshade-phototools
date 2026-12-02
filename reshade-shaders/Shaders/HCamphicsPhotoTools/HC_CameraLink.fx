@@ -42,6 +42,8 @@
 #include "HC_Camera.fxh"
 // For the analytic fold and ApertureState: the link bakes what the other effects then read.
 #include "HC_Aperture.fxh"
+// For HC_CAM_GATE and HC_CAM_PROFILE_COUNT: the gate can follow the body HC Digital Sensor publishes.
+#include "HC_SensorProfiles.fxh"
 
 /*==============================================================================
     UI uniforms
@@ -52,109 +54,115 @@ uniform int LensPreset <
     ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
-    ui_tooltip = "Publishes a measured lens instead of the controls below. Anything other than Manual ignores the Lens and Aperture controls except Edge Softness, which is a bake quality rather than an optical one.";
+    ui_tooltip = "Publishes a real lens instead of the controls below. Anything but Manual ignores the Lens and Aperture controls, except Edge Softness.";
 > = 0;
 
 // The gate is the sensor the lens is drawn on. Everything downstream that measures in millimetres - the CoC, the
 // natural falloff, the chromatic aberration's corner - reads it, so a Super35 body crops and falls off like one
 // instead of like a full-frame camera with a longer lens.
+//
+// The last item follows HC Digital Sensor, because a body already knows its own gate and asking the user to match the
+// two by hand meant five of the fourteen bodies had no correct option at all: ARRI's 28.25 x 18.17 open gate had to
+// stand in as the generic 24.89 x 18.66 "Super 35", which is 12% narrow, and Canon, RED, BMD, the VX1000 and the
+// phone had no match whatsoever. Appended rather than inserted, so every index already saved in a preset still means
+// what it meant.
 uniform int SensorGate <
     ui_type = "combo";
-    ui_items = "Full Frame 36x24\0Super 35\0APS-C\0Micro Four Thirds\0Medium Format\0Super 16\0";
+    ui_items = "Full Frame 36x24\0Super 35\0APS-C\0Micro Four Thirds\0Medium Format\0Super 16\0From Sensor Body\0";
     ui_category = "Lens";
     ui_label = "Sensor Gate";
-    ui_tooltip = "The sensor the lens is computed on. A smaller gate crops the field, so the corners fall off sooner and the same focus distance blurs more.";
-> = 0;
+    ui_tooltip = "The sensor size the lens is computed for. From Sensor Body follows HC Digital Sensor, so a body uses its own real gate; the fixed sizes override it.";
+> = 6;
 
 uniform float FocalLength <
     ui_type = "drag"; ui_min = 8.0; ui_max = 300.0; ui_step = 1.0;
     ui_category = "Lens";
     ui_label = "Focal Length";
-    ui_tooltip = "Millimeters. Longer lenses blur the background harder and lose less light at the corners.";
+    ui_tooltip = "Millimeters. Longer lenses blur the background more and lose less light at the corners.";
 > = 50.0;
 
 uniform float ApertureNumber <
     ui_type = "drag"; ui_min = 1.0; ui_max = 32.0; ui_step = 0.1;
     ui_category = "Lens";
     ui_label = "Aperture";
-    ui_tooltip = "f-number. Smaller means a faster lens, a wider disc of confusion and rounder corners.";
+    ui_tooltip = "f-number. Smaller is a wider aperture: a bigger blur disc and rounder bokeh.";
 > = 2.8;
 
 uniform float MaxAperture <
     ui_type = "drag"; ui_min = 0.95; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Lens";
     ui_label = "Max Aperture";
-    ui_tooltip = "The lens's widest stop: how far the pupil has closed at the current aperture.";
+    ui_tooltip = "The lens widest aperture, used to work out how far the pupil has already closed.";
 > = 1.4;
 
 uniform float ExitPupilFactor <
     ui_type = "drag"; ui_min = 0.3; ui_max = 1.5; ui_step = 0.01;
     ui_category = "Lens";
     ui_label = "Exit Pupil Factor";
-    ui_tooltip = "Scales the chief-ray angle: below 1 flattens a retrofocus wide-angle, as real ones are.";
+    ui_tooltip = "Changes the angle light leaves the pupil at. Below 1 flattens a wide-angle lens, as real ones are.";
 > = 1.0;
 
 uniform float CatEye <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens";
     ui_label = "Cat Eye";
-    ui_tooltip = "How strongly the barrel clips the pupil at the frame corners. 1 is about 60% round; stopping down removes it.";
-> = 0.5;
+    ui_tooltip = "How strongly the lens barrel clips the pupil at the frame corners, making the bokeh cat-eye shaped. 0 is round; stopping down removes it.";
+> = 0.35;
 
 uniform float CatEyeStart <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.9; ui_step = 0.01;
     ui_category = "Lens";
     ui_label = "Cat Eye Start";
-    ui_tooltip = "Where the barrel starts clipping, between the frame center (0) and the corner (0.9).";
-> = 0.35;
+    ui_tooltip = "Where the barrel starts clipping, from the frame center at 0 to the corner at 0.9.";
+> = 0.45;
 
 uniform int ApertureSides <
     ui_type = "drag"; ui_min = 3; ui_max = 32; ui_step = 1;
     ui_category = "Aperture";
     ui_label = "Sides";
-    ui_tooltip = "Blade count. Fewer sides with 0 curvature give sharp corners and stronger spikes; 32 with curvature 1 is a circle.";
-> = 6;
+    ui_tooltip = "Blade count. Fewer blades give sharper corners and stronger starbursts; 32 with full curvature is a circle.";
+> = 9;
 
 uniform float ApertureBladeCurvature <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Aperture";
     ui_label = "Blade Curvature";
-    ui_tooltip = "0 = straight blades with sharp polygon corners, 1 = fully curved and round.";
-> = 0.0;
+    ui_tooltip = "0 is straight blades with sharp corners, 1 is fully curved and round.";
+> = 0.35;
 
 uniform float ApertureSoftness <
     ui_type = "drag"; ui_min = 0.002; ui_max = 0.9; ui_step = 0.002;
     ui_category = "Aperture";
     ui_label = "Edge Softness";
-    ui_tooltip = "Softness of the aperture edge. Below about 0.03 the rays stop getting brighter and only the haze grows.";
-> = 0.03;
+    ui_tooltip = "How soft the aperture edge is. Below about 0.03 the rays stop getting brighter and only the haze grows.";
+> = 0.15;
 
 uniform float ApertureRim <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Aperture";
     ui_label = "Soap Bubble Rim";
-    ui_tooltip = "Soap-bubble bokeh: weights the pupil toward its edge, giving a bright rim around a softer interior. 0 = flat disc.";
-> = 0.0;
+    ui_tooltip = "Soap-bubble bokeh: a bright rim around a softer middle. 0 is an even disc.";
+> = 0.10;
 
 uniform float ApertureCenter <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Aperture";
     ui_label = "Pupil Center";
-    ui_tooltip = "Hot-center bokeh: weights the pupil toward its middle, fading outward. 0 = flat disc.";
+    ui_tooltip = "Hot-center bokeh: brighter in the middle and fading outward. 0 is an even disc.";
 > = 0.0;
 
 uniform float ApertureRing <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.95; ui_step = 0.01;
     ui_category = "Aperture";
     ui_label = "Ring";
-    ui_tooltip = "Removes the aperture center, giving the donut bokeh of a catadioptric lens.";
+    ui_tooltip = "Removes the middle of the pupil, giving the donut bokeh of a mirror lens.";
 > = 0.0;
 
 uniform float ApertureSize <
     ui_type = "drag"; ui_min = 0.005; ui_max = 0.6; ui_step = 0.001;
     ui_category = "Aperture";
     ui_label = "Size";
-    ui_tooltip = "Pupil size on the grid. Smaller means a wider glow, like stopping down; below 0.2 it aliases. 0.35-0.5 is clean.";
+    ui_tooltip = "How large the pupil is on its grid. Smaller spreads the glow wider. Below 0.2 it aliases; 0.35 to 0.5 is clean.";
 > = 0.35;
 
 // Dust lives here because it is part of the pupil: baked into the shared field, it dims the bloom's PSF, the
@@ -164,22 +172,28 @@ uniform float LensDirtStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Lens Dirt";
-    ui_tooltip = "How strongly the dust map dims the pupil. With Dust Scatter up in the bloom, the blocked light returns as glare. 0 = clean lens.";
-> = 0.0;
+    ui_tooltip = "How much lens dirt dims the pupil. Raise Dust Scatter in the bloom to turn the blocked light into glare. 0 is clean glass.";
+> = 0.25;
 
 uniform float LensDirtGain <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.1;
+    ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.05;
     ui_category = "Lens Dirt";
     ui_label = "Dust Gain";
-    ui_tooltip = "Brightens the dust map before it dims the pupil. 4 keeps the clean field clear and darkens only the specks.";
-> = 4.0;
+    ui_tooltip = "How strongly each speck blocks light. 1 is the dirt as generated; 4 is a lens nobody has cleaned in a year.";
+> = 1.0;
 
 uniform float LensDirtTiling <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.05;
     ui_category = "Lens Dirt";
     ui_label = "Dust Tiling";
-    ui_tooltip = "Repeats the dust map. Above 1 each tile is shuffled so the repeat is hidden; 1 is one continuous pattern.";
+    ui_tooltip = "Repeats the dirt. Above 1 each repeat is shuffled so the pattern does not obviously tile.";
 > = 1.0;
+
+// The procedurally baked dirt map. Included rather than made a technique of its own: the pupil field is baked here and
+// consumed by the bloom, the depth of field and the flare, so dirt has to be inside that bake or it has to be
+// multiplied into a texture those effects have already read. Included here, after Dust Tiling, so its controls land in
+// the Lens Dirt category rather than at the top of the panel.
+#include "HC_LensDirt.fxh"
 
 /*==============================================================================
     Ordering reference
@@ -196,8 +210,11 @@ uniform int RecommendedOrder <
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";
-    ui_tooltip = "Top to bottom. Reference only: nothing reads this. The lens first, depth before any warp, the sensor last.";
+    ui_tooltip = "Reference only, nothing reads it: the order to place the effects in the ReShade list.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 
 /*==============================================================================
@@ -218,6 +235,10 @@ static const int HC_PROFILE_ROWS = 9;
 
 // width, height, pixel pitch, spare. [SPEC] - manufacturer gate dimensions.
 #define HC_GATE_COUNT 6
+
+// The extra Sensor Gate item that means "ask the body". One past the fixed sizes, so the six saved indices keep their
+// meaning and a preset written before this existed still selects the same format.
+#define HC_GATE_FROM_BODY 6
 
 static const float4 HC_GATES[HC_GATE_COUNT] =
 {
@@ -312,18 +333,6 @@ static const float4 HC_PROFILE_C[HC_PROFILE_ROWS] =
     writes are never cleared by the pass machinery.
 ==============================================================================*/
 
-texture TexLensDirt < source = "LensDirt/dust.png"; > { Width = 1024; Height = 1024; Format = RGBA8; };
-
-sampler sLensDirt
-{
-    Texture   = TexLensDirt;
-    AddressU  = WRAP;
-    AddressV  = WRAP;
-    MagFilter = LINEAR;
-    MinFilter = LINEAR;
-    MipFilter = POINT;
-};
-
 texture HC_PupilFieldState { Width = 1; Height = 1; Format = R32F; };
 
 sampler sHC_PupilFieldState { Texture = HC_PupilFieldState; };
@@ -368,8 +377,9 @@ float FieldSignature()
     s = HashStep(s, ap.curvature);
     s = HashStep(s, ap.size / 0.6);
     s = HashStep(s, LensDirtStrength);
-    s = HashStep(s, LensDirtGain / 8.0);
+    s = HashStep(s, LensDirtGain / 4.0);
     s = HashStep(s, LensDirtTiling / 4.0);
+    s = HashStep(s, DirtSignature());
 
     // Offset away from zero: a freshly created (zeroed) state texture must always read as changed, or the
     // first bake is skipped and every consumer samples an empty field.
@@ -411,10 +421,20 @@ float BakeDirt(float2 d, float pupilSize)
         duv = d / pupilSize * tiling + 0.5;
     }
 
-    float dust = dot(tex2Dlod(sLensDirt, float4(duv, 0.0, 0.0)).rgb, float3(0.2126, 0.7152, 0.0722));
+    float dust = tex2Dlod(sHC_DirtField, float4(duv, 0.0, 0.0)).x;
 
-    return lerp(1.0, saturate(dust * LensDirtGain), saturate(LensDirtStrength));
+    // The map is a transmission now, so gain pushes the defects deeper instead of washing them out: 1 is the bake as
+    // generated, and everything above starts from a clean field and drives only the dirty texels toward black.
+    float dirty = saturate(1.0 - (1.0 - dust) * LensDirtGain);
+
+    return lerp(1.0, dirty, saturate(LensDirtStrength));
 }
+
+// The field is 1024^2 texels, so a one-thread-per-texel dispatch launches 1.05M threads every frame just to
+// discover the signature is unchanged - measured at 0.010 ms with 8x8 groups and 0.006 ms with 32x32, i.e.
+// almost entirely dispatch. Each thread now writes a FIELD_TILE^2 block, which cuts the no-op frame to
+// 65,536 threads; the loop only runs on the frame a lens control actually moved.
+#define FIELD_TILE 4
 
 [shader("compute")]
 void BakeFieldCS(uint3 tid : SV_DispatchThreadID)
@@ -422,18 +442,27 @@ void BakeFieldCS(uint3 tid : SV_DispatchThreadID)
     if (!FieldNeeded())
         return;
 
-    if (tid.x >= HC_PUPIL_SIZE || tid.y >= HC_PUPIL_SIZE)
-        return;
-
-    float2 d = (float2(tid.xy) + 0.5) / (float)HC_PUPIL_SIZE - 0.5;
-
-    // The values the consumers will see, not the raw uniforms: on a manual or preset lens those differ.
+    // Loaded once per thread rather than once per texel: it is the same aperture for all 16.
     ApertureState ap = LoadAperture();
 
-    float rn   = min(PupilRnAnalytic(d, ap), 4.0);
-    float dirt = BakeDirt(d, max(ap.size, 1e-4));
+    const int2 base = int2(tid.xy) * FIELD_TILE;
 
-    tex2Dstore(stHC_PupilField, int2(tid.xy), float4(rn, dirt, 0.0, 0.0));
+    [loop] for (int y = 0; y < FIELD_TILE; ++y)
+    {
+        [loop] for (int x = 0; x < FIELD_TILE; ++x)
+        {
+            const int2 p = base + int2(x, y);
+            if (p.x >= HC_PUPIL_SIZE || p.y >= HC_PUPIL_SIZE)
+                continue;
+
+            const float2 d = (float2(p) + 0.5) / (float)HC_PUPIL_SIZE - 0.5;
+
+            const float rn   = min(PupilRnAnalytic(d, ap), 4.0);
+            const float dirt = BakeDirt(d, max(ap.size, 1e-4));
+
+            tex2Dstore(stHC_PupilField, p, float4(rn, dirt, 0.0, 0.0));
+        }
+    }
 }
 
 // In its own pass: the sizes differ (1x1 against 1024x1024, which cannot be bound together) and this must not
@@ -508,10 +537,24 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
 
     if (i == HC_CAM_T_GATE)
     {
-        float4 gate    = HC_GATES[clamp(SensorGate, 0, HC_GATE_COUNT - 1)];
-        float  gateW   = gate.x;
-        float  gateH   = gate.y;
-        float  pitchUm = gate.z;
+        float4 gate;
+
+        if (SensorGate == HC_GATE_FROM_BODY)
+        {
+            // The body publishes its own index, and HC_CAM_GATE is the same table HC Digital Sensor reads its sensor
+            // figures from - one row per body, gate width, gate height, pitch. With no body published the index reads
+            // zero, which is the Neutral full-frame row, so this degrades to the old default rather than to garbage.
+            const int body = clamp((int)(HC_SensorBodyIndex() + 0.5), 0, HC_CAM_PROFILE_COUNT - 1);
+            gate = HC_CAM_GATE[body];
+        }
+        else
+        {
+            gate = HC_GATES[clamp(SensorGate, 0, HC_GATE_COUNT - 1)];
+        }
+
+        const float gateW   = gate.x;
+        const float gateH   = gate.y;
+        const float pitchUm = gate.z;
 
         return float4(gateW, gateH, pitchUm, 0.0);
     }
@@ -537,10 +580,16 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
 
 technique HC_CameraLink <
     ui_label = "HC Camera Link";
-    ui_tooltip = "Required. This is the only place the lens lives: focal length, aperture, cat's eye, blades, pupil.\n\nThe other HC effects read it from here, so leave it on and keep it above them. Without it they fall back to a 50 mm f/2.8 with six straight blades, with no control anywhere to change that.";
+    ui_tooltip = "Required. The one place the lens lives: focal length, aperture, blades and pupil shape.\n\nEvery other HC effect reads the lens from here, so keep it on and above them.";
 >
 {
     pass Publish     { VertexShader = PostProcessVS; PixelShader = PublishPS; RenderTarget = HC_CameraState; }
-    pass BakeField   { ComputeShader = BakeFieldCS<8, 8, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 7) / 8; DispatchSizeY = (HC_PUPIL_SIZE + 7) / 8; DispatchSizeZ = 1; }
+    // Dirt before the field: BakeField multiplies the map in, so a frame that rebuilds both has to rebuild the map
+    // first. Both early-out on their own signature, so an idle frame is one texture fetch and a return.
+    pass BakeDirt    { ComputeShader = BakeDirtCS<32, 32, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 32 * DIRT_TILE - 1) / (32 * DIRT_TILE); DispatchSizeY = (HC_PUPIL_SIZE + 32 * DIRT_TILE - 1) / (32 * DIRT_TILE); DispatchSizeZ = 1; }
+    pass CommitDirt  { ComputeShader = CommitDirtCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
+    // 32x32 groups, each thread writing a FIELD_TILE^2 block: 8x8 = 64 groups (65,536 threads) for a 1024^2
+    // field, instead of 1,024 groups (1.05M threads) that mostly just read the signature and return.
+    pass BakeField   { ComputeShader = BakeFieldCS<32, 32, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeY = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeZ = 1; }
     pass CommitField { ComputeShader = CommitFieldCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 }

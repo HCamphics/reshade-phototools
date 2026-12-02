@@ -35,3 +35,15 @@ sopt-out/
 # Add-on build artefacts: the SDK is fetched, never committed
 addon/deps/
 addon/build/
+
+# testbed run artefacts
+_dev/testbed-out/
+
+# Design scratch and notes that are not part of the pack: the add-on spec drafts, their mockups, and the testbed's
+# live plan. Move any of these into the repo proper and delete the matching line if you want it published.
+addon/addon idea.txt
+addon/addon pseudocode.txt
+addon/addon ui mockup.png
+addon/phototools_helper_mockup.py
+addon/ADDON-PLAN.md
+TESTING_PLAN.md

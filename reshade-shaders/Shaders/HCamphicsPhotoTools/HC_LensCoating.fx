@@ -45,14 +45,14 @@ uniform int CoatingEra <
     ui_items = "From Lens Preset\0Manual\0Uncoated\0Single-Coated MgF2\0Early Multi-Coated\0Modern Nano-Coated\0";
     ui_category = "Lens Coating";
     ui_label = "Coating Era";
-    ui_tooltip = "Surface reflectance, reflection color and glass cast for an era of coating. From Lens Preset takes it from HC Camera Link, so a single-coated Helios and a nano-coated RF differ.";
-> = 0;
+    ui_tooltip = "Surface reflectance, reflection color and glass tint for an era of coating. From Lens Preset takes them from HC Camera Link.";
+> = 5;
 
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Lens Coating";
     ui_label = "Amount";
-    ui_tooltip = "Overall strength of the veiling lift and the glass cast. 0 leaves the frame untouched and is exactly inert.";
+    ui_tooltip = "Overall strength of the veiling glare and glass tint. 0 leaves the frame untouched.";
 > = 1.0;
 
 uniform float CoatingReflectance <
@@ -60,7 +60,7 @@ uniform float CoatingReflectance <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Internal Reflectance";
-    ui_tooltip = "Share of frame energy scattered into the veiling floor. High on uncoated glass, near zero on a modern coating.";
+    ui_tooltip = "How much light scatters into the haze. High on uncoated glass, near zero on a modern coating.";
 > = 0.25;
 
 uniform float VeilSpread <
@@ -68,7 +68,7 @@ uniform float VeilSpread <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Veil Spread";
-    ui_tooltip = "Artistic. How broadly the internal reflections wash across the image plane. Larger is more diffuse, smaller keeps the source's shape.";
+    ui_tooltip = "Artistic. How broadly the internal reflections spread. Larger is more diffuse.";
 > = 1.0;
 
 uniform float3 ReflectionTint <
@@ -76,7 +76,7 @@ uniform float3 ReflectionTint <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Veil Reflection Tint";
-    ui_tooltip = "Artistic. Color of light reflected twice between elements: amber-magenta for MgF2, green-cyan for a multi-coating.";
+    ui_tooltip = "Artistic. Color of light reflected twice inside the lens: amber-magenta for old coatings, green-cyan for modern.";
 > = float3(1.0, 0.78, 0.86);
 
 uniform float3 TransmissionTint <
@@ -84,7 +84,7 @@ uniform float3 TransmissionTint <
     ui_category = "Coating - Manual";
     ui_category_closed = true;
     ui_label = "Glass Transmission Tint";
-    ui_tooltip = "Artistic. Spectral bias of the glass itself. Vintage flint and lanthanum lean warm; modern ED glass is neutral.";
+    ui_tooltip = "Artistic. Color the glass itself gives. Vintage glass leans warm, modern ED glass is neutral.";
 > = float3(1.0, 0.985, 0.94);
 
 uniform int DebugView <
@@ -93,8 +93,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Veil Only shows the scattered black-level lift on black; Contrast Loss shows how much of each pixel the veil now owns.";
+    ui_tooltip = "Veil Only shows the haze on black; Contrast Loss shows how much of each pixel it takes over.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Resources
@@ -321,7 +324,7 @@ float4 CoatingComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : S
 
 technique HC_LensCoating <
     ui_label = "HC Lens Coating";
-    ui_tooltip = "Air-to-glass reflectance: the black-level lift and glass cast of uncoated, single-coated or modern multi-coated glass.\n\nPlace it before HC Digital Sensor, so the lifted floor picks up the sensor's read noise instead of washing over it.";
+    ui_tooltip = "Haze and color cast from the lens coatings, when they are uncoated, single-coated or modern multi-coated.\n\nPlace it before HC Digital Sensor.";
 >
 {
     pass CoatingDownsample { ComputeShader = CoatingDownsampleCS<8, 8, 1>; DispatchSizeX = (COAT_GRID + 7) / 8; DispatchSizeY = (COAT_GRID + 7) / 8; DispatchSizeZ = 1; }

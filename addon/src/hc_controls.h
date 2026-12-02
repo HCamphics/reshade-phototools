@@ -54,7 +54,16 @@ inline constexpr control kLensControls[] =
     { "HC_CameraLink.fx", "ApertureSize",          type::f32 },
     { "HC_CameraLink.fx", "LensDirtStrength",      type::f32 },
     { "HC_CameraLink.fx", "LensDirtGain",          type::f32 },
-    { "HC_CameraLink.fx", "LensDirtTiling",        type::f32 }
+    { "HC_CameraLink.fx", "LensDirtTiling",        type::f32 },
+    // The procedural dirt layers. They live in HC_LensDirt.fxh and are declared by HC_CameraLink.fx, which is the
+    // effect ReShade knows them by - a preset section and SetUniformValue both name the .fx, not the header.
+    { "HC_CameraLink.fx", "LensDirtDensity",       type::f32 },
+    { "HC_CameraLink.fx", "LensDirtScratches",     type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSmudge",        type::f32 },
+    { "HC_CameraLink.fx", "LensDirtFibers",        type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSpots",         type::f32 },
+    { "HC_CameraLink.fx", "LensDirtWipe",          type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSeed",          type::i32 }
 };
 
 inline constexpr std::size_t kLensControlCount = sizeof(kLensControls) / sizeof(kLensControls[0]);

@@ -64,36 +64,36 @@ uniform float Amount <
 ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
 ui_category = "Chromatic Aberration";
 ui_label = "Amount";
-ui_tooltip = "0 is off, 1 is the physical result, above 1 is artistic.";
+ui_tooltip = "Master control. 0 is off, 1 is the physical amount, above 1 is artistic.";
 > = 1.0;
 
 uniform float LateralCA <
     ui_type = "drag"; ui_min = -2.5; ui_max = 2.5; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
     ui_label = "Lateral CA";
-    ui_tooltip = "Radial split in pixels at the frame corner: 0.5 for a Helios, 1.3 for a Rokkor 58. Negative flips it.";
-> = 0.5;
+    ui_tooltip = "Color fringing toward the frame corners, in pixels: about 0.5 for a Helios, 1.3 for a Rokkor 58. Negative flips it.";
+> = 0.25;
 
 uniform float LateralFalloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
     ui_label = "Lateral Falloff";
-    ui_tooltip = "0 grows the split with field radius, 1 with its cube; real glass sits nearer the cube.";
+    ui_tooltip = "0 grows the fringe steadily from the center, 1 grows it sharply toward the corners; real glass is nearer 1.";
 > = 0.75;
 
 uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal CA";
-    ui_tooltip = "Adds the one case the depth of field cannot: a sharp edge that still splits magenta and green.";
-> = 0.0;
+    ui_tooltip = "The one kind of fringing depth of field cannot make: a sharp edge that splits magenta and green.";
+> = 0.20;
 
 uniform int LoCAMode <
     ui_type = "combo";
     ui_items = "Sharp edges\0Depth aware\0";
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal Mode";
-    ui_tooltip = "Sharp edges hands over to the depth of field as blur grows; Depth aware stands alone without it.";
+    ui_tooltip = "Sharp Edges hands over to the depth of field as blur grows; Depth Aware works without it.";
 > = 0;
 
 uniform int LoCATint <
@@ -101,14 +101,14 @@ uniform int LoCATint <
     ui_items = "Magenta / green\0Yellow / green\0";
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal Tint";
-    ui_tooltip = "Yellow instead of green on one side, as an SLRmagic 50/0.95 does.";
+    ui_tooltip = "Yellow instead of green on one side, as the SLRmagic 50/0.95 does.";
 > = 0;
 
 
 uniform bool FollowLens <
     ui_category = "Chromatic Aberration";
     ui_label = "Follow Lens Preset";
-    ui_tooltip = "Takes the lateral and longitudinal amounts from HC Camera Link's lens, so a triplet and an RF no longer fringe alike. Only acts on a lens preset; otherwise the sliders.";
+    ui_tooltip = "Takes the fringe amounts from the lens chosen in HC Camera Link, so a triplet and an RF no longer fringe alike.";
 > = true;
 
 uniform float FocusDistance <
@@ -116,7 +116,7 @@ uniform float FocusDistance <
     ui_category = "Lens";
     ui_category_closed = true;
     ui_label = "Focus Distance";
-    ui_tooltip = "Match the depth of field; only the Longitudinal modes read it.";
+    ui_tooltip = "Must match the depth of field. Only the Longitudinal modes read it.";
 > = 2.0;
 
 // The focal length and the aperture come from HC_CameraLink.fx through HC_Camera.fxh. Focus stays here:
@@ -129,8 +129,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Lateral and Longitudinal isolate one mechanism each; Shift Map shows the displacement.";
+    ui_tooltip = "Lateral and Longitudinal isolate one kind of fringing; Shift Map shows how far pixels moved.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 
 /*==============================================================================
@@ -144,7 +147,9 @@ float CARadiusNorm(float2 uv)
     float2 d  = (uv - 0.5) * float2(ReShade::AspectRatio, 1.0);
     float2 c  = float2(ReShade::AspectRatio, 1.0) * 0.5;
 
-    return length(d) / max(length(c), 1e-4);
+    // length(c) = 0.5 * sqrt(aspect^2 + 1) >= 0.5 for every aspect >= 0, so a guard against a zero
+    // denominator can never fire - it only costs an instruction/register.
+    return length(d) / length(c);
 }
 
 // The fringe test compares neighbouring luminances, and doing that on encoded values weights shadows far too
@@ -187,12 +192,13 @@ float CADepth(float2 uv)
     return ReShade::GetLinearizedDepth(uv) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
 }
 
-// Signed circle of confusion in pixels for the pixel itself, positive in front of the plane.
-float CACoC(float2 uv)
+// Signed circle of confusion in pixels for a given linear depth, positive in front of the plane.
+// Takes the depth rather than a uv so a caller that already has it does not fetch and linearise it twice.
+float CACoC(float depth)
 {
     float S1 = max(FocusDistance, 1e-3);
 
-    return LensSignedCoCPixels(CADepth(uv), LensCoCSlopeK(S1, HCCam_FocalMm(), HCCam_FNumber()), S1);
+    return LensSignedCoCPixels(depth, LensCoCSlopeK(S1, HCCam_FocalMm(), HCCam_FNumber()), S1);
 }
 
 /*==============================================================================
@@ -207,7 +213,12 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
 
     float2 d     = uv - 0.5;
     float  rn    = CARadiusNorm(uv);
-    float  shape = lerp(rn, rn * rn * rn, saturate(LateralFalloff));
+
+    // LateralFalloff shapes the fringe distribution: 0 leaves the radius alone, 1 is the pure cubic
+    // roll-off. Clamped once here rather than inside the lerp, because a preset is read straight into the
+    // uniform and is NOT clamped to ui_min/ui_max - the guard is the contract, not the slider.
+    float  falloff = saturate(LateralFalloff);
+    float  shape   = lerp(rn, rn * rn * rn, falloff);
 
     // Lateral: a pure scale about the optical axis, green anchored, and the slider is in pixels at the
     // corner - so the fractional magnification is that divided by the corner's distance in pixels.
@@ -220,12 +231,14 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
 
     if (CALongitudinal() > 0.0 && DebugView != 1)
     {
+        // One depth fetch and one linearisation for both users below: the CoC is derived from this
+        // value rather than fetching the depth buffer a second time for the same pixel.
         float depth = CADepth(uv);
 
         // Baked UI sits at a depth of about zero; fringing it is how a HUD ends up with colored text.
         if (depth > 5e-4)
         {
-            float coc  = CACoC(uv);
+            float coc  = CACoC(depth);
             float fade = CALongitudinal() * CAApertureFade();
 
             if (LoCAMode == 1)
@@ -233,13 +246,16 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
                 // Radial chroma scale from the signed CoC: red out in front of the plane, blue out behind
                 // it, nothing at the plane. Only visible where there is contrast, which is exactly right -
                 // a flat wall does not fringe.
-                eDepth = fade * saturate(abs(coc) / 8.0) * sign(coc) * 0.02;
+                // saturate(|coc| / 8) * sign(coc) is clamp(coc / 8, -1, 1): one clamp instead of abs,
+                // divide, saturate and sign. Bit-identical in float32 (verified over +/-500 and the ends).
+                eDepth = fade * clamp(coc * 0.125, -1.0, 1.0) * 0.02;
             }
             else
             {
                 // Sharp-edge fringe, handing the phenomenon over to the depth of field as the blur grows:
                 // its own LoCA is proportional to the disc radius, so the two meet rather than add.
-                float hand = 1.0 - saturate(abs(coc) / 2.0);
+                // 1 - saturate(x) is saturate(1 - x) for finite x: same value, one instruction fewer.
+                float hand = saturate(1.0 - abs(coc) / 2.0);
 
                 float lW = CALuma(tex2D(ReShade::BackBuffer, clamp(uv - float2(t.x, 0.0), inset, 1.0 - inset)).rgb);
                 float lE = CALuma(tex2D(ReShade::BackBuffer, clamp(uv + float2(t.x, 0.0), inset, 1.0 - inset)).rgb);
@@ -252,7 +268,9 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
                 gradOff = grad * (LOCA_EDGE_PX * fade * hand) * t;
 
                 float len = length(gradOff / t);
-                gradOff *= (len > LOCA_MAX_PX) ? (LOCA_MAX_PX / max(len, 1e-6)) : 1.0;
+                // Above LOCA_MAX_PX the ratio is below 1, below it saturate clamps to 1: the same
+                // result as the ternary, without the branch (exact at len == LOCA_MAX_PX, both give 1).
+                gradOff *= saturate(LOCA_MAX_PX / max(len, 1e-6));
             }
         }
     }
@@ -294,7 +312,7 @@ float4 CAColor_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
 technique HC_ChromaticAberration <
     ui_label = "HC Chromatic Aberration";
-    ui_tooltip = "Lateral color fringing in pixels at the corner, plus the longitudinal fringe the depth of field cannot produce.";
+    ui_tooltip = "Colored fringing toward the frame corners, plus the purple and green fringe that depth of field cannot make.";
 >
 {
     pass CAColor { VertexShader = PostProcessVS; PixelShader = CAColor_PS; }

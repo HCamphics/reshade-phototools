@@ -29,7 +29,7 @@
 
     Limits, stated rather than hidden:
       - SDR only. An HDR swapchain is already linear and this assumes sRGB, exactly like the rest of the pack.
-        The HDR path is designed (_dev/MASTERING-PLAN.md, M5) and not built.
+        The HDR path is designed (the development notes, M5) and not built.
       - No gamut compression yet (M4). Out-of-range results clip, as they do in every other ReShade grade.
       - AgX and other display transforms are M6. The grade is display-referred by definition: the game already
         tone-mapped, and a second display transform on top is double toning.
@@ -121,56 +121,56 @@ uniform float Warmth <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Warmth";
-    ui_tooltip = "White balance. +1 warms the frame and -1 cools it; the scale is mireds, so equal drag is an equal shift. 0 is 6500 K.";
+    ui_tooltip = "White balance. Positive warms the frame, negative cools it, and equal moves are equal shifts. 0 is 6500 K.";
 > = 0.0;
 
 uniform float Tint <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Tint";
-    ui_tooltip = "Green to magenta: positive leans green, negative magenta. Casts neutrals on purpose, which is what a tint is for.";
+    ui_tooltip = "Green to magenta. Positive leans green, negative magenta.";
 > = 0.0;
 
 uniform float Exposure <
     ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Exposure";
-    ui_tooltip = "In stops, applied in linear light before anything else. +1 is twice the light. Leave at zero with HC Auto Exposure on: the meter already sets the frame's exposure and the two would double.";
+    ui_tooltip = "Brightens or darkens the frame in stops, in linear light. Keep at zero while HC Auto Exposure runs.";
 > = 0.0;
 
 uniform float Contrast <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Contrast";
-    ui_tooltip = "Pivots at mid gray in the working space, so both ends move instead of one end painting the other.";
+    ui_tooltip = "Pivots at middle gray, so both ends move.";
 > = 0.0;
 
 uniform float Highlights <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Highlights";
-    ui_tooltip = "Pulls the bright end down when negative. It can redistribute a clipped highlight, never recover it.";
+    ui_tooltip = "Lowers the bright end when negative. Can reshape a clipped highlight but never recover it.";
 > = 0.0;
 
 uniform float Shadows <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Shadows";
-    ui_tooltip = "Opens or deepens the dark end. A lift eases off as it approaches white, so it cannot wash the frame out.";
+    ui_tooltip = "Opens or deepens the dark end. The lift eases toward white, so it cannot wash the frame out.";
 > = 0.0;
 
 uniform float Vibrance <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Vibrance";
-    ui_tooltip = "Artistic: weights the push toward muted color, so already-saturated color moves least. Reach for this before Saturation.";
+    ui_tooltip = "Artistic. Saturates muted colors more than already-saturated ones. Try this before Saturation.";
 > = 0.0;
 
 uniform float Saturation <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Saturation";
-    ui_tooltip = "Chroma around the neutral axis. -1 is monochrome, 0 the frame as it arrived, +1 twice the chroma.";
+    ui_tooltip = "Color intensity. -1 is monochrome, 0 the frame as it arrived, +1 twice the color.";
 > = 0.0;
 
 
@@ -178,42 +178,42 @@ uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Basic";
     ui_label = "Amount";
-    ui_tooltip = "Blends the grade over the original frame. 1 is the full grade, 0 leaves the frame untouched.";
+    ui_tooltip = "Blends the grade over the original frame. 1 is the full grade, 0 leaves it untouched.";
 > = 1.0;
 
 uniform float ShadowHue <
     ui_type = "drag"; ui_min = 0.0; ui_max = 360.0; ui_step = 1.0;
     ui_category = "Color";
     ui_label = "Shadow Hue";
-    ui_tooltip = "Which color the dark end takes, in degrees of hue. 30 is orange, 210 is blue.";
+    ui_tooltip = "Artistic. Which color the dark end takes, as a hue angle. 30 is orange, 210 is blue.";
 > = 30.0;
 
 uniform float ShadowSaturation <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Shadow Saturation";
-    ui_tooltip = "How much color goes into the dark end. 0 is inert, so this is the first control to move.";
+    ui_tooltip = "Artistic. How much color goes into the dark end. 0 is off.";
 > = 0.0;
 
 uniform float HighlightHue <
     ui_type = "drag"; ui_min = 0.0; ui_max = 360.0; ui_step = 1.0;
     ui_category = "Color";
     ui_label = "Highlight Hue";
-    ui_tooltip = "Which color the bright end takes, in degrees of hue. 210 is blue, 45 is gold.";
+    ui_tooltip = "Artistic. Which color the bright end takes, as a hue angle. 45 is gold, 210 is blue.";
 > = 210.0;
 
 uniform float HighlightSaturation <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Highlight Saturation";
-    ui_tooltip = "How much color goes into the bright end. 0 is inert; both zones tint without moving lightness.";
+    ui_tooltip = "Artistic. How much color goes into the bright end. 0 is off.";
 > = 0.0;
 
 uniform float HueShift <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 0.1;
     ui_category = "Color";
     ui_label = "Hue Shift";
-    ui_tooltip = "Artistic: rotates every hue at once. Neutrals are unaffected because they have no hue to rotate.";
+    ui_tooltip = "Artistic. Rotates every color at once. Grays do not change.";
 > = 0.0;
 
 uniform int WorkingSpace <
@@ -222,7 +222,7 @@ uniform int WorkingSpace <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Working Space";
-    ui_tooltip = "Where the math happens. Oklab is the intended default, CIELAB is legacy, ICtCp suits HDR. Baked, so it costs nothing per pixel.";
+    ui_tooltip = "Where the color math happens. Oklab is the intended default, CIELAB is the old one, ICtCp suits HDR.";
 > = 0;
 
 uniform float Rolloff <
@@ -230,7 +230,7 @@ uniform float Rolloff <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Highlight Rolloff";
-    ui_tooltip = "Compresses the top end before it clips. Softens a hard shoulder but cannot reconstruct discarded detail.";
+    ui_tooltip = "Compresses the top end before it clips. Cannot recover detail that is already gone.";
 > = 0.0;
 
 uniform int GamutCompress <
@@ -239,7 +239,7 @@ uniform int GamutCompress <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Gamut Compress";
-    ui_tooltip = "What happens to color the display cannot show. Clip is what every other grade does; Compress eases chroma toward the boundary and keeps the hue.";
+    ui_tooltip = "What to do with color the display cannot show. Clip is what most grades do; Compress eases it toward the edge and keeps the hue.";
 > = 0;
 
 uniform float BleachBypass <
@@ -247,7 +247,7 @@ uniform float BleachBypass <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Bleach Bypass";
-    ui_tooltip = "Artistic: the silver-retention look, desaturating toward luminance while lifting contrast.";
+    ui_tooltip = "Artistic. The silver-retention look: less color, more contrast.";
 > = 0.0;
 
 uniform int Dither <
@@ -256,7 +256,7 @@ uniform int Dither <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Dither";
-    ui_tooltip = "The noise an 8-bit output needs to hide the banding a grade exposes. Auto reads the buffer depth; off by default.";
+    ui_tooltip = "Adds noise to hide the banding an 8-bit output shows after grading. Auto reads the buffer depth.";
 > = 0;
 
 uniform int ToneStage <
@@ -265,7 +265,7 @@ uniform int ToneStage <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Tone Stage";
-    ui_tooltip = "Artistic: AgX's tonescale and its 20% gamut inset. It cannot undo the game's own tone map, so it is a look, not a correction.";
+    ui_tooltip = "Artistic. AgX tone curve with its 20 percent color inset. It cannot undo the game's own tone map.";
 > = 0;
 
 uniform int ShowBake <
@@ -274,7 +274,7 @@ uniform int ShowBake <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Show Bake";
-    ui_tooltip = "Draws the middle slice of the baked table across the frame, for looking at a grade without a test scene.";
+    ui_tooltip = "Draws the middle slice of the baked grade table across the frame, for judging a look without a scene.";
 > = 0;
 
 uniform float CompareWipe <
@@ -282,7 +282,7 @@ uniform float CompareWipe <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Compare Wipe";
-    ui_tooltip = "Splits the frame: left of the line is ungraded, right is graded. 0 is off; it is the fastest A/B there is.";
+    ui_tooltip = "Splits the frame: ungraded on the left, graded on the right. 0 is off.";
 > = 0.0;
 
 uniform int ShowClipping <
@@ -291,8 +291,11 @@ uniform int ShowClipping <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Show Clipping";
-    ui_tooltip = "Paints crushed black blue and blown white red, so it is obvious which end the grade is eating.";
+    ui_tooltip = "Paints crushed black blue and blown white red, so you can see which end the grade is eating.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Signature
@@ -534,7 +537,7 @@ float GradeRolloff(float lum, float amount)
     fixed chroma and blends the two, because chroma-only compression pulls a sun disk toward white and
     lightness-only compression over-saturates its halo. The blend needs the cusp, and the visible benefit is
     confined to colors far outside the gamut - where the soft knee below already avoids the hard edge. Recorded in
-    _dev/PHYSICS-AUDIT.md as a known simplification rather than a finished implementation.
+    the development notes as a known simplification rather than a finished implementation.
 ==============================================================================*/
 
 #define HC_GAMUT_EPS    1e-4
@@ -956,7 +959,7 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 
 technique HC_Mastering <
     ui_label = "HC Mastering";
-    ui_tooltip = "The grade: white balance, exposure, tone, color, dither.\n\nBaked into a 64^3 table and rebuilt only when a slider moves, so it costs one fetch per pixel while you play. Works with or without HC Camera Link.";
+    ui_tooltip = "The grade: white balance, exposure, tone, color and dither. Works with or without HC Camera Link.";
 >
 {
     pass GradeBake      { ComputeShader = GradeBake_CS<4, 4, 4>; DispatchSizeX = HC_LUT_G / 4; DispatchSizeY = HC_LUT_G / 4; DispatchSizeZ = HC_LUT_G / 4; }

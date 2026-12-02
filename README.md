@@ -4,6 +4,8 @@ Shaders for in-game photography that are mostly physically based. Artistic contr
 realism does, but if you want to ignore the artistic options there is an entirely physically based camera-effect
 emulation suite underneath them.
 
+This is also pretty much a full digital camera emulation stack now.
+
 ## Disclaimer
 
 This is made with AI - vibecoded, slop, whatever you want to call it. I am not a graphics programmer. I have only experience programming in Python, and as such I don't have the expertise required to make this myself. AI is not a
@@ -33,12 +35,10 @@ kindest of regards to them.
 
 ## Planned
 
-- **HDR pipeline.** Not sure it will even work, HDR has weird behaviour with image effects, and it has to wait
-  until I have an HDR monitor.
-- **Volumetric fog shader.** A big one that will take a lot of work, but I have ideas on implementation.
-- **Image mastering and grading shader.** Not exactly in keeping with the camera-emulation theme, but it's the next
-  logical step.
-- **An add-on helper for the repo.** It would allow user made lens presets and solve some ReShade limitations.
+- **HDR.** The colour maths now reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB or HDR10 buffer is each
+  handled in its own encoding. What is missing is tuning on an actual HDR display, which needs the hardware first.
+- **A finished add-on helper.** `addon/` exists and drives a set of lens controls; user-made lens presets are still
+  to do.
 
 <!-- TODO: screenshots -->
 
@@ -46,20 +46,20 @@ kindest of regards to them.
 
 | shader | what it is | needs |
 |---|---|---|
-| `HC_CameraLink.fx` | the camera and the lens for the other effects | compute shaders |
-| `HC_LensFilters.fx` | front-of-lens glass: spectral ND cast, IR pollution and the variable-ND X; Pro-Mist, Black Pro-Mist, Glimmerglass and Black Diffusion FX as one scatter chain | compute shaders |
-| `HC_FFTBloom_Aperture.fx` | physically based FFT bloom | compute shaders |
-| `HC_FFTBloom.fx` | the same bloom with its PSF read from a DDS kernel | compute shaders, `Textures/Kernels` |
-| `HC_DoF.fx` | scatter-as-gather physically based depth of field | compute shaders, game depth buffer |
-| `HC_LensVignette.fx` | physically accurate vignette | compute shaders |
-| `HC_ChromaticAberration.fx` | physically accurate chromatic aberration | compute shaders, game depth buffer for the LoCA modes |
-| `HC_LensFlare.fx` | physically accurate lens flare | compute shaders |
-| `HC_DigitalSensor.fx` | a digital sensor emulation: CFA and noise, baked photo-response and column FPN, the wells clipping in the body's own color space, then its gamut matrix and tone | compute shaders |
-| `HC_Halation.fx` | light reflecting off the backing | compute shaders |
-| `HC_LensCoating.fx` | air-to-glass reflectance, the black-level lift and cast of uncoated or coated glass | compute shaders |
-| `HC_LensDistortion.fx` | Brown-Conrady radial and mustache distortion, anamorphic desqueeze | compute shaders |
-| `HC_Mastering.fx` | the grade: white balance, exposure, tone, color, gamut compression, and the dither the output needs | compute shaders |
-| `HC_AutoExposure.fx` | a camera meter: metering pattern, percentile-trimmed histogram, two-rate chase with AE lock, following the sensor's body choice | compute shaders |
+| `HC_CameraLink.fx` | the lens every other effect reads: focal length, aperture, blades, pupil shape, sensor gate, and the dust baked into it | compute shaders |
+| `HC_LensFilters.fx` | ND filters that darken and cast, and diffusion filters that spread highlights into the shadows | compute shaders |
+| `HC_FFTBloom_Aperture.fx` | glow and starbursts, generated from the actual iris shape | compute shaders |
+| `HC_FFTBloom.fx` | the same glow, from a pre-made shape in `Textures/Kernels` | compute shaders, `Textures/Kernels` |
+| `HC_DoF.fx` | blur by distance, with autofocus and the aperture's own bokeh | compute shaders, game depth buffer |
+| `HC_LensVignette.fx` | corner falloff: the cosine law, the barrel cutting light wide open, and cat's-eye clipping | compute shaders |
+| `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
+| `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
+| `HC_DigitalSensor.fx` | a camera body: grain, fixed-pattern noise, clipping, color and tone | compute shaders |
+| `HC_Halation.fx` | the warm glow of light bouncing back through the film base (not digital camera) | compute shaders |
+| `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
+| `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
+| `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
+| `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
 
@@ -70,7 +70,9 @@ other effects no longer have those controls.
 
 - **Put `HC Camera Link` above the other HC effects.**
 - **The lens preset carries the whole lens.**
-- **`Sensor Gate` in the link is the size of the sensor**
+- **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes from
+  the body you pick in `HC Digital Sensor`, so a Super35 camera crops and falls off like one without you matching two
+  controls by hand. Pick one of the fixed sizes to override it.
 - **The panel carries the recommended order.**
 
 Two switches decide who obeys the lens preset: `Follow Lens Preset` in the chromatic aberration, and `Coating Era`
@@ -90,8 +92,8 @@ both fall back to their sliders.
 ## Performance while editing
 
 Several effects bake rather than compute: the aperture point spread function, the FFT kernel and its
-statistics, the vignette signature, the dust normalisation. A bake runs when a parameter it depends on changes,
-which means **a slider drag can hitch for a frame or two** - the FFT aperture bake alone transforms a 2x
+statistics, the vignette signature, the dust map and its normalisation. A bake runs when a parameter it depends on
+changes, which means **a slider drag can hitch for a frame or two** - the FFT aperture bake alone transforms a 2x
 oversampled grid. It settles as soon as the values stop moving, and it costs nothing when nothing changes: every
 bake pass is gated on a signature comparison, so a still camera at still settings re-bakes zero times.
 

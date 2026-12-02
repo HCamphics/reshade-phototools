@@ -237,21 +237,21 @@ uniform float Threshold <
     ui_type = "drag"; ui_min = -1.0; ui_max = 5.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Threshold";
-    ui_tooltip = "Luminance above which pixels bloom. -1 blooms everything, which is Unreal's default.";
-> = -1.0;
+    ui_tooltip = "How bright a pixel must be to glow. -1 makes everything glow, which is Unreal's default.";
+> = 0.85;
 
 uniform float SoftKnee <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Soft Knee";
-    ui_tooltip = "Softens the threshold transition. Inactive while Threshold is -1.";
+    ui_tooltip = "Softens the edge of the threshold. Does nothing while Threshold is -1.";
 > = 0.5;
 
 uniform float HighlightShoulder <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.9; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Highlight Shoulder";
-    ui_tooltip = "Softens how much a clipped white blooms compared to a brighter source. 0 = off; 0.2-0.5 suits LDR games.";
+    ui_tooltip = "Reduces how much a pure white glows compared to a brighter source. 0 is off; 0.2 to 0.5 suits SDR games.";
 > = 0.0;
 
 uniform int BlendMode <
@@ -259,14 +259,14 @@ uniform int BlendMode <
     ui_items = "Lerp (energy conserving)\0Additive\0Screen (display only)\0Physical Scatter\0";
     ui_category = "Bloom";
     ui_label = "Blend Mode";
-    ui_tooltip = "How the glow is combined with the frame. Lerp takes the light out of the sharp image and puts it in the halo, which is what a lens does and the only mode that conserves energy - with Threshold at -1 all of the light scatters. Additive stacks the halo on top, which clips to white early but reads best on the clipped lamps of an SDR game. Screen is a display formula and is clamped here, because in linear light above 1.0 it would subtract instead of brighten. Physical Scatter is scene + k * (bloom - scene): the halo replaces a fraction of the light rather than adding to it, so the frame cannot gain energy.";
+    ui_tooltip = "How the glow is added to the frame. Lerp is what a lens does and conserves light; Additive is punchier; Screen is clamped; Physical Scatter swaps light for glow.";
 > = 1;
 
 uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Highlight Boost";
-    ui_tooltip = "Artistic. Pushes what is already near clipping further up before the transform, so a lamp the game clipped at 1.0 still drives aperture blades and rays. Only the top quarter of the range bends, so midtones do not move - but it does invent light, which is why it ships at zero.";
+    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Invents light.";
 > = 0.0;
 
 // Veiling glare: light scattering between the lens surfaces. It is a far wider and heavier-tailed blur than
@@ -276,34 +276,34 @@ uniform float VeilingGlare <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Veiling Glare";
-    ui_tooltip = "Artistic. Milky haze over the whole frame, as light scattering inside a lens does. 0 = off; it lifts blacks, so a little goes a long way.";
-> = 0.0;
+    ui_tooltip = "Artistic. Milky haze over the whole frame, as light scattering inside a lens does. Lifts blacks, so a little goes a long way.";
+> = 0.035;
 
 uniform float3 GlareTint <
     ui_type = "color";
     ui_category = "Bloom";
     ui_label = "Glare Tint";
-    ui_tooltip = "Artistic. Color the scattered light takes: warm for tungsten, cyan for a cold LED.";
+    ui_tooltip = "Artistic. Color of the haze: warm for tungsten, cyan for a cold LED.";
 > = float3(1.0, 0.86, 0.62);
 
 uniform float GlareSpread <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Glare Spread";
-    ui_tooltip = "Artistic. How far the haze reaches: below 1 stays near the lights, above 1 floods the frame.";
+    ui_tooltip = "Artistic. How far the haze reaches. Below 1 stays near the lights, above 1 floods the frame.";
 > = 1.0;
 
 uniform float KernelScale <
     ui_type = "drag"; ui_min = 0.05; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Kernel";
     ui_label = "Scale";
-    ui_tooltip = "Zooms the PSF in the grid: above 1 gives a larger, softer glow but crops the outer rays; below 1 keeps them all.";
+    ui_tooltip = "Zooms the glow shape. Above 1 gives a bigger, softer glow but crops the outer rays.";
 > = 1.0;
 
 uniform float KernelRotation <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 0.1;
     ui_category = "Kernel";
-    ui_tooltip = "Artistic. Degrees. Rotating the PSF never triggers a re-bake.";
+    ui_tooltip = "Artistic. Rotation of the glow shape, in degrees.";
     ui_label = "Rotation";
 > = 0.0;
 
@@ -311,7 +311,7 @@ uniform float AnamorphicStretch <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Kernel";
     ui_label = "Anamorphic Stretch";
-    ui_tooltip = "Stretches the PSF vertically, like an anamorphic lens. 1 = off.";
+    ui_tooltip = "Stretches the glow vertically, like an anamorphic lens. 1 is off.";
 > = 1.0;
 
 #if KERNEL_MODE == 0
@@ -320,7 +320,7 @@ uniform int KernelFile <
     ui_items = "DecagonApertureDirty\0DirtyStreak\0HeptagonApertureDirty\0HumanEye\0MovieLens\0PhoneCamera1\0PhoneCamera2\0Streak\0";
     ui_category = "Kernel";
     ui_label = "Kernel File";
-    ui_tooltip = "DDS kernel to convolve with, from Textures/Kernels. The list is declared at the top of the shader.";
+    ui_tooltip = "Which pre-baked kernel to use, from Textures/Kernels.";
 > = 0;
 #endif
 
@@ -334,21 +334,21 @@ uniform float ApertureCatEyeAngle <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0;
     ui_category = "Aperture";
     ui_label = "Cat Eye Angle";
-    ui_tooltip = "Direction the cat's-eye bites. One kernel serves the whole frame, so it cannot follow the field angle.";
+    ui_tooltip = "Which way the cat-eye shape points. One shape serves the whole frame, so it cannot follow the frame angle.";
 > = 0.0;
 
 uniform float ApertureDispersion <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.005;
     ui_category = "Aperture";
     ui_label = "Dispersion";
-    ui_tooltip = "Splits the pupil radius per color so rays fan into a spectrum. 0 = no color; 0.1-0.2 is a visible rainbow.";
+    ui_tooltip = "Splits the pupil by color so rays fan into a rainbow. 0 is none; 0.1 to 0.2 is visible.";
 > = 0.12;
 
 uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Aperture";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Artistic: lifts the diffraction rays out of the black. 2 puts them near 0.5% of the core; 3+ turns the tail into gray haze.";
+    ui_tooltip = "Artistic. Lifts the diffraction rays out of the black. 2 puts them near 0.5 percent of the core; 3 and up turns the tail to gray haze.";
 > = 2.0;
 #endif
 
@@ -356,7 +356,7 @@ uniform float3 BloomTint <
     ui_type = "color";
     ui_category = "Color";
     ui_label = "Tint";
-    ui_tooltip = "Artistic. Colors the glow. White keeps the kernel's own chromatic diffraction intact.";
+    ui_tooltip = "Artistic. Colors the glow. White keeps the glow's own color fringing.";
 > = float3(1.0, 1.0, 1.0);
 
 // Post-processing of the finished kernel, so it sits next to Tint rather than with the controls that
@@ -366,7 +366,7 @@ uniform float KernelDehaze <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Kernel Dehaze";
-    ui_tooltip = "Deepens the kernel with a Photoshop Levels midtone pull, per channel, so color survives. Artistic. 0 = off.";
+    ui_tooltip = "Artistic. Deepens the glow shape's midtones per channel, so color survives. 0 is off.";
 > = 0.0;
 
 #if KERNEL_MODE == 1
@@ -378,7 +378,7 @@ uniform float LensDirtScatter <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Dust Scatter";
-    ui_tooltip = "Turns the light the dust blocks into a faint veil plus a wide halo instead of only dimming. Baked once. 0 = off.";
+    ui_tooltip = "Turns the light that dust blocks into a faint haze and wide halo instead of only dimming. 0 is off.";
 > = 0.0;
 #endif
 
@@ -388,8 +388,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "3 shows the pupil and the kernel side by side. Leave at Final Composite for normal play.";
+    ui_tooltip = "3 shows the pupil and the glow shape side by side. Leave at Final Composite for normal play.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Resources

@@ -428,33 +428,9 @@ sampler sWarning
 
 #define HC_WARN_OPACITY 0.75
 
-// One toggle for every effect, because the situation it silences is the same in all of them: a shader used on its
-// own, with no camera link behind it, is a legitimate way to run these and does not need a banner over the frame.
-uniform bool HC_IgnoreWarnings <
-    ui_category = "Debug";
-    ui_label = "Ignore Warnings";
-    ui_tooltip = "Hides the requirement banner. Useful when a single effect is used on its own without the camera link; nothing else changes, the effect still runs.";
-> = false;
-
-// The banner texture carries one grayscale warning per channel - R the camera link, G two FFT blooms at once, B
-// unused - and the highest-priority one that is active is the one drawn, which is a select rather than a
-// composite. Blending is by the icon's own coverage: the art is an icon on black, so a constant blend would dim the
-// picture instead of drawing on it.
-float4 HCWarn(float4 color, float2 uv, bool bloomTwice = false)
-{
-    const bool linkWarn = !HCCam_Linked();
-
-    if (!linkWarn && !bloomTwice)
-        return color;
-
-    if (HC_IgnoreWarnings)
-        return color;
-
-    const float3 w    = tex2D(sWarning, uv).rgb;
-    const float  mask = linkWarn ? w.r : w.g;
-
-    return float4(lerp(color.rgb, mask.xxx, mask * HC_WARN_OPACITY), color.a);
-}
+// HC_IgnoreWarnings and HCWarn() used to live here, which put the "Debug" category above every effect's own
+// settings: ReShade orders categories by the first control declared in each, and this header is included first.
+// They are declared in HC_Debug.fxh instead, which every effect includes after its own uniforms.
 #endif // HC_NO_LINK_WARNING
 
 #endif // HC_CAMERA_INCLUDED

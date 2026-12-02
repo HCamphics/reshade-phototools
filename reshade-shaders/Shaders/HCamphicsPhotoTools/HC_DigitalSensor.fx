@@ -59,31 +59,31 @@
 
 uniform int CameraPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Apple iPhone\0Sony FX3\0";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
-    ui_tooltip = "Publishes a body's color matrix, tone and sensor figures instead of the controls below. Anything other than Manual ignores the Color controls. Each body also records its own gate; set Sensor Gate in HC Camera Link to match. HC Auto Exposure meters the way the same body does, through one texel this effect publishes.";
-> = 0;
+    ui_tooltip = "Publishes a real camera color, tone and sensor figures instead of the controls below. Anything but Manual ignores the Color controls; Sensor Gate on From Sensor Body also takes this body gate.";
+> = 1;
 
 uniform float Exposure <
     ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Camera";
     ui_label = "Exposure";
-    ui_tooltip = "EV, applied before the sensor, so it changes how much light reaches the wells and therefore how much noise they show. Leave at zero with HC Auto Exposure on, or the two double.";
+    ui_tooltip = "Brightens or darkens before the sensor, which changes how much noise the shadows show. Keep at zero while HC Auto Exposure runs.";
 > = 0.0;
 
 uniform int ISO <
     ui_type = "drag"; ui_min = 100; ui_max = 12800; ui_step = 100;
     ui_category = "Camera";
     ui_label = "ISO";
-    ui_tooltip = "Gain. Raising it cuts the electrons per unit of scene light, so every stop roughly doubles the visible grain.";
-> = 800;
+    ui_tooltip = "Sensor gain. Each stop roughly doubles the visible grain.";
+> = 400;
 
 uniform float WhiteBalance <
     ui_type = "drag"; ui_min = 2000.0; ui_max = 12000.0; ui_step = 50.0;
     ui_category = "Camera";
     ui_label = "White Balance";
-    ui_tooltip = "Kelvin. Warmer is a higher value, as on a camera; the neutral point is 6500 and is inert.";
+    ui_tooltip = "Color temperature in Kelvin. Higher is warmer; 6500 is neutral.";
 > = 6500.0;
 
 
@@ -91,147 +91,147 @@ uniform float Tint <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Camera";
     ui_label = "Tint";
-    ui_tooltip = "Green to magenta, as a camera's second white-balance axis. 0 is neutral.";
+    ui_tooltip = "Green to magenta balance, the second white balance axis. 0 is neutral.";
 > = 0.0;
 
 uniform float MatrixStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Color Matrix";
-    ui_tooltip = "How much of the body's gamut matrix to apply. 0 is a plain Rec.709 render, 1 is the body's own hue twist. It also decides the space the wells clip in: with the matrix off there is no sensor space to clip in.";
+    ui_tooltip = "How much of the camera's color rendering to apply. 0 is a plain standard render, 1 is the body's own color.";
 > = 1.0;
 
 uniform float Contrast <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Contrast";
-    ui_tooltip = "Slope about middle gray. Above 1 deepens the image, below 1 flattens it; the toe and shoulder stay put.";
+    ui_tooltip = "Slope around middle gray. Above 1 deepens the image, below 1 flattens it.";
 > = 1.0;
 
 uniform float Toe <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Toe";
-    ui_tooltip = "Lifts the shadows without moving white, the way a body's black lift does. 0 is a clean black.";
+    ui_tooltip = "Lifts the shadows without moving white, the way a camera's black level does. 0 is a clean black.";
 > = 0.0;
 
 uniform float Shoulder <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Shoulder";
-    ui_tooltip = "Rolls the highlights off instead of clipping them. 0 = hard clip, above 1 pulls them well under white.";
+    ui_tooltip = "Rolls highlights off gently instead of clipping them. 0 is a hard clip.";
 > = 0.25;
 
 uniform float Saturation <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Color";
     ui_label = "Saturation";
-    ui_tooltip = "Chroma of the finished image, after the matrix. 1 is the body's own, 0 is monochrome.";
+    ui_tooltip = "Color intensity after the camera's color rendering. 1 is the body's own, 0 is monochrome.";
 > = 1.0;
 
 uniform float PhotoResponse <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Photo-Response";
-    ui_tooltip = "Fixed per-pixel gain variation from the silicon, in percent at the top of the range. Real sensors sit near 0.5-1%. The pattern is a baked map, so it is spatially correlated and does not step with the frame.";
+    ui_tooltip = "Uneven per-pixel sensitivity of the sensor, in percent. Real sensors sit near 0.5 to 1 percent. The pattern is fixed, not moving noise.";
 > = 0.0;
 
 uniform float ColumnFpn <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Column FPN";
-    ui_tooltip = "Per-column offset from the column-parallel readout, which on most CMOS is the strongest fixed pattern there is: a still vertical streak structure in the shadows. Static, so it stays put while the noise moves.";
+    ui_tooltip = "Vertical streaks from the sensor readout, the strongest fixed pattern on most sensors. Static, so it holds still while the noise moves.";
 > = 0.2;
 
 uniform float NoiseAmount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Noise Amount";
-    ui_tooltip = "Scales both noise sources together, for taste. 1 is the physical result for the ISO and the sensor below.";
+    ui_tooltip = "Scales both kinds of noise together, for taste. 1 is the physical amount for the ISO and sensor settings.";
 > = 1.0;
 
 uniform float ReadNoise <
     ui_type = "drag"; ui_min = 0.0; ui_max = 20.0; ui_step = 0.1;
     ui_category = "Noise";
     ui_label = "Read Noise";
-    ui_tooltip = "Electrons rms of signal-independent noise: what lifts and mottles the shadows. 2 is a modern sensor, 8 an old one.";
+    ui_tooltip = "Base noise the sensor adds in the shadows, in electrons. Around 2 is a modern sensor, 8 an old one.";
 > = 2.5;
 
 uniform float FullWell <
     ui_type = "drag"; ui_min = 2.0; ui_max = 200.0; ui_step = 0.5;
     ui_category = "Noise";
     ui_label = "Full Well";
-    ui_tooltip = "Thousands of electrons a photosite holds. Higher means cleaner midtones and a softer run into clipping.";
+    ui_tooltip = "How many electrons one pixel holds, in thousands. Higher is cleaner and clips more softly.";
 > = 40.0;
 
 uniform float ChromaNoise <
     ui_type = "drag"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Chroma Noise";
-    ui_tooltip = "Extra noise on red and blue, from their lower quantum efficiency. 1 is as clean as green; real sensors are 1.1 to 1.5.";
+    ui_tooltip = "Extra noise in red and blue. 1 is as clean as green; real sensors are 1.1 to 1.5.";
 > = 1.15;
 
 uniform float Demosaic <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Demosaic Blotch";
-    ui_tooltip = "How much neighboring photosites share their noise, which is what turns fine grain into chroma blotches. Interpolated across the CFA cell rather than quantized to it, so the blotches have soft edges and no visible grid. 0 = per pixel.";
+    ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel.";
 > = 0.7;
 
 uniform float Banding <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Row FPN";
-    ui_tooltip = "Fixed-pattern stripes along rows, as older sensors show in shadows. Baked into a strip, so the pattern holds still and does not repeat across the frame. 0 = none.";
+    ui_tooltip = "Fixed horizontal stripes in the shadows, as older sensors show. Static, so it holds still.";
 > = 0.0;
 
 uniform int Bits <
     ui_type = "drag"; ui_min = 0; ui_max = 16; ui_step = 1;
     ui_category = "Noise";
     ui_label = "Bit Depth";
-    ui_tooltip = "Quantize the sensor signal to this many bits before the color stage, as an ADC does. 0 is off; 8-10 gives the shadow staircase of a consumer body, and the noise above it is what dithers it.";
+    ui_tooltip = "Reduces the sensor data to this many bits, as a cheap camera does. 0 is off; 8 to 10 gives stepped shadows.";
 > = 0;
 
 uniform float OpticalLowPass <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Micro Contrast";
-    ui_tooltip = "Negative is the filter in front of the sensor, softening in linear light before the noise is added. Positive is the ISP's sharpening, which leaves halos, amplifies the grain and puts the effect back into two passes. 0 is a bare sensor.";
+    ui_tooltip = "Negative softens the image before noise is added, like the filter in front of a sensor. Positive sharpens, adding halos and grain. 0 is a bare sensor.";
 > = -0.25;
 
 uniform float Crosstalk <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Color Crosstalk";
-    ui_tooltip = "How much color leaks between photodiodes in linear light. 0 isolates channels; 0.18 is Foveon-like mush, 0.02 a modern CMOS.";
+    ui_tooltip = "How much color leaks between pixels. 0 keeps channels apart, 0.02 is a modern sensor, 0.18 is very mushy.";
 > = 0.02;
 
 uniform float BlackLevel <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Black Pedestal";
-    ui_tooltip = "Dark current, applied per channel with a magenta bias as the ISO rises and modulated by the baked dark-current map, so it is uneven the way a real one is. Inert at the body's base ISO.";
+    ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. Inert at the camera's base ISO.";
 > = 0.35;
 
 uniform float AmpGlow <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Amp Glow";
-    ui_tooltip = "Thermal glow from the frame edge, as a hot amplifier leaves on a long exposure. Grows with the black level. 0 = none.";
+    ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. Grows with the black level. 0 is off.";
 > = 0.2;
 
 uniform float CcdSmear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Vertical Smear";
-    ui_tooltip = "CCD overflow streaking up and down a column from clipped highlights. 0 costs nothing: the reduction pass is skipped and the effect stays one pass.";
+    ui_tooltip = "Short vertical streaks from clipped highlights, as old CCD sensors make. 0 skips the extra pass.";
 > = 0.0;
 
 uniform float ClipKnee <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Clip Knee";
-    ui_tooltip = "How the wells run into saturation. 0 is the hard per-channel clip of a 1990s camcorder, 1 rolls the highlights off softly. The clip happens in the body's own color space, so which channel goes first is the body's decision.";
+    ui_tooltip = "How the sensor gives up: 0 clips hard like an old camcorder, 1 rolls the highlights off softly.";
 > = 0.35;
 
 uniform int DebugView <
@@ -240,8 +240,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Sensor Noise isolates the grain, False Color maps stops around middle gray, Zebra marks everything at or above display white. Fixed Pattern shows the static defects alone - red the photo-response map, green the column strip, blue the row strip - the one view that is the same every frame.";
+    ui_tooltip = "Sensor Noise shows only the grain, False Color maps exposure steps, Zebra marks white, Fixed Pattern shows the static defects alone.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Resources
@@ -911,7 +914,7 @@ float4 CameraColorPS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 
 technique HC_DigitalSensor <
     ui_label = "HC Digital Sensor";
-    ui_tooltip = "A digital body: its sensor, its gamut matrix and its tone.\n\nPlace it after the lens effects. Noise is added in sensor space before the color transform, so it responds to ISO, exposure and shadow lift the way a real one does, and the wells clip in the body's own color space rather than in Rec.709.\n\nOne pass unless the sharpening or the CCD smear needs the noisy frame as an image.";
+    ui_tooltip = "A camera body: sensor noise, color response and tone.\n\nPlace it after the lens effects, and leave its Exposure at zero while HC Auto Exposure runs.";
 >
 {
     pass SensorNoise

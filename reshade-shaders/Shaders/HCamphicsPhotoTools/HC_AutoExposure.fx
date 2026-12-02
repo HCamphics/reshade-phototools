@@ -104,21 +104,21 @@ uniform int AeMode <
     ui_items = "Average\0Center Weighted\0Spot\0Highlight Weighted\0";
     ui_category = "Metering";
     ui_label = "Metering";
-    ui_tooltip = "Which part of the frame the meter believes. Spot reads the middle 6%; Highlight shifts the statistic toward the bright end.";
+    ui_tooltip = "Which part of the frame the meter reads. Average is the whole frame, Center weighs the middle, Spot reads the middle 6%, Highlight reads the brightest area.";
 > = 1;
 
 uniform float AeCompensation <
     ui_type = "drag"; ui_min = -5.0; ui_max = 5.0; ui_step = 0.3333333;
     ui_category = "Metering";
     ui_label = "Compensation";
-    ui_tooltip = "In thirds of a stop, as a camera's compensation dial. Negative protects highlights, positive opens the shadows. Leave the Exposure sliders in HC Mastering and HC Digital Sensor at zero while the meter runs, or the two double.";
+    ui_tooltip = "Brightens or darkens the metered result, in thirds of a stop. Negative protects highlights, positive opens shadows. Keep the other Exposure controls at zero while this runs.";
 > = 0.0;
 
 uniform float AeAdaptation <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Metering";
     ui_label = "Adaptation";
-    ui_tooltip = "How fast the meter follows the scene. 0 is the slowest, about a second and a half to settle a step; 1 is nearly instant, for judging a still. AE Lock holds the exposure outright.";
+    ui_tooltip = "How fast the exposure follows a change in the scene. Low is slow and smooth, high is nearly instant for judging a still. AE Lock freezes it.";
 > = 0.35;
 
 uniform int AeLock <
@@ -126,23 +126,23 @@ uniform int AeLock <
     ui_items = "Off\0On\0";
     ui_category = "Metering";
     ui_label = "AE Lock";
-    ui_tooltip = "Freezes the exposure, so panning across a window no longer changes the frame. Off leaves the meter running.";
+    ui_tooltip = "Freezes the exposure, so panning past a bright window no longer changes the frame.";
 > = 0;
 
 uniform int AeFollowBody <
     ui_type = "checkbox";
     ui_category = "Metering";
     ui_label = "Follow Sensor";
-    ui_tooltip = "Meters the way the body chosen in HC Digital Sensor meters, a frame late because this effect runs first. With no body published - that effect off, or set to Manual - the preset below decides, and a sensor that stops reporting is noticed within three frames.";
+    ui_tooltip = "Meters the way the camera body chosen in HC Digital Sensor meters. Falls back to Meter Preset when that effect is off or set to Manual.";
 > = 1;
 
 uniform int AePreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Apple iPhone\0Sony FX3\0";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Meter Preset";
-    ui_tooltip = "The same body list as HC Digital Sensor, because a camera meters the way its maker chose. The fallback: with Follow Sensor on, that effect decides and this is used only when it publishes no body. Manual uses the sliders here.";
+    ui_tooltip = "Which camera's metering style to use when Follow Sensor is off or the sensor is set to Manual.";
 > = 0;
 
 uniform float AeLowPercent <
@@ -150,7 +150,7 @@ uniform float AeLowPercent <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Low Trim";
-    ui_tooltip = "Percent of the darkest area to ignore, so black bars and deep shadow cannot drive the frame bright.";
+    ui_tooltip = "Percent of the darkest area to ignore, so black bars and deep shadow cannot make the frame too bright.";
 > = 12.0;
 
 uniform float AeHighPercent <
@@ -158,7 +158,7 @@ uniform float AeHighPercent <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "High Trim";
-    ui_tooltip = "Percent of the brightest area to ignore, so a sun disc or a specular glint cannot drive the frame dark. Too high and a bright sky counts as midtone, which is what over-brightens it.";
+    ui_tooltip = "Percent of the brightest area to ignore, so a sun or a bright glint cannot make the frame too dark. Too high and a bright sky is metered as midtone.";
 > = 97.5;
 
 uniform float AeEVLimit <
@@ -166,8 +166,40 @@ uniform float AeEVLimit <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "EV Limit";
-    ui_tooltip = "How far the meter may move the frame from its untouched exposure. The guard against pumping on a cutscene.";
-> = 4.0;
+    ui_tooltip = "How far the meter may move the exposure from its original value. Stops it pumping during a cutscene.";
+> = 3.0;
+
+uniform float AeHighlightHeadroom <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.1;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Highlight Headroom";
+    ui_tooltip = "How far short of white the meter leaves the brightest part of the frame, in stops. 0 puts it on white and a bright wall goes flat; 0.5 to 1 keeps it a highlight.";
+> = 0.5;
+
+uniform float AeRolloff <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Highlight Rolloff";
+    ui_tooltip = "Bends highlights toward white instead of clipping them, so bright areas keep some shape. 0 is a hard clip; 0.3 to 0.6 is gentle.";
+> = 0.0;
+
+uniform float AeShadowDither <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Shadow Dither";
+    ui_tooltip = "Adds a touch of fine noise to dark areas the meter is brightening, which breaks up the stepped bands a lift exposes. 0 is off, and costs nothing when the meter is not brightening.";
+> = 1.0;
+
+uniform float AeShadowNeutral <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_label = "Shadow Neutral";
+    ui_tooltip = "Pulls color out of the darkest areas as they are brightened, which hides the colored blotches that noise makes there. 0 keeps the color.";
+> = 0.4;
 
 uniform int AeCalibration <
     ui_type = "combo";
@@ -175,7 +207,7 @@ uniform int AeCalibration <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "Calibration";
-    ui_tooltip = "ISO 2720 reflected-light constant: cameras use K 12.5, separate meters K 14, which is a sixth of a stop apart.";
+    ui_tooltip = "The ISO standard the meter assumes. Camera and Meter differ by a sixth of a stop.";
 > = 0;
 
 uniform int AeShowMeter <
@@ -184,8 +216,11 @@ uniform int AeShowMeter <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Show Meter";
-    ui_tooltip = "Draws the metered band and the applied EV as a bar along the bottom of the frame.";
+    ui_tooltip = "Draws the metered area and the applied exposure as a bar along the bottom of the frame.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     The meter presets
@@ -228,26 +263,26 @@ static const float4 AE_PRESET_A[AE_PRESET_COUNT] =
     float4(0.0, 15.0, 90.0, 0.50),   // Sigma Foveon average, no highlight protection of note
     float4(0.0, 10.0, 88.0, 0.70),   // Bolex D16    average, wide and unhurried
     float4(1.0,  8.0, 85.0, 0.30),   // Sony VX1000  centre, fast, and it blows highlights anyway
-    float4(1.0, 14.0, 96.0, 0.25),   // Apple iPhone centre, hard highlight protection, quick: a phone sets and forgets
+    float4(1.0, 14.0, 96.0, 0.25),   // Pixel 9      centre, hard highlight protection, quick: a phone sets and forgets
     float4(3.0, 70.0, 97.0, 0.40)    // Sony FX3     highlight-weighted like the Venice, but a run-and-gun chase
 };
 
 static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
 {
-    float4(0.33, 4.0,  0.0,               0.0),   // Neutral
-    float4(1.25, 3.0,  AE_K_METER_OFFSET, 0.0),   // ARRI: cinema meter K
-    float4(0.33, 4.0,  0.0,               0.0),   // Canon C300: camera K
-    float4(0.30, 4.0,  AE_K_METER_OFFSET, 0.0),   // Sony Venice: cinema meter K
-    float4(0.40, 3.5,  0.0,               0.0),   // Panasonic
-    float4(0.45, 4.0,  0.0,               0.0),   // RED
-    float4(0.40, 5.0,  0.0,               0.0),   // BMD 12K
-    float4(0.60, 3.5,  0.0,               0.0),   // Hasselblad
-    float4(0.30, 4.0,  0.0,               0.0),   // Fuji X-H2S
-    float4(0.45, 4.0,  0.0,               0.0),   // Sigma Foveon
-    float4(0.50, 4.5,  0.0,               0.0),   // Bolex D16
-    float4(0.25, 5.0,  AE_K_METER_OFFSET, 0.0),   // Sony VX1000: a meter's K, consumer tolerance
-    float4(0.22, 4.5,  0.0,               0.0),   // Apple iPhone: camera K, and it recovers fast
-    float4(0.35, 4.0,  AE_K_METER_OFFSET, 0.0)    // Sony FX3: cinema meter K
+    float4(0.33, 3.0,  0.0,               0.0),   // Neutral
+    float4(1.25, 2.0,  AE_K_METER_OFFSET, 0.0),   // ARRI: cinema meter K
+    float4(0.33, 3.0,  0.0,               0.0),   // Canon C300: camera K
+    float4(0.30, 3.0,  AE_K_METER_OFFSET, 0.0),   // Sony Venice: cinema meter K
+    float4(0.40, 2.5,  0.0,               0.0),   // Panasonic
+    float4(0.45, 3.0,  0.0,               0.0),   // RED
+    float4(0.40, 4.0,  0.0,               0.0),   // BMD 12K
+    float4(0.60, 2.5,  0.0,               0.0),   // Hasselblad
+    float4(0.30, 3.0,  0.0,               0.0),   // Fuji X-H2S
+    float4(0.45, 3.0,  0.0,               0.0),   // Sigma Foveon
+    float4(0.50, 3.5,  0.0,               0.0),   // Bolex D16
+    float4(0.25, 4.0,  AE_K_METER_OFFSET, 0.0),   // Sony VX1000: a meter's K, consumer tolerance
+    float4(0.22, 3.5,  0.0,               0.0),   // Google Pixel 9: camera K, and it recovers fast
+    float4(0.35, 3.0,  AE_K_METER_OFFSET, 0.0)    // Sony FX3: cinema meter K
 };
 
 // where the metered statistic should sit: 18% grey is log2(0.18) in *linear* light, and the meter decodes to linear
@@ -367,6 +402,10 @@ groupshared int  g_aeMode;
 // where a display stops. One definition, because the two numbers have to agree.
 #define AE_PEAK (AE_PQ ? 10.0 : (AE_ENCODED ? 1.0 : 4.0))
 #define AE_CLIP_LEVEL (AE_PEAK * 0.98)
+
+// Dither amplitude, in codes, at full strength. Deband.fx ships a quarter of a code either side of the value, which
+// is the largest that stays invisible; anything more is grain.
+#define AE_DITHER_CODES 1.0
 
 // HDR10 code values are PQ normalized to 10,000 nits. The meter works in linear light where 1.0 is SDR white, so
 // the decode target is this many nits; 100 is the SDR-reference convention, 203 is the common HDR10 grading
@@ -589,8 +628,12 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     // The meter may only ask for as much gain as the frame's highlights can take: pushing the 98.5th percentile past
     // the buffer's peak is what turns a sky into a white slab, and no tone stage downstream brings the hue back. A
     // frame whose brightest 1.5% already sit at the peak can only be darkened, which is the honest answer.
+    //
+    // The headroom is what keeps a *bright but unclipped* area from being pushed onto the peak: aiming the tail at
+    // exactly AE_PEAK meant the meter deliberately placed 2% of the frame at white every frame, which is the
+    // "over-brightens bright areas" report. A soft shoulder in AeApply catches whatever still overshoots.
     if (target > 0.0)
-        target = min(target, max(0.0, log2(AE_PEAK) - p98Ev));
+        target = min(target, max(0.0, log2(AE_PEAK) - AeHighlightHeadroom - p98Ev));
 
     target = clamp(target, -p.evLimit, p.evLimit);
 
@@ -663,6 +706,58 @@ float3 AeMeterBar(float2 uv, float4 s0)
     return col;
 }
 
+// Soft shoulder on the *light the meter added*, not on the value. Compressing the value would touch highlight detail
+// the meter never moved and would not be continuous at zero gain; here out = c + d, so a frame metered at 0 EV is
+// bit-identical to no shoulder at all. `room` is the headroom the source pixel still has, so the rolloff can never
+// lift a pixel past AE_PEAK and never darkens one below where it started.
+float3 AeShoulder(float3 c, float3 d, float amount)
+{
+    if (amount <= 0.0)
+        return d;
+
+    const float3 room = max(AE_PEAK - c, 1e-4);
+    const float3 knee = room * lerp(1.0, 0.55, saturate(amount));
+    const float3 over = max(d - knee, 0.0) / max(room - knee, 1e-4);
+
+    return min(d, knee) + (room - knee) * (over / (1.0 + over));
+}
+
+// Interleaved gradient noise: one frac and two dots, no transcendental, and no diagonal structure at high resolution.
+// No frame term on purpose - a photo tool has to return the same frame for the same input, so the pattern is fixed.
+float AeNoise(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+// Chroma is what amplification hurts first: channel noise that was invisible at one code is a coloured blotch at
+// eight, and a body matrix's negative lobes turn it into opposing hues. Rolling shadow chroma toward neutral hides
+// both, and deep shadow is near-neutral on a real sensor anyway. YCoCg, so the inverse is exact and a neutral pixel
+// (Co and Cg both zero) cannot move at all.
+float3 AeShadowChroma(float3 lit, float3 base, float ev)
+{
+    const float lift   = saturate(max(ev, 0.0) * 0.5);
+    const float lum    = dot(base, float3(0.2126, 0.7152, 0.0722));
+    const float dark   = 1.0 - saturate(lum / max(AE_PEAK * 0.02, 1e-6));
+    const float amount = AeShadowNeutral * lift * dark;
+
+    if (amount <= 0.0)
+        return lit;
+
+    const float y  = dot(lit, float3( 0.25,  0.5,  0.25));
+    const float co = dot(lit, float3( 0.5,   0.0, -0.5 ));
+    const float cg = dot(lit, float3(-0.25,  0.5, -0.25));
+    const float k  = 1.0 - amount;
+
+    return float3(y + co * k - cg * k, y + cg * k, y - co * k - cg * k);
+}
+
+// The lift multiplies in linear light, and near black an 8-bit code is a tiny linear quantity, so every source step is
+// stretched by the gain and the texture's staircase is drawn as a contour. The first attempt at fixing that sampled a
+// wide cross around the pixel and blended the mean in where the region looked flat. It reads as a good idea and it is
+// not: a sixteen-pixel mean on a display-referred frame is a smear, and the flatness test passes either side of a real
+// edge, so the picture came back with a doubled copy of itself. Debanding wants a band-width kernel and a far stricter
+// detector than anything worth paying for in this pass. What is left is the part that cannot ghost - per-pixel dither
+// applied after the encode, which breaks the contour with noise instead of moving light around.
 float4 AeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     // The freshly solved state, not the committed one: this frame should show this frame's decision.
@@ -671,16 +766,35 @@ float4 AeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     if (AeShowMeter != 0 && uv.y > 0.93)
         return float4(AeMeterBar(uv, s0), 1.0);
 
-    float3 c = tex2D(ReShade::BackBuffer, uv).rgb;
+    // Only a frame the meter is brightening can band: at 0 EV, or darkening, this is byte-identical to the old pass.
+    const float lift = saturate(max(s0.x, 0.0));
+
+    const float3 c = tex2D(ReShade::BackBuffer, uv).rgb;
 
     // The gain is a light quantity, so it is applied in linear light: an sRGB-encoded multiply would be a power curve,
     // not an exposure. No saturate - an HDR buffer legitimately exceeds 1.0 and the swapchain does its own clamping.
-    return float4(AeEncode(AeDecode(c) * exp2(s0.x)), 1.0);
+    float3 base = AeDecode(c);
+    float3 gain = exp2(s0.x);
+
+    // The shoulder compresses only the added light, so at 0 EV the frame is bit-identical to the ungraded one.
+    float3 lit = base + AeShoulder(base, base * (gain - 1.0), AeRolloff);
+
+    lit = AeShadowChroma(lit, base, s0.x);
+
+    // Dither in display codes, after the encode, at a fraction of one code: it moves no light and samples no
+    // neighbours, so it cannot smear anything. Sub-LSB by design - Deband.fx ships a quarter of a code, and anything
+    // larger is grain.
+    float3 outc = AeEncode(lit);
+
+    outc += (AeNoise(vpos.xy) - 0.5) * ((AeShadowDither * lift * AE_DITHER_CODES)
+                                       / ((float)((1 << BUFFER_COLOR_BIT_DEPTH) - 1)));
+
+    return float4(saturate(outc), 1.0);
 }
 
 technique HC_AutoExposure <
     ui_label = "HC Auto Exposure";
-    ui_tooltip = "A camera meter: a metering pattern, a percentile-trimmed log2 histogram, and a two-rate chase with an EV clamp and an AE lock. It meters the way the body picked in HC Digital Sensor meters, a frame late.\n\nPost-tonemap, so it moves the exposure of the finished frame - it cannot recover a highlight the game already clipped. With this on, leave the Exposure sliders in HC Mastering and HC Digital Sensor at zero.";
+    ui_tooltip = "Meters the finished frame and brightens or darkens it to keep the scene readable. It cannot recover highlights the game already clipped.\n\nLeave the other Exposure controls at zero while this runs.";
 >
 {
     pass AeMeter { ComputeShader = AeMeter_CS<8, 8, 1>; DispatchSizeX = (AE_MEAS_W + 7) / 8; DispatchSizeY = (AE_MEAS_H + 7) / 8; DispatchSizeZ = 1; }

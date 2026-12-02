@@ -48,14 +48,14 @@ uniform int DistortionPreset <
     ui_items = "From Lens Preset\0Rectilinear\0Retrofocus Wide\0Double-Gauss 50\0Telephoto 85\0Anamorphic 2x\0Fisheye 8\0Manual\0";
     ui_category = "Distortion";
     ui_label = "Distortion Preset";
-    ui_tooltip = "From Lens Preset takes k1 and k2 from HC Camera Link, so the chosen lens bends the frame. Any other item overrides it locally.";
+    ui_tooltip = "From Lens Preset takes the bend from HC Camera Link. Any other choice overrides it here.";
 > = 0;
 
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Distortion";
     ui_label = "Amount";
-    ui_tooltip = "Scales the coefficients. 0 hands the frame back untouched and is exactly inert.";
+    ui_tooltip = "Scales the bend. 0 leaves the frame untouched.";
 > = 1.0;
 
 uniform float K1 <
@@ -63,23 +63,23 @@ uniform float K1 <
     ui_category = "Distortion - Manual";
     ui_category_closed = true;
     ui_label = "Barrel Amount";
-    ui_tooltip = "The quadratic term. Negative pulls the image outward at the edges (barrel); positive pinches it (pincushion).";
-> = -0.04;
+    ui_tooltip = "Barrel or pincushion: negative pushes the edges outward, positive pinches them in.";
+> = -0.015;
 
 uniform float K2 <
     ui_type = "drag"; ui_min = -0.40; ui_max = 0.40; ui_step = 0.002;
     ui_category = "Distortion - Manual";
     ui_category_closed = true;
     ui_label = "Mustache Amount";
-    ui_tooltip = "The fourth-order term. Opposite in sign to Barrel Amount, it waves a straight horizon - what a retrofocus wide-angle does.";
-> = 0.01;
+    ui_tooltip = "Mustache distortion, which waves a straight horizon as a wide-angle retrofocus lens does. Usually opposite in sign to Barrel Amount.";
+> = 0.005;
 
 uniform float AnamorphicDesqueeze <
     ui_type = "drag"; ui_min = 0.50; ui_max = 2.00; ui_step = 0.01;
     ui_category = "Distortion - Manual";
     ui_category_closed = true;
     ui_label = "Anamorphic Desqueeze";
-    ui_tooltip = "Horizontal stretch. 1 is spherical; 1.33 or 2 stretches the frame that much wider, as desqueezing 2x footage does. Pairs with the bloom's Anamorphic Stretch.";
+    ui_tooltip = "Horizontal stretch. 1 is normal; 1.33 or 2 stretch the frame wider, as desqueezing anamorphic footage does.";
 > = 1.0;
 
 uniform float CylindricalVerticalK1 <
@@ -87,20 +87,20 @@ uniform float CylindricalVerticalK1 <
     ui_category = "Distortion - Manual";
     ui_category_closed = true;
     ui_label = "Cylindrical Squeeze";
-    ui_tooltip = "Extra vertical barrel from a cylindrical front element: the anamorphic mumps. Negative bulges vertically.";
+    ui_tooltip = "Extra vertical bulge from a cylindrical front element, the anamorphic mumps. Negative bulges.";
 > = 0.0;
 
 uniform bool AutoCrop <
     ui_category = "Framing";
     ui_label = "Auto-Zoom to Fill Frame";
-    ui_tooltip = "Shrinks the sample just enough that pincushion cannot pull the gate edge into view. Turning it off shows the authentic curved gate.";
+    ui_tooltip = "Zooms in enough that the curved frame edge never shows. Turn it off to see the real edge.";
 > = true;
 
 uniform float ZoomTrim <
     ui_type = "drag"; ui_min = 0.80; ui_max = 1.25; ui_step = 0.001;
     ui_category = "Framing";
     ui_label = "Manual Zoom Trim";
-    ui_tooltip = "Framing scale applied after the automatic correction. Above 1 crops in, below 1 shows more gate.";
+    ui_tooltip = "Manual framing applied after the automatic correction. Above 1 crops in.";
 > = 1.0;
 
 uniform int FilterQuality <
@@ -108,7 +108,7 @@ uniform int FilterQuality <
     ui_items = "Bilinear\0Catmull-Rom\0";
     ui_category = "Framing";
     ui_label = "Resample Filter";
-    ui_tooltip = "Catmull-Rom keeps fine texture when the center is magnified; bilinear is a quarter of the taps and slightly softer.";
+    ui_tooltip = "Catmull-Rom keeps fine texture when zoomed; bilinear is cheaper and slightly softer.";
 > = 1;
 
 uniform int DebugView <
@@ -117,8 +117,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Distortion Grid overlays a rectilinear chart so a bent line is obvious; Displacement shows the shift in pixels.";
+    ui_tooltip = "Distortion Grid overlays a chart so a bent line is obvious; Displacement shows how far pixels moved.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Helpers
@@ -305,7 +308,7 @@ float4 LensDistort_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Tar
 
 technique HC_LensDistortion <
     ui_label = "HC Lens Distortion";
-    ui_tooltip = "Brown-Conrady radial distortion, mustache and anamorphic desqueeze, measured on the active sensor gate.\n\nPlace after HC DoF, the chromatic aberration and the vignette, and before HC Digital Sensor.";
+    ui_tooltip = "Barrel, pincushion and mustache distortion, plus anamorphic stretch.\n\nAfter Depth of Field, Chromatic Aberration and Vignette, and before HC Digital Sensor.";
 >
 {
     pass LensDistort { VertexShader = PostProcessVS; PixelShader = LensDistort_PS; }

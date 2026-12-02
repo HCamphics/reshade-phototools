@@ -95,18 +95,18 @@ uniform float FrameTime < source = "frametime"; >;
 
 
 // First control on purpose: focus is what this effect is aimed at, and this is where the autofocus
-// controls will sit once they are built (see _dev/DOF-PLAN.md section 26).
+// controls will sit once they are built (see the development notes section 26).
 uniform bool FocusHelper <
     ui_category = "Depth of Field";
     ui_label = "Focus Helper";
-    ui_tooltip = "Whites out what is in focus so the plane can be dialled by eye. Final image only.";
+    ui_tooltip = "Whites out what is in focus so the focus distance can be set by eye. Final image only.";
 > = false;
 
 uniform float FocusDistance <
     ui_type = "drag"; ui_min = 0.05; ui_max = 100.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Focus Distance";
-    ui_tooltip = "Distance that stays sharp, in the same units as RESHADE_DEPTH_LINEARIZATION_FAR_PLANE (meters, with the default 1000).";
+    ui_tooltip = "Distance that stays sharp, in the units set by the depth buffer far plane (meters by default).";
 > = 2.0;
 
 uniform int AutoFocus <
@@ -114,36 +114,36 @@ uniform int AutoFocus <
     ui_items = "Manual\0Auto\0";
     ui_category = "Depth of Field";
     ui_label = "Auto Focus";
-    ui_tooltip = "Finds the plane from the depth buffer and racks to a new subject smoothly instead of snapping.";
-> = 0;
+    ui_tooltip = "Finds the focus distance from the depth buffer and moves to a new subject smoothly.";
+> = 1;
 
 uniform float2 AutoFocusCenter <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Center";
-    ui_tooltip = "Where to measure, in frame units: 0,0 the middle, -1,-1 the top left.";
+    ui_tooltip = "Where to measure: 0,0 is the middle, -1,-1 the top left.";
 > = float2(0.0, 0.0);
 
 uniform float AutoFocusRadius <
     ui_type = "drag"; ui_min = 0.05; ui_max = 0.5; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Radius";
-    ui_tooltip = "Half-width of the measured window, as a fraction of the frame: bigger is steadier.";
+    ui_tooltip = "Size of the measured window. Bigger is steadier.";
 > = 0.12;
 
 uniform float AutoFocusSpeed <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Speed";
-    ui_tooltip = "How fast the plane travels: faster pulling in than easing out, 0 freezes it.";
-> = 0.3;
+    ui_tooltip = "How fast the focus follows. 0 freezes it.";
+> = 0.35;
 
 uniform float AutoFocusIgnoreNear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Ignore Nearer Than";
-    ui_tooltip = "Meters. Skips anything closer, so a first-person weapon cannot pull focus.";
-> = 0.0;
+    ui_tooltip = "Meters. Anything closer is ignored, so a held weapon cannot pull focus.";
+> = 0.6;
 
 // The focal length, the aperture and the pupil shape are published by HC_CameraLink.fx and read through
 // HC_Camera.fxh, so they are not declared here. The CoC law below asks the link for them.
@@ -152,42 +152,42 @@ uniform float MaxBlurFar <
     ui_type = "drag"; ui_min = 0.0; ui_max = 64.0; ui_step = 0.5;
     ui_category = "Depth of Field";
     ui_label = "Max Blur Far";
-    ui_tooltip = "Ceiling on the background disc radius in pixels. This is the knob that keeps the background from smearing.";
-> = 20.0;
+    ui_tooltip = "Largest background blur, in pixels. Keeps the background from smearing.";
+> = 18.0;
 
 uniform float MaxBlurNear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 64.0; ui_step = 0.5;
     ui_category = "Depth of Field";
     ui_label = "Max Blur Near";
-    ui_tooltip = "Ceiling on the foreground disc radius in pixels. Foreground blur is usually kept lower than background.";
-> = 12.0;
+    ui_tooltip = "Largest foreground blur, in pixels. Usually kept lower than the background.";
+> = 10.0;
 
 uniform float HaloSpread <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Halo Spread";
-    ui_tooltip = "How far a foreground's halo reaches, as a multiple of its own blur. 1 is physical.";
+    ui_tooltip = "How far a foreground highlight's halo reaches, as a multiple of its own blur. 1 is physical.";
 > = 1.0;
 
 uniform int Quality <
     ui_type = "drag"; ui_min = 8; ui_max = 96; ui_step = 8;
     ui_category = "Depth of Field";
     ui_label = "Taps";
-    ui_tooltip = "Samples per pixel: grain falls as 1/N. 48 suits detail, 64 for clean bright bokeh.";
-> = 64;
+    ui_tooltip = "Samples per pixel. Higher is smoother; 48 suits detail, 64 clean bokeh.";
+> = 48;
 
 uniform float Denoise <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Denoise";
-    ui_tooltip = "Edge-aware clean-up of the gathered layers. 0 is the raw gather.";
+    ui_tooltip = "Cleans up the edges between blurred layers. 0 is the raw result.";
 > = 0.7;
 
 uniform float DenoiseVariance <
     ui_type = "drag"; ui_min = 0.0; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Denoise Variance Guide";
-    ui_tooltip = "Scales the denoise tolerance by local noise, so grain goes and detail stays. 0 keeps the fixed tolerance.";
+    ui_tooltip = "Lets the cleanup follow local noise, so grain goes and detail stays. 0 uses a fixed tolerance.";
 > = 0.0;
 
 uniform int LinearBlend <
@@ -195,36 +195,36 @@ uniform int LinearBlend <
     ui_items = "Off\0On (sRGB buffer)\0";
     ui_category = "Depth of Field";
     ui_label = "Blend In Linear Light";
-    ui_tooltip = "Average in light instead of encoded values. Leave off for HDR, which is already linear.";
+    ui_tooltip = "Averages in linear light instead of display values. Leave off for HDR, which is already linear.";
 > = 0;
 
 uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Highlight Boost";
-    ui_tooltip = "Lets bright taps weigh more, as a real disc does. Renormalized so it cannot darken, and above white the weight keeps growing, which is HDR specular.";
+    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Invents light.";
 > = 0.25;
 
 uniform float Anamorphic <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Anamorphic";
-    ui_tooltip = "Stretches the bokeh vertically, like an anamorphic lens. 1 = off.";
+    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off.";
 > = 1.0;
 
 uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Longitudinal CA";
-    ui_tooltip = "Magenta in front of the focus plane, green behind it, nothing at the plane. 0 = off.";
+    ui_tooltip = "Purple in front of the focus plane, green behind it, and none at the plane. 0 is off.";
 > = 0.0;
 
 uniform float SphericalAberration <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Spherical Aberration";
-    ui_tooltip = "Positive concentrates energy at the outer rim of a background disc and softens a foreground rim, as an under-corrected lens does; negative reverses it. 0 is a perfectly corrected pupil, which no real lens quite is but which most cinema glass approximates.";
-> = 0.0;
+    ui_tooltip = "Bright rim on a blurred background disc and a softer foreground, as an under-corrected lens does. Negative reverses it.";
+> = 0.15;
 
 uniform int DebugView <
     ui_type = "combo";
@@ -232,8 +232,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Leave at Final. Circle of Confusion is the first thing to check after setting the depth flags.";
+    ui_tooltip = "Leave at Final. Check Circle of Confusion first, after setting the depth buffer options.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Resources
@@ -667,6 +670,11 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
     int2   hi  = int2(DIL_W - 1, DIL_H - 1);
     float2 rcp = float2(RCP_GATHER_W, RCP_GATHER_H);   // the source is at gather resolution
 
+    // How many gather texels one dilation cell spans: 4 at half resolution, 8 at full. It is derived rather than
+    // written as 4.0, because with DOF_FULLRES=1 the hardcoded step sampled texel 4c+2 and covered only the top-left
+    // quarter of sCoCSmall - the foreground CoC of three quarters of the frame was never read.
+    const float stepGather = 8.0 / (float)GATHER_DIV;
+
     float m = 0.0;
     [unroll]
     for (int dy = -3; dy <= 3; ++dy)
@@ -674,8 +682,9 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
         [unroll]
         for (int dx = -3; dx <= 3; ++dx)
         {
-            // Each 8 px cell owns a 4x4 block of gather texels, whose center is texel 4c + 2.
-            float2 c = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) * 4.0 + 2.0) * rcp;
+            // The centre of the block of gather texels this cell owns.
+            float2 c = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) * stepGather
+                        + 0.5 * stepGather) * rcp;
 
             // Disc-limited: a foreground's blur reaches its own CoC past its silhouette, so a neighbor
             // only counts while the distance to it is within that CoC.
@@ -705,10 +714,16 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_GATHER_W, RCP_GATHER_H);
     float2 cocCenter = tex2Dlod(sCoC, float4(uv, 0.0, 0.0)).xy;
 
+    // The local near-field CoC as a *max* over a small neighbourhood, not as a bilinear average. The centre fetch is
+    // an average of four full-resolution texels, so on thin geometry - a fence, a rail, foliage - a one pixel
+    // silhouette gets divided by four and its own blur is lost, which leaves a sharp stair-stepped line beside a
+    // correctly dilated halo. This is what DoFColor already reduced into stCoCHalf, so it costs one fetch.
+    float  nearSmall = tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).r;
+
     // Dilated reach for the halo, bilinear and uncapped; HaloSpread scales it for taste.
     float nearDilated = tex2Dlod(sDilate, float4(uv, 0.0, 0.0)).r * HaloSpread;
 
-    float gatherFull = max(max(cocCenter.x, cocCenter.y), nearDilated);
+    float gatherFull = max(max(max(cocCenter.x, cocCenter.y), nearSmall), nearDilated);
     float radiusPx   = gatherFull / (float)GATHER_DIV;
 
     // Below this CoC the layers would contribute nothing, so skip the gather.
@@ -846,7 +861,10 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // Which side of focus this pixel is on: the far layer may only take the remainder on the far side, or a
     // near pixel gets 1 - aNear of an empty layer, which is black. What neither layer claims goes to whichever
     // side owns the pixel, so only an in-focus pixel is left uncovered.
-    float  nearSide  = saturate((cocCenter.x - 0.5) / 1.5);
+    // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
+    // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
+    float  nearEff   = max(cocCenter.x, nearSmall);
+    float  nearSide  = saturate((nearEff - 0.5) / 1.5);
     float  farSide   = saturate((cocCenter.y - 0.5) / 1.5);
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
@@ -1140,7 +1158,7 @@ float4 DoFComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Ta
 
 technique HC_DoF <
     ui_label = "HC Depth of Field";
-    ui_tooltip = "Scatter-as-gather depth of field through the shared aperture.\n\nNeeds depth: set RESHADE_DEPTH_LINEARIZATION_FAR_PLANE to the scene's far plane, and check the depth flags with DisplayDepth.fx.";
+    ui_tooltip = "Blurs the background and the foreground by depth.\n\nNeeds the depth buffer: set RESHADE_DEPTH_LINEARIZATION_FAR_PLANE to the scene far plane and check it with DisplayDepth.";
 >
 {
     pass DoFFocus     { ComputeShader = DoFFocus_CS<16, 16, 1>;  DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }

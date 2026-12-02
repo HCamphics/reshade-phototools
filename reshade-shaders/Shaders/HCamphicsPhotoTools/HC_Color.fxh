@@ -21,7 +21,7 @@
     Oklch is deliberately not one of them. With only a scalar chroma scale and a constant hue rotation, polar
     (L, C, h) and Cartesian (L, a, b) are the *same* operation - a radial scale and a 2D rotation - so exposing
     both would be a combo item that does nothing different. The conversions are here for the hue-band curves,
-    which do need hue as an angle, and that is M4 in _dev/MASTERING-PLAN.md.
+    which do need hue as an angle, and that is M4 in the development notes.
 
     Units. Every space is returned normalized so that a lightness of 1.0 is white: CIELAB's L* is divided by
     100, and its two opponent axes with it, so a chroma of 0.4 means roughly the same amount of color in all
@@ -304,7 +304,7 @@ float3 HCColor_IPTToLinear(float3 ipt)
 
       PQ is absolute. Here the SDR buffer is treated as if 1.0 were 10,000 nits, which makes PQ a perceptual
       shaper over exactly the range the buffer has. That is a deliberate, exactly invertible choice for an SDR
-      source. A real HDR buffer needs its own normalization - that is M5 in _dev/MASTERING-PLAN.md.
+      source. A real HDR buffer needs its own normalization - that is M5 in the development notes.
 
     The matrices are BT.2100's integer /4096 forms. The RGB -> LMS one preserves white, so every row sums to 4096.
     The LMS' -> ICtCp one does not: only the intensity row is unit, and the two chroma rows sum to zero, which is

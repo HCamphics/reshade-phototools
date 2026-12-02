@@ -44,28 +44,28 @@ uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Amount";
-    ui_tooltip = "Strength of the reflected halo. 1 is a film-like highlight; above 1 is artistic.";
-> = 0.6;
+    ui_tooltip = "How strong the red glow is. 1 is film-like; above 1 is artistic.";
+> = 0.15;
 
 uniform float Threshold <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Threshold";
-    ui_tooltip = "Linear luminance a pixel needs before it reflects. The halo reaches full strength at twice this, so keep it under 0.5 or an SDR frame never reflects.";
+    ui_tooltip = "Brightness a pixel needs before it glows. The glow reaches full strength at twice this, so keep it under 0.5 or nothing glows.";
 > = 0.35;
 
 uniform float Radius <
     ui_type = "drag"; ui_min = 0.1; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Radius";
-    ui_tooltip = "How far the reflection spreads, as a multiple of the base blur. Real halation is far wider than bloom.";
+    ui_tooltip = "How far the glow spreads. Real halation is much wider than bloom.";
 > = 1.0;
 
 uniform float3 HaloTint <
     ui_type = "color";
     ui_category = "Halation";
     ui_label = "Tint";
-    ui_tooltip = "Artistic. Color the halo comes back as. Red-orange is what a film base and an IR-cut filter both give.";
+    ui_tooltip = "Artistic. Color of the glow. Red-orange is what film and its IR filter give.";
 > = float3(1.0, 0.32, 0.16);
 
 uniform int DebugView <
@@ -74,8 +74,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Halation Only shows the reflected halo on black; Bright Pass shows what was extracted to make it.";
+    ui_tooltip = "Halation Only shows the glow on black; Bright Pass shows what was picked out to make it.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Resources
@@ -233,7 +236,7 @@ float4 HaloComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
 technique HC_Halation <
     ui_label = "HC Halation";
-    ui_tooltip = "Light that passed through the image, reflected off the backing and came back: a wide, red-orange halo around highlights.\n\nNot a bloom - it is broader than the lens's own glow and always warm. Needs no depth.";
+    ui_tooltip = "Warm red glow around highlights, from light bouncing inside the film.\n\nWider than a bloom and always warm. Needs no depth.";
 >
 {
     pass HaloBright { ComputeShader = HaloBrightCS<8, 8, 1>; DispatchSizeX = (HALO_W + 7) / 8; DispatchSizeY = (HALO_H + 7) / 8; DispatchSizeZ = 1; }

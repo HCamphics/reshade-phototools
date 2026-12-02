@@ -62,70 +62,70 @@ uniform float Threshold <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Threshold";
-    ui_tooltip = "Linear luminance a pixel needs before it flares, so 0.3 is a bright surface and anything above 1 is HDR only. Walls will flare if this is too low.";
+    ui_tooltip = "How bright a pixel must be to flare. 0.3 is a bright surface; above 1 only HDR sources flare. Too low and walls flare.";
 > = 0.3;
 
 uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak";
-    ui_tooltip = "The horizontal anamorphic band. 0 = off.";
-> = 0.5;
+    ui_tooltip = "The horizontal anamorphic band. 0 is off.";
+> = 0.30;
 
 uniform float StreakLength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak Length";
-    ui_tooltip = "How far the line reaches from the light. Follows the aperture: diffraction at the iris widens as the pupil shrinks, so stopping down lengthens it.";
+    ui_tooltip = "How far the streak reaches. Stopping down lengthens it, as diffraction at the iris widens.";
 > = 0.5;
 
 uniform float StreakDispersion <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak Dispersion";
-    ui_tooltip = "How much longer blue runs than red, which is what makes the band read as blue rather than white.";
+    ui_tooltip = "How much longer blue runs than red, which is what makes the streak read blue rather than white.";
 > = 0.6;
 
 uniform float StreakDirection <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak Direction";
-    ui_tooltip = "0 and 1 are one-sided, as a single reflection leaves; 0.5 is symmetric.";
+    ui_tooltip = "0 and 1 are one-sided, like a single reflection; 0.5 is symmetric.";
 > = 0.5;
 
 uniform float3 StreakTint <
     ui_type = "color";
     ui_category = "Flare";
     ui_label = "Streak Tint";
-    ui_tooltip = "Artistic. Color of the band. Cool blue suits most anamorphic coatings.";
+    ui_tooltip = "Artistic. Color of the streak.";
 > = float3(0.35, 0.55, 1.0);
 
 uniform float Ghosts <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghosts";
-    ui_tooltip = "The mirrored aperture blobs. 0 = off.";
-> = 0.5;
+    ui_tooltip = "The mirrored aperture shapes. 0 is off.";
+> = 0.30;
 
 uniform int GhostCount <
     ui_type = "drag"; ui_min = 1; ui_max = GHOST_COUNT_MAX; ui_step = 1;
     ui_category = "Flare";
     ui_label = "Ghost Count";
-    ui_tooltip = "Artistic. How many elements reflect. Each one is the aperture, scaled and mirrored about the frame center.";
-> = 4;
+    ui_tooltip = "Artistic. How many internal reflections to draw.";
+> = 6;
 
 uniform float GhostScale <
     ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghost Scale";
-    ui_tooltip = "Spacing of the ghosts: larger pushes them further across the frame. A faster stop makes each ghost bigger and softer, because the pupil image the reflection magnifies is larger.";
+    ui_tooltip = "Spacing of the ghosts. Larger pushes them further across the frame; a wider aperture makes each one bigger and softer.";
 > = 1.0;
 
 uniform float3 GhostTint <
     ui_type = "color";
     ui_category = "Flare";
     ui_label = "Ghost Tint";
-    ui_tooltip = "Artistic. Color of the reflections, which the coating decides. Cool cyan and violet is the usual.";
+    ui_tooltip = "Artistic. Color of the reflections, which the coating decides.";
 > = float3(0.55, 0.65, 1.0);
 
 uniform int DebugView <
@@ -134,8 +134,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Isolates one artifact, or shows what the threshold let through.";
+    ui_tooltip = "Shows one artifact alone, or what the threshold picked out.";
 > = 0;
+
+// Declared last so the Debug section sits at the bottom of the panel, not the top.
+#include "HC_Debug.fxh"
 
 /*==============================================================================
     Helpers and resources
@@ -419,7 +422,7 @@ float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
 technique HC_LensFlare <
     ui_label = "HC Lens Flare";
-    ui_tooltip = "Anamorphic streak and aperture ghosts from the brightest lights, shaped by the same aperture the bloom bakes.";
+    ui_tooltip = "Anamorphic streaks and aperture ghosts from the brightest lights, shaped by the same aperture as the bloom.";
 >
 {
     pass FlareBright    { ComputeShader = FlareBrightCS<8, 8, 1>;  DispatchSizeX = (FLARE_W + 7) / 8; DispatchSizeY = (FLARE_H + 7) / 8; DispatchSizeZ = 1; }

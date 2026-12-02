@@ -5,7 +5,7 @@
     Do not edit by hand: run the script. Each 3x3 maps body-linear RGB to display-linear Rec.709, derived
     from the manufacturer's published primary chromaticities, so the hue twist the sensor emulation applies
     is the real one rather than a taste dial. Tone, CFA behaviour and noise figures are class-typical
-    values - a body of that class, not a measured sample. _dev/SENSOR-RESEARCH.md says which is which.
+    values - a body of that class, not a measured sample. the development notes says which is which.
 
 ==============================================================================*/
 
@@ -20,9 +20,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.000000,  0.000000, -0.000000),   // Neutral      row 1
     float3( 0.000000,  1.000000,  0.000000),   // Neutral      row 2
     float3( 0.000000, -0.000000,  1.000000),   // Neutral      row 3
-    float3( 1.747500, -0.353565, -0.393935),   // ARRI         row 1
-    float3(-0.076244,  0.878251,  0.197993),   // ARRI         row 2
-    float3(-0.022797, -0.149349,  1.172146),   // ARRI         row 3
+    float3( 1.617523, -0.537287, -0.080237),   // ARRI         row 1
+    float3(-0.070573,  1.334613, -0.264040),   // ARRI         row 2
+    float3(-0.021102, -0.226954,  1.248056),   // ARRI         row 3
     float3( 1.923861, -0.798761, -0.125101),   // Canon C300   row 1
     float3(-0.204311,  1.495899, -0.291588),   // Canon C300   row 2
     float3(-0.023685, -0.420127,  1.443812),   // Canon C300   row 3
@@ -35,9 +35,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.981976, -0.900432, -0.081544),   // RED          row 1
     float3(-0.178143,  1.500468, -0.322325),   // RED          row 2
     float3(-0.101796, -0.535263,  1.637059),   // RED          row 3
-    float3( 1.224940, -0.224940, -0.000000),   // BMD 12K      row 1
-    float3(-0.042057,  1.042057,  0.000000),   // BMD 12K      row 2
-    float3(-0.019638, -0.078636,  1.098274),   // BMD 12K      row 3
+    float3( 1.568550, -0.522836, -0.045714),   // BMD 12K      row 1
+    float3(-0.086379,  1.344918, -0.258539),   // BMD 12K      row 2
+    float3(-0.052010, -0.249116,  1.301127),   // BMD 12K      row 3
     float3( 1.660491, -0.587641, -0.072850),   // Hasselblad   row 1
     float3(-0.124550,  1.132900, -0.008349),   // Hasselblad   row 2
     float3(-0.018151, -0.100579,  1.118730),   // Hasselblad   row 3
@@ -53,9 +53,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.000000,  0.000000, -0.000000),   // Sony VX1000  row 1
     float3( 0.000000,  1.000000,  0.000000),   // Sony VX1000  row 2
     float3( 0.000000, -0.000000,  1.000000),   // Sony VX1000  row 3
-    float3( 1.660491, -0.587641, -0.072850),   // Apple iPhone row 1
-    float3(-0.124550,  1.132900, -0.008349),   // Apple iPhone row 2
-    float3(-0.018151, -0.100579,  1.118730),   // Apple iPhone row 3
+    float3( 1.224940, -0.224940, -0.000000),   // Google Pixel 9 row 1
+    float3(-0.042057,  1.042057,  0.000000),   // Google Pixel 9 row 2
+    float3(-0.019638, -0.078636,  1.098274),   // Google Pixel 9 row 3
     float3( 1.750903, -0.395321, -0.355582),   // Sony FX3     row 1
     float3(-0.192116,  1.037775,  0.154342),   // Sony FX3     row 2
     float3(-0.047822, -0.143392,  1.191213),   // Sony FX3     row 3
@@ -68,8 +68,8 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 1.000000, -0.000000,  0.000000),   // Neutral      row 1
     float3(-0.000000,  1.000000, -0.000000),   // Neutral      row 2
     float3(-0.000000,  0.000000,  1.000000),   // Neutral      row 3
-    float3( 0.585656,  0.261726,  0.152618),   // ARRI         row 1
-    float3( 0.046927,  1.127805, -0.174731),   // ARRI         row 2
+    float3( 0.631321,  0.270801,  0.097878),   // ARRI         row 1
+    float3( 0.036820,  0.793037,  0.170143),   // ARRI         row 2
     float3( 0.017370,  0.148789,  0.833841),   // ARRI         row 3
     float3( 0.556157,  0.329175,  0.114668),   // Canon C300   row 1
     float3( 0.082413,  0.757470,  0.160117),   // Canon C300   row 2
@@ -83,9 +83,9 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 0.541946,  0.360148,  0.097906),   // RED          row 1
     float3( 0.076989,  0.767968,  0.155042),   // RED          row 2
     float3( 0.058872,  0.273495,  0.667633),   // RED          row 3
-    float3( 0.822462,  0.177538,  0.000000),   // BMD 12K      row 1
-    float3( 0.033194,  0.966806, -0.000000),   // BMD 12K      row 2
-    float3( 0.017083,  0.072397,  0.910520),   // BMD 12K      row 3
+    float3( 0.654864,  0.268730,  0.076406),   // BMD 12K      row 1
+    float3( 0.048891,  0.792015,  0.159094),   // BMD 12K      row 2
+    float3( 0.035538,  0.162383,  0.802079),   // BMD 12K      row 3
     float3( 0.627404,  0.329283,  0.043313),   // Hasselblad   row 1
     float3( 0.069097,  0.919540,  0.011362),   // Hasselblad   row 2
     float3( 0.016391,  0.088013,  0.895595),   // Hasselblad   row 3
@@ -101,9 +101,9 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 1.000000, -0.000000,  0.000000),   // Sony VX1000  row 1
     float3(-0.000000,  1.000000, -0.000000),   // Sony VX1000  row 2
     float3(-0.000000,  0.000000,  1.000000),   // Sony VX1000  row 3
-    float3( 0.627404,  0.329283,  0.043313),   // Apple iPhone row 1
-    float3( 0.069097,  0.919540,  0.011362),   // Apple iPhone row 2
-    float3( 0.016391,  0.088013,  0.895595),   // Apple iPhone row 3
+    float3( 0.822462,  0.177538,  0.000000),   // Google Pixel 9 row 1
+    float3( 0.033194,  0.966806, -0.000000),   // Google Pixel 9 row 2
+    float3( 0.017083,  0.072397,  0.910520),   // Google Pixel 9 row 3
     float3( 0.602585,  0.249923,  0.147492),   // Sony FX3     row 1
     float3( 0.106056,  0.990640, -0.096696),   // Sony FX3     row 2
     float3( 0.036957,  0.129281,  0.833762),   // Sony FX3     row 3
@@ -112,7 +112,7 @@ static const float3 HC_CAM_MAT_INV[42] =
 // contrast, toe, shoulder, saturation
 static const float4 HC_CAM_LOOK[14] =
 {
-    float4( 1.00,  0.00,  0.00,  1.00),   // Neutral
+    float4( 1.00,  0.08,  0.25,  1.00),   // Neutral
     float4( 0.95,  0.10,  0.35,  0.95),   // ARRI
     float4( 1.02,  0.08,  0.30,  1.00),   // Canon C300
     float4( 1.10,  0.20,  0.25,  1.05),   // Sony Venice
@@ -124,14 +124,14 @@ static const float4 HC_CAM_LOOK[14] =
     float4( 1.10,  0.10,  0.15,  1.05),   // Sigma Foveon
     float4( 1.05,  0.18,  0.25,  0.95),   // Bolex D16
     float4( 1.20,  0.30,  0.10,  1.10),   // Sony VX1000
-    float4( 1.12,  0.22,  0.12,  1.12),   // Apple iPhone
+    float4( 1.10,  0.16,  0.32,  1.04),   // Google Pixel 9
     float4( 1.08,  0.18,  0.28,  1.03),   // Sony FX3
 };
 
 // base ISO, dual-gain switch ISO (0 = none), read noise e-, full well e-
 static const float4 HC_CAM_SENSOR[14] =
 {
-    float4( 200.0,    0.0,  2.00, 30000.0),   // Neutral
+    float4( 400.0, 3200.0,  2.00, 45000.0),   // Neutral
     float4( 800.0,    0.0,  2.50, 40000.0),   // ARRI
     float4( 800.0, 3200.0,  1.50, 36000.0),   // Canon C300
     float4( 500.0, 2500.0,  1.80, 60000.0),   // Sony Venice
@@ -143,7 +143,7 @@ static const float4 HC_CAM_SENSOR[14] =
     float4( 100.0,    0.0,  4.50,  9000.0),   // Sigma Foveon
     float4( 100.0,    0.0,  4.00, 16000.0),   // Bolex D16
     float4( 100.0,    0.0,  6.00,  1500.0),   // Sony VX1000
-    float4( 100.0,    0.0,  3.50,  4500.0),   // Apple iPhone
+    float4(  50.0,  400.0,  1.60,  6500.0),   // Google Pixel 9
     float4( 800.0, 12800.0,  2.00, 55000.0),   // Sony FX3
 };
 
@@ -162,14 +162,14 @@ static const float4 HC_CAM_CFA[14] =
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
     float4( 0.00,  1.00,  2.00,  0.15),   // Bolex D16
     float4( 4.00,  1.20,  4.00,  0.45),   // Sony VX1000
-    float4( 0.00,  1.25,  2.00,  0.35),   // Apple iPhone
+    float4( 0.00,  1.15,  2.00,  0.28),   // Google Pixel 9
     float4( 0.00,  1.12,  2.00,  0.00),   // Sony FX3
 };
 
 // gate width mm, gate height mm, pixel pitch um, colour crosstalk
 static const float4 HC_CAM_GATE[14] =
 {
-    float4( 36.00,  24.00,  8.40,  0.02),   // Neutral
+    float4( 36.00,  24.00,  6.00,  0.02),   // Neutral
     float4( 28.25,  18.17,  8.25,  0.02),   // ARRI
     float4( 26.20,  13.80,  6.40,  0.02),   // Canon C300
     float4( 36.00,  24.00,  6.00,  0.02),   // Sony Venice
@@ -181,7 +181,7 @@ static const float4 HC_CAM_GATE[14] =
     float4( 23.50,  15.70,  5.00,  0.18),   // Sigma Foveon
     float4( 12.85,   9.64,  5.50,  0.08),   // Bolex D16
     float4(  4.80,   3.60,  6.70,  0.04),   // Sony VX1000
-    float4(  9.84,   7.38,  1.22,  0.06),   // Apple iPhone
+    float4(  9.79,   7.37,  1.20,  0.05),   // Google Pixel 9
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
 };
 
