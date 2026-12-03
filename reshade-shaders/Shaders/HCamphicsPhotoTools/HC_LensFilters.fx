@@ -303,8 +303,12 @@ float3 ExpandSDR(float3 c)
 
     if (l > 0.5)
     {
-        const float u = l - 0.5;
-        const float L = 0.5 + u + (2.0 * u * u) / (0.55 - u);
+        // The tail exists so an encoded buffer's whites can carry HDR-sized weights into the scatter without clipping
+        // the halo to the frame's peak. It used to reach ten times at white, which made the coarsest octave - a 16 px
+        // texel, and 40 px before the divisors were evened out - the loudest thing in the field, so its facets showed.
+        // A fifth of the quadratic keeps the curve continuous at 0.5 and peaks at three.
+        const float u = min(l - 0.5, 0.5);
+        const float L = 0.5 + u + (0.4 * u * u) / (0.55 - u);
         c *= L / l;
     }
 #endif
@@ -318,9 +322,12 @@ float3 CompressSDR(float3 c)
 
     if (l > 0.5)
     {
+        // The inverse of the curve in ExpandSDR, solved rather than approximated: D = u + 0.4u^2/(0.55 - u) rearranges
+        // to 0.6u^2 - (0.55 + D)u + 0.55D = 0. Leaving the old 2.0 coefficient's root here cost flat white about a tenth
+        // of its brightness, because the two halves of the pair stopped agreeing.
         const float D = l - 0.5;
         const float b = 0.55 + D;
-        const float u = 0.5 * (sqrt(b * b + 2.2 * D) - b);
+        const float u = (b - sqrt(max(b * b - 1.32 * D, 0.0))) / 1.2;
         c *= (0.5 + u) / l;
     }
 #endif
@@ -486,21 +493,35 @@ float2 ChildUV(uint2 tid, float2 parentTexel)
 // The box it replaces was exact only at a 2x ratio, and these octaves are 3x, 2.67x and 2.5x; a fixed +-1 texel tap
 // would cover the middle of a 3-texel footprint and alias the rest. Weighted 1-2-1 per axis, normalized by 16, so a
 // flat field still comes through untouched.
+// A binomial Gaussian over the child's footprint: the five-tap [1 4 6 4 1] / 16, stretched to the ratio. A box averages
+// exactly but leaves each level at full texel bandwidth, so reconstructing it bilinearly creases at every texel
+// boundary - a Mach band at the grid, which is what reads as blocky around a bright edge. The Gaussian band-limits the
+// level before it is ever reconstructed. Five taps per axis span four parent texels, so the step is the ratio over four;
+// 25 fetches at 1/6 resolution, 25 at 1/16 and 25 at 1/40 is nothing. The parent samplers are LINEAR, so each tap is
+// itself a bilinear sample - the kernel is smooth twice over, which is what a pyramid wants.
 float3 TentDown(sampler2D src, float2 uv, float2 parentTexel, float scale)
 {
-    const float2 t = parentTexel * (0.5 * scale);
+    static const float gauss[5] =
+    {
+        1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0
+    };
 
-    float3 a = tex2Dlod(src, float4(uv + float2(-t.x, -t.y), 0.0, 0.0)).rgb;
-    float3 b = tex2Dlod(src, float4(uv + float2( 0.0, -t.y), 0.0, 0.0)).rgb;
-    float3 c = tex2Dlod(src, float4(uv + float2( t.x, -t.y), 0.0, 0.0)).rgb;
-    float3 d = tex2Dlod(src, float4(uv + float2(-t.x,  0.0), 0.0, 0.0)).rgb;
-    float3 e = tex2Dlod(src, float4(uv,                    0.0, 0.0)).rgb;
-    float3 f = tex2Dlod(src, float4(uv + float2( t.x,  0.0), 0.0, 0.0)).rgb;
-    float3 g = tex2Dlod(src, float4(uv + float2(-t.x,  t.y), 0.0, 0.0)).rgb;
-    float3 h = tex2Dlod(src, float4(uv + float2( 0.0,  t.y), 0.0, 0.0)).rgb;
-    float3 i = tex2Dlod(src, float4(uv + float2( t.x,  t.y), 0.0, 0.0)).rgb;
+    const float2 step = parentTexel * (scale * 0.25);
 
-    return (a + c + g + i + 2.0 * (b + d + f + h) + 4.0 * e) * (1.0 / 16.0);
+    float3 sum = 0.0;
+
+    [unroll]
+    for (int y = 0; y < 5; ++y)
+    {
+        [unroll]
+        for (int x = 0; x < 5; ++x)
+        {
+            const float2 offset = float2((float)x - 2.0, (float)y - 2.0) * step;
+            sum += gauss[x] * gauss[y] * tex2Dlod(src, float4(uv + offset, 0.0, 0.0)).rgb;
+        }
+    }
+
+    return sum;
 }
 
 [shader("compute")]
@@ -585,6 +606,32 @@ void Scatter3CS(uint3 tid : SV_DispatchThreadID)
     shadow - an exposure change wearing a filter's name.
 ==============================================================================*/
 
+// Cubic B-spline reconstruction from four bilinear taps: Sigg and Hadwiger's trick, which is exactly C2 for 1/4 the
+// fetches a 16-tap loop needs. Bilinear alone is C0, so it creases at every texel boundary of the level it reads, and a
+// crease on a 16 px grid around a bright edge is the blockiness this replaced.
+float3 SmoothUp(sampler2D src, float2 uv, float2 texel)
+{
+    const float2 coord = uv / texel - 0.5;
+    const float2 f     = frac(coord);
+    const float2 base  = (floor(coord) + 0.5) * texel;
+
+    const float2 w0 = (1.0 / 6.0) * (1.0 - f) * (1.0 - f) * (1.0 - f);
+    const float2 w1 = (1.0 / 6.0) * (3.0 * f * f * f - 6.0 * f * f + 4.0);
+    const float2 w2 = (1.0 / 6.0) * (-3.0 * f * f * f + 3.0 * f * f + 3.0 * f + 1.0);
+    const float2 w3 = (1.0 / 6.0) * f * f * f;
+
+    const float2 s0 = w0 + w1;
+    const float2 s1 = w2 + w3;
+
+    const float2 t0 = base + (-1.0 + w1 / s0) * texel;
+    const float2 t1 = base + ( 1.0 + w3 / s1) * texel;
+
+    return (tex2Dlod(src, float4(t0.x, t0.y, 0.0, 0.0)).rgb * s0.x
+          + tex2Dlod(src, float4(t1.x, t0.y, 0.0, 0.0)).rgb * s1.x) * s0.y
+         + (tex2Dlod(src, float4(t0.x, t1.y, 0.0, 0.0)).rgb * s0.x
+          + tex2Dlod(src, float4(t1.x, t1.y, 0.0, 0.0)).rgb * s1.x) * s1.y;
+}
+
 float3 ScatterField(float2 uv)
 {
     // The combo leads with Off, so the table row is one behind it. Without the - 1 every mode ran the row above
@@ -595,12 +642,24 @@ float3 ScatterField(float2 uv)
     float kn = 1.0 - t.x;
     float kf = 1.0 - t.y;
 
-    float3 core = w.x * tex2Dlod(sScatter0, float4(uv, 0.0, 0.0)).rgb
-                + w.y * tex2Dlod(sScatter1, float4(uv, 0.0, 0.0)).rgb;
-    float3 near = w.z * tex2Dlod(sScatter2, float4(uv, 0.0, 0.0)).rgb;
-    float3 far  = w.w * tex2Dlod(sScatter3, float4(uv, 0.0, 0.0)).rgb;
+    // Every level is reconstructed with a cubic, not a bilinear fetch: the octaves are 1/2, 1/6, 1/16 and 1/40 of the
+    // frame, and a bilinear read of any of them creases on that grid.
+    const float2 tx0 = float2(1.0 / (float)SCR_W0, 1.0 / (float)SCR_H0);
+    const float2 tx1 = float2(1.0 / (float)SCR_W1, 1.0 / (float)SCR_H1);
+    const float2 tx2 = float2(1.0 / (float)SCR_W2, 1.0 / (float)SCR_H2);
+    const float2 tx3 = float2(1.0 / (float)SCR_W3, 1.0 / (float)SCR_H3);
 
-    return (core + kn * near + kf * far) / max(w.x + w.y + kn * w.z + kf * w.w, 1e-5);
+    float3 core = w.x * SmoothUp(sScatter0, uv, tx0)
+                + w.y * SmoothUp(sScatter1, uv, tx1);
+    float3 near = w.z * SmoothUp(sScatter2, uv, tx2);
+    float3 far  = w.w * SmoothUp(sScatter3, uv, tx3);
+
+    // Beads and flecks scatter the long end of the spectrum a little less, so the tail of a real Pro-Mist is slightly
+    // warm while its core stays neutral - which is why it softens skin without going grey. Normalised to unit luma, so
+    // the tint moves colour and not exposure.
+    const float3 kTailTint = float3(1.04, 1.00, 0.94) / 1.004;
+
+    return (core + kTailTint * (kn * near + kf * far)) / max(w.x + w.y + kn * w.z + kf * w.w, 1e-5);
 }
 
 float4 FilterMixInner(float2 uv)

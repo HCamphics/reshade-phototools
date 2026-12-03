@@ -175,7 +175,15 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, Apert
         // Softer than the blade edge, as the rim is defocused - but only the lens's own softness is amplified
         // by three. A per-tap footprint in that product eats the crescent into a blob.
         float rimSoft = clamp(max(3.0 * ap.softness, pixSoft), 0.02, 0.35);
-        mask *= 1.0 - smoothstep(1.0 - rimSoft, 1.0 + 0.5 * rimSoft, length(q));
+
+        // That width is why the carve cannot simply multiply the mask: at zero offset the two pupils sit on top of each
+        // other, and a soft edge nearly twice as wide as the blade's cuts into the interior. The mechanical transmission
+        // then dropped by a tenth inside a single quarter-res texel the moment clipping started, which rendered as a
+        // hard ring at Cat Eye Start. Blending the carve in by how far the pupil has actually moved leaves the pupil
+        // untouched where there is no offset yet, and reaches the full shape once the offset is wider than the edge,
+        // which is where every traced amount already sits - so the tuned bokeh does not change.
+        float carve = 1.0 - smoothstep(1.0 - rimSoft, 1.0 + 0.5 * rimSoft, length(q));
+        mask *= lerp(1.0, carve, saturate(u / max(rimSoft, 1e-3)));
     }
 
     return max(mask * dirt, 0.0);

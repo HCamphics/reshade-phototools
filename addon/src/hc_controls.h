@@ -68,6 +68,33 @@ inline constexpr control kLensControls[] =
 
 inline constexpr std::size_t kLensControlCount = sizeof(kLensControls) / sizeof(kLensControls[0]);
 
+// The dirt controls, in the order the panel shows them: what the glass does with the map first, then the layers
+// that make it. They are covered by kLensControls as well - dirt is part of a lens, so a lens file carries it -
+// but a table per job reads better in the panel than a name filter over another table, and run_tests.py section
+// 16 checks every table in this header the same way, so a rename still breaks the harness rather than the panel.
+inline constexpr control kDirtControls[] =
+{
+    { "HC_CameraLink.fx", "LensDirtStrength",  type::f32 },
+    { "HC_CameraLink.fx", "LensDirtGain",      type::f32 },
+    { "HC_CameraLink.fx", "LensDirtTiling",    type::f32 },
+    { "HC_CameraLink.fx", "LensDirtDensity",   type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSmudge",    type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSpots",     type::f32 },
+    { "HC_CameraLink.fx", "LensDirtFibers",    type::f32 },
+    { "HC_CameraLink.fx", "LensDirtScratches", type::f32 },
+    { "HC_CameraLink.fx", "LensDirtWipe",      type::f32 },
+    { "HC_CameraLink.fx", "LensDirtSeed",      type::i32 }
+};
+
+inline constexpr std::size_t kDirtControlCount = sizeof(kDirtControls) / sizeof(kDirtControls[0]);
+
+// The panel previews the map the shaders actually sample, not a second implementation of it. The link bakes this
+// texture and the bloom, the depth of field and the flare all read it, so a picture built anywhere else would be a
+// copy of the generator that drifts from the real one - and one that cannot show what a bake went wrong. R is the
+// pupil's radial distance and G is the dirt's transmission; the panel's channel selector tints one of them away.
+inline constexpr const char *kDirtFieldEffect  = "HC_CameraLink.fx";
+inline constexpr const char *kDirtFieldTexture = "HC_PupilField";
+
 // Read to report, never written: whether the downstream effects are obeying the lens preset or their own
 // sliders. A user who moves a slider in the chromatic aberration and sees nothing happen deserves a line
 // that tells them why.

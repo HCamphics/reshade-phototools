@@ -62,8 +62,8 @@ uniform float Threshold <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Threshold";
-    ui_tooltip = "How bright a pixel must be to flare. 0.3 is a bright surface; above 1 only HDR sources flare. Too low and walls flare.";
-> = 0.3;
+    ui_tooltip = "How bright a pixel must be to flare. 0.8 is near white; above 1 only HDR sources flare.";
+> = 0.8;
 
 uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;

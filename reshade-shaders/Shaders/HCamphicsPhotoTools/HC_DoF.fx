@@ -196,7 +196,7 @@ uniform int LinearBlend <
     ui_category = "Depth of Field";
     ui_label = "Blend In Linear Light";
     ui_tooltip = "Averages in linear light instead of display values. Leave off for HDR, which is already linear.";
-> = 0;
+> = 1;
 
 uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -869,14 +869,24 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
 
+    // A layer may only claim coverage it has samples for. `farOut` is the normalised mean of its own taps, so a
+    // layer with no surviving tap divides 0 by 1e-6 and carries a black payload - and since the two coverages and
+    // `uncovered` always sum to 1, an empty layer that still claims alpha takes that share away from the sharp
+    // frame. The pixel is then multiplied by 0 and a silhouette grows a solid black fringe, one gather texel wide:
+    // a far-CoC texel whose whole disc landed on near-blurred geometry, which is what a one-texel depth step along
+    // a rim produces. Both the initial term and the `rests` share below have to be gated, or the leftover refills
+    // the empty layer.
+    float3 farValid  = step(1e-6, farW);
+    float3 nearValid = step(1e-6, nearW);
+
     // Both layers leave premultiplied by their own coverage, so the composite can simply add them.
-    float3 aNear = v * aNearC;
-    float3 aFar  = (1.0 - aNear) * farSide;
+    float3 aNear = v * aNearC * nearValid;
+    float3 aFar  = (1.0 - aNear) * farSide * farValid;
 
     // Scaled by `own`, so an in-focus pixel keeps its sharp frame and nothing is invented for it.
     float3 rests = saturate(1.0 - aNear - aFar) * own;
-    aNear += rests * nearShare;
-    aFar  += rests * (1.0 - nearShare);
+    aNear += rests * nearShare * nearValid;
+    aFar  += rests * (1.0 - nearShare) * farValid;
 
     tex2Dstore(stFar,       int2(tid.xy), float4(farOut * aFar, dot(aFar, HC_LUMA)));
     tex2Dstore(stNear,      int2(tid.xy), float4(nearOut * aNear, dot(aNear, HC_LUMA)));

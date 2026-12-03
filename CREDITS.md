@@ -96,7 +96,8 @@ measured spectral curve, and two samples of one model differ.
 | reference | what it gave |
 |---|---|
 | haasn's deband, as JPulowski ported it to ReShade (`Deband.fx`) | the sub-LSB dither amplitude and the "fraction of one output code" convention, which the harness pins. The gradient-aware half was implemented and removed - a 16 px mean ghosted the frame; that history is in the development notes |
-| lilium, `lilium__blue_noise_dithering.fx` | the case for blue noise, and that dither strength should vary with code value. Read, not used: it needs a 512x512 asset this pack does not ship |
+| lilium, `lilium__blue_noise_dithering.fx` | the case for blue noise, and that dither strength should vary with code value. Its mask was the missing piece for a while; the pack now generates its own (below) rather than shipping someone else's |
+| Ulichney, *The void-and-cluster method for dither array generation* (1993); FFmpeg's `vf_latticepal` | the rank-ordered void-and-cluster construction behind `Textures/BlueNoiseHC512.png` - sigma 1.5 over a radius of 7 on a torus, then the three ranking phases that make the histogram exactly uniform. The mask is generated rather than taken from another pack; the generator stays in the development tree, and what ships is the mask, whose statistics the harness measures |
 
 ## Tooling and environment
 

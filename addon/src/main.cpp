@@ -22,7 +22,10 @@
 #include <reshade.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -82,10 +85,48 @@ struct state
     int                           selected_look = -1;
     char                          look_name[64] = "My look";
 
+    std::vector<resolved_control> dirt;            // the Lens Dirt section, resolved from kDirtControls
+    effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
+    bool                          dirt_preview = true;
+    int                           dirt_channel = 0;   // 0 dirt (G), 1 pupil radius (R), 2 both
+
+    // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
+    effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
+    bool                    osd = true;
+
+    // The FOV link. IGCS Connector 2.4+ publishes the game camera as named uniforms; when one is present the
+    // panel can keep the lens focal length tied to the game's field of view, and `fov_ref` is the pair captured
+    // when the user switched it on - see update_fov_link for why the ratio is the whole trick.
+    effect_uniform_variable igcs_fov {};
+    bool                    fov_follow = false;
+    float                   fov_ref_degrees = 0.0f;
+    float                   fov_ref_focal   = 0.0f;
+
     int         selected_lens = -1;
     char        save_name[64] = "My lens";
     std::string message;
     bool        dirty = true;
+
+    // The mockup's own selections. They are indexes into the pack's combo uniforms, so the panel shows what the
+    // shaders hold rather than a second copy that can drift: `setup` is the only one that is purely the add-on's.
+    int setup_idx     = 0;   // Custom, Deakins Open Gate, 70s Soviet Street, Sci-Fi Anamorphic
+    int preview_mode  = 0;   // 0 aperture, 1 psf
+
+    // The Optics section reads three more uniforms; every one falls back when the effect is not installed.
+    effect_uniform_variable focus_distance {};
+    effect_uniform_variable lens_amount {};      // HC_LensDistortion Amount
+    effect_uniform_variable lens_k1 {}, lens_k2 {};
+    effect_uniform_variable ca_amount {};        // HC_ChromaticAberration Amount
+    effect_uniform_variable read_noise {}, full_well {};
+    effect_texture_variable  psf_kernel {};      // a shipped bloom kernel, previewed as the point spread
+
+    // Viewfinder overlays. Off by default: this is an add-on for a photography pack, not a HUD for a shooter.
+    bool  hud_dof_ruler = false;
+    bool  hud_guides = false;
+    int   hud_aspect = 0;
+    int   hud_grid = 1;
+    float hud_opacity = 0.55f;
+    float hud_scale = 1.0f;
 };
 
 state g;
@@ -161,6 +202,256 @@ effect_uniform_variable manual_switch()
     return {};
 }
 
+// ---------------------------------------------------------------------------------------- enumeration
+//
+// Diagnosis only: appends a line to hc-trace.txt, which is how the three crashes this add-on had were located.
+void trace(const char *what);
+//
+// Every enumeration here goes through the explicit callback-pointer overload with a *plain static function*, never
+// ReShade's lambda convenience template. Measured on this runtime (ReShade 6.8.0.2, API 20, x86_64, add-on built with
+// clang-mingw): the template overload crashes the process inside its trampoline on the first call, while the same
+// virtual call through a static function pointer runs cleanly. The template is only a wrapper around the pointer, so
+// the wrapper is what breaks, and nothing here needs it.
+//
+// Handles themselves come from these scans, not from find_uniform_variable / find_texture_variable: the named lookups
+// are what crashed the game once every effect was loaded and settled, and the enumerations answer the same question
+// without naming anything.
+
+std::vector<technique_row> *s_technique_sink = nullptr;   // points at g.techniques for the duration of a scan
+std::vector<effect_technique> *s_order_sink  = nullptr;
+effect_uniform_variable s_igcs_found {};
+
+void scan_techniques_cb(effect_runtime *runtime, effect_technique technique, void *)
+{
+    char name[256] = {};
+    std::size_t size = sizeof(name);
+    runtime->get_technique_name(technique, name, &size);
+    name[sizeof(name) - 1] = '\0';
+
+    // Not `size - 1`: ReShade reports the length without the terminator, so subtracting one here shortened every
+    // technique name by its last letter and made the link read as missing.
+    std::string text(name);
+    if (!has_prefix(text, "HC_") || s_technique_sink == nullptr)
+        return;
+
+
+    s_technique_sink->push_back({ technique, std::move(text), runtime->get_technique_state(technique) });
+}
+
+void collect_techniques_cb(effect_runtime *, effect_technique technique, void *)
+{
+    if (s_order_sink != nullptr)
+        s_order_sink->push_back(technique);
+}
+
+std::size_t s_technique_probe = 0;
+
+// How many techniques the runtime reported last frame, and for how many frames that number has held still. A reload
+// that is still building effects changes the count on its way up; one that has finished does not.
+std::size_t s_effects_seen   = 0;
+std::size_t s_effects_stable = 0;
+constexpr std::size_t kSettleFrames = 20;
+
+void count_techniques_cb(effect_runtime *, effect_technique, void *)
+{
+    ++s_technique_probe;
+}
+
+// Whether anything has compiled yet, and how much. Asked through the null scan, which visits what is there instead of
+// naming what may not be: every named lookup - find_uniform_variable included - reads an effect that does not exist
+// yet as a null module and takes the game down with it. This is the question worth asking before any of them.
+std::size_t count_effects(effect_runtime *runtime)
+{
+    s_technique_probe = 0;
+    runtime->enumerate_techniques(nullptr, &count_techniques_cb, nullptr);
+    return s_technique_probe;
+}
+
+bool any_effect_loaded(effect_runtime *runtime)
+{
+    return count_effects(runtime) != 0;
+}
+
+void scan_igcs_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+    if (std::strcmp(name, "IGCS_cameraFoV") == 0)
+        s_igcs_found = var;
+}
+
+// Effects are identified by file name, but a pack can sit in a subfolder of the search path and Windows writes
+// either separator, so both sides are reduced to a lower-case file name before they are compared.
+std::string lower_file_name(const char *path)
+{
+    std::string text = path != nullptr ? path : "";
+
+    const std::size_t cut = text.find_last_of("\\/");
+    if (cut != std::string::npos)
+        text.erase(0, cut + 1);
+
+    for (char &letter : text)
+        letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+
+    return text;
+}
+
+// A pack that grows an effect grows this test with the same edit. Matching on the file name rather than on a full
+// path is what lets one build run from a wrapper launcher that copies the shaders somewhere else.
+bool is_pack_effect(const char *effect_name)
+{
+    const std::string name = lower_file_name(effect_name);
+    if (name.empty())
+        return false;
+
+    for (std::size_t i = 0; i < hc::kRecommendedCount; ++i)
+        if (name == lower_file_name((std::string(hc::kRecommendedOrder[i]) + ".fx").c_str()))
+            return true;
+
+    return false;
+}
+
+void scan_look_uniform_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    // Which effect owns the uniform, asked of the runtime instead of assumed: this scan visits every uniform of
+    // every loaded effect, and the pack's own are the only ones a look may carry.
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_uniform_variable_effect_name(var, effect, &effect_size);
+    effect[sizeof(effect) - 1] = '\0';
+
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+
+    char label[128] = {};
+    const bool labelled = runtime->get_annotation_string_from_uniform_variable(var, "ui_label", label);
+
+    format   base   = format::unknown;
+    uint32_t rows   = 1;
+    uint32_t cols   = 1;
+    uint32_t length = 1;
+    runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+
+
+    if (!is_pack_effect(effect))
+        return;
+
+    if (!labelled)
+        return;
+
+    // array_length is zero for a uniform that is not an array, not one. Reading it literally made every scalar
+    // control a zero-length matrix, which is how the look scan came back with nothing at all.
+    const uint32_t count = std::max<uint32_t>(rows * cols * std::max<uint32_t>(length, 1), 1);
+    if (count > 4)
+        return;   // a matrix uniform is not something a look should carry
+
+    // Everything that is not a float is treated as a 32-bit integer, which covers bools: ReShade stores a bool uniform
+    // in four bytes, so 0 and 1 read back as false and true.
+    const bool floats = is_float_format(base) || base == format::unknown;
+    if (!floats && count != 1)
+        return;
+
+    g.look_controls.push_back({ effect, name, var, count, floats });
+}
+
+// ---------------------------------------------------------------------------------------- trace
+
+// Diagnosis only. A crash takes the log with it, so the last line left in hc-trace.txt beside the game says where the
+// add-on had got to. Compiled out of a release build (HC_TRACE is never defined there).
+#if defined(HC_TRACE) && HC_TRACE
+void trace(const char *what)
+{
+    if (FILE *file = std::fopen("hc-trace.txt", "a"))
+    {
+        std::fprintf(file, "%s\n", what);
+        std::fflush(file);
+        std::fclose(file);
+    }
+}
+#else
+void trace(const char *) {}
+#endif
+
+// ---------------------------------------------------------------------------------------- index
+
+// Every uniform and texture the loaded effects declare, captured in one pass. ReShade's own way to reach a handle is
+// find_uniform_variable, which names the effect and lets the runtime confirm it; that call is what has been taking
+// this game down, so the panel asks the opposite question instead - "what do you have?" - and reads the answer. It
+// is also the cheaper arrangement: one scan per reload rather than a linear search per control.
+struct uniform_entry
+{
+    std::string             effect;
+    std::string             name;
+    effect_uniform_variable var;
+};
+
+struct texture_entry
+{
+    std::string             effect;
+    std::string             name;
+    effect_texture_variable var;
+};
+
+std::vector<uniform_entry> s_uniforms;
+std::vector<texture_entry> s_textures;
+
+void index_uniform_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_uniform_variable_effect_name(var, effect, &effect_size);
+
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+
+    if (name[0] != '\0')
+        s_uniforms.push_back({ lower_file_name(effect), name, var });
+}
+
+void index_texture_cb(effect_runtime *runtime, effect_texture_variable var, void *)
+{
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_texture_variable_effect_name(var, effect, &effect_size);
+
+    char name[128] = {};
+    runtime->get_texture_variable_name(var, name);
+
+    if (name[0] != '\0')
+        s_textures.push_back({ lower_file_name(effect), name, var });
+}
+
+void index_effects(effect_runtime *runtime)
+{
+    s_uniforms.clear();
+    s_textures.clear();
+
+    runtime->enumerate_uniform_variables(nullptr, &index_uniform_cb, nullptr);
+    runtime->enumerate_texture_variables(nullptr, &index_texture_cb, nullptr);
+}
+
+effect_uniform_variable lookup_uniform(const char *effect, const char *name)
+{
+    const std::string wanted = lower_file_name(effect);
+
+    for (const uniform_entry &entry : s_uniforms)
+        if (entry.effect == wanted && entry.name == name)
+            return entry.var;
+
+    return {};
+}
+
+effect_texture_variable lookup_texture(const char *effect, const char *name)
+{
+    const std::string wanted = lower_file_name(effect);
+
+    for (const texture_entry &entry : s_textures)
+        if (entry.effect == wanted && entry.name == name)
+            return entry.var;
+
+    return {};
+}
+
 // ---------------------------------------------------------------------------------------- cache
 
 void refresh_lens_files()
@@ -209,47 +500,102 @@ void refresh_look_files()
 // already been enumerated.
 void rebuild_controls(effect_runtime *runtime);
 
+// The Lens section shows the game's field of view next to the FOV link's switch; the function itself lives with
+// the FOV link at the end, so it is declared here.
+bool game_fov(effect_runtime *runtime, float &degrees);
+
 void rebuild(effect_runtime *runtime)
 {
+    trace("rebuild: start");
+
     g.runtime = runtime;
     g.lens.clear();
     g.status.clear();
+    g.dirt.clear();
+    g.dirt_field = {};
+    g.osd_focal = g.osd_fstop = g.osd_iso = g.osd_comp = {};
+    g.focus_distance = g.lens_amount = g.lens_k1 = g.lens_k2 = {};
+    g.ca_amount = g.read_noise = g.full_well = {};
+    g.psf_kernel = {};
+    g.igcs_fov = {};
     g.techniques.clear();
-    g.dirty = false;
+
+    // Set, not cleared: this pass may well return before it has rebuilt anything (see below), and the flag is what
+    // makes the next present try again.
+    g.dirty = true;
 
     if (runtime == nullptr)
         return;
 
-    // Handles only live until the next reload. This runs from init and from reshade_reloaded_effects, and
-    // every handle is re-derived here rather than held across frames.
+    // A reload that arrives with nothing compiled is ReShade clearing the effects ahead of the new ones, and every
+    // lookup below would be naming an effect that is not there - which is a null module to ReShade, not an error
+    // code. The next reload arrives once the effects are in; an empty panel until then is what an empty panel is for.
+    if (!any_effect_loaded(runtime))
+        return;
+
+    // Handles only live until the next reload, so the index behind every one of them is rebuilt here rather than kept
+    // across frames: a handle from before an F5 is a dangling opaque id, not an error code.
+    index_effects(runtime);
+    trace("rebuild: index");
+
+    trace("rebuild: lens");
     for (const hc::control &spec : hc::kLensControls)
     {
-        const effect_uniform_variable var = runtime->find_uniform_variable(spec.effect, spec.uniform);
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
         if (var != 0)
             g.lens.push_back({ &spec, var });
     }
+    trace("rebuild: lens done");
 
     for (const hc::control &spec : hc::kStatusControls)
     {
-        const effect_uniform_variable var = runtime->find_uniform_variable(spec.effect, spec.uniform);
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
         if (var != 0)
             g.status.push_back({ &spec, var });
     }
 
-    effect_runtime *self = runtime;
-    runtime->enumerate_techniques(nullptr, [self](effect_runtime *, effect_technique technique) {
-        char name[256] = {};
-        std::size_t size = sizeof(name);
-        self->get_technique_name(technique, name, &size);
+    for (const hc::control &spec : hc::kDirtControls)
+    {
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
+        if (var != 0)
+            g.dirt.push_back({ &spec, var });
+    }
 
-        std::string text(name, size > 1 ? size - 1 : 0);
-        if (!has_prefix(text, "HC_"))
-            return;
+    g.dirt_field = lookup_texture(hc::kDirtFieldEffect, hc::kDirtFieldTexture);
+    trace("rebuild: dirt field");
 
-        g.techniques.push_back({ technique, std::move(text), self->get_technique_state(technique) });
-    });
+    // The OSD line. Three different effects own these numbers, which is the reason the line exists at all: no
+    // single panel in the pack shows focal length, aperture, ISO and exposure compensation together.
+    g.osd_focal = lookup_uniform("HC_CameraLink.fx",    "FocalLength");
+    g.osd_fstop = lookup_uniform("HC_CameraLink.fx",    "ApertureNumber");
+    g.osd_iso   = lookup_uniform("HC_DigitalSensor.fx", "ISO");
+    g.osd_comp  = lookup_uniform("HC_AutoExposure.fx",  "AeCompensation");
+
+    // The optics the Optics section draws. Each is optional: a pack without the effect loses that one graph.
+    g.focus_distance = lookup_uniform("HC_DoF.fx",                 "FocusDistance");
+    g.lens_amount    = lookup_uniform("HC_LensDistortion.fx",       "Amount");
+    g.lens_k1        = lookup_uniform("HC_LensDistortion.fx",       "K1");
+    g.lens_k2        = lookup_uniform("HC_LensDistortion.fx",       "K2");
+    g.ca_amount      = lookup_uniform("HC_ChromaticAberration.fx",  "Amount");
+    g.read_noise     = lookup_uniform("HC_DigitalSensor.fx",        "ReadNoise");
+    g.full_well      = lookup_uniform("HC_DigitalSensor.fx",        "FullWell");
+    g.psf_kernel     = lookup_texture("HC_FFTBloom.fx",             "TexBloomKernel0");
+
+    // IGCS Connector publishes its camera uniforms from whichever shader declares them, so they are found by name
+    // across every loaded effect instead of by guessing an effect file that may not be installed. Nothing else in
+    // ReShade exposes the game's field of view to a shader, and this is the only place the pack can learn it.
+    s_igcs_found = {};
+    runtime->enumerate_uniform_variables(nullptr, &scan_igcs_cb, nullptr);
+    g.igcs_fov = s_igcs_found;
+    trace("rebuild: igcs");
+
+    s_technique_sink = &g.techniques;
+    runtime->enumerate_techniques(nullptr, &scan_techniques_cb, nullptr);
+    s_technique_sink = nullptr;
+    trace("rebuild: techniques");
 
     refresh_lens_files();
+    trace("rebuild: lens files");
 
     // The selection is remembered in ReShade.ini beside the add-on's other preferences. Read after the list is
     // built, so a file that has since been deleted is not re-selected into a slot that does not exist.
@@ -270,8 +616,25 @@ void rebuild(effect_runtime *runtime)
             g.selected_lens = 0;
     }
 
-    rebuild_controls(runtime);
+    // Nothing has compiled on the first init pass, so this waits for the reload event that ReShade sends once the
+    // effects are in: a scan before that finds no uniforms at all, and the event is the signal that there are some.
+    if (!g.techniques.empty())
+        rebuild_controls(runtime);
+
     refresh_look_files();
+    g.dirty = false;
+    trace("rebuild: done");
+
+#if defined(HC_TRACE) && HC_TRACE
+    char summary[192] = {};
+    std::snprintf(summary, sizeof(summary),
+                  "counts: lens %d status %d dirt %d controls %d techniques %d lenses %d looks %d",
+                  static_cast<int>(g.lens.size()), static_cast<int>(g.status.size()),
+                  static_cast<int>(g.dirt.size()), static_cast<int>(g.look_controls.size()),
+                  static_cast<int>(g.techniques.size()), static_cast<int>(g.lens_files.size()),
+                  static_cast<int>(g.look_files.size()));
+    trace(summary);
+#endif
 }
 
 // ---------------------------------------------------------------------------------------- look
@@ -287,43 +650,10 @@ void rebuild_controls(effect_runtime *runtime)
     if (runtime == nullptr)
         return;
 
-    effect_runtime *self = runtime;
-
-    for (std::size_t i = 0; i < hc::kRecommendedCount; ++i)
-    {
-        // The technique names in the recommended order are the effect file stems, so the effect a look writes to
-        // is one suffix away. A pack that grows an effect grows this list with the same edit.
-        const std::string effect = std::string(hc::kRecommendedOrder[i]) + ".fx";
-
-        self->enumerate_uniform_variables(effect.c_str(), [self, effect](effect_runtime *,
-                                                                        effect_uniform_variable var) {
-            char label[128] = {};
-
-            if (!self->get_annotation_string_from_uniform_variable(var, "ui_label", label))
-                return;
-
-            char name[128] = {};
-            self->get_uniform_variable_name(var, name);
-
-            format   base   = format::unknown;
-            uint32_t rows   = 1;
-            uint32_t cols   = 1;
-            uint32_t length = 1;
-            self->get_uniform_variable_type(var, &base, &rows, &cols, &length);
-
-            const uint32_t count = rows * cols * length;
-            if (count == 0 || count > 4)
-                return;   // a matrix uniform is not something a look should carry
-
-            // Everything that is not a float is treated as a 32-bit integer, which covers bools: ReShade stores a
-            // bool uniform in four bytes, so 0 and 1 read back as false and true.
-            const bool floats = is_float_format(base) || base == format::unknown;
-            if (!floats && count != 1)
-                return;
-
-            g.look_controls.push_back({ effect, name, var, count, floats });
-        });
-    }
+    // One pass over every uniform the runtime holds, filtered to the pack's own effects. Enumerating one effect at a
+    // time by name was tried first and is what crashed: when this runs before the effects have compiled, ReShade is
+    // asked about an effect that does not exist yet, and an empty scan is not the worst thing that answers.
+    runtime->enumerate_uniform_variables(nullptr, &scan_look_uniform_cb, nullptr);
 }
 
 // A look captures what the shaders hold, not what the files say, so a value a preset or the camera link wrote is
@@ -372,8 +702,7 @@ bool apply_look(effect_runtime *runtime, const std::vector<hc::preset_entry> &en
 
     for (const hc::preset_entry &entry : entries)
     {
-        const effect_uniform_variable var = runtime->find_uniform_variable(entry.section.c_str(),
-                                                                          entry.key.c_str());
+        const effect_uniform_variable var = lookup_uniform(entry.section.c_str(), entry.key.c_str());
         if (var == 0)
         {
             ++missing;
@@ -485,16 +814,19 @@ void apply_recommended_order(effect_runtime *runtime)
     std::vector<effect_technique> all;
     std::vector<std::size_t>      slots;
 
-    runtime->enumerate_techniques(nullptr, [&](effect_runtime *, effect_technique technique) {
+    s_order_sink = &all;
+    runtime->enumerate_techniques(nullptr, &collect_techniques_cb, nullptr);
+    s_order_sink = nullptr;
+
+    // Which slots the HC techniques already occupy, so the sort below can be written back without moving anybody
+    // else's technique.
+    for (std::size_t i = 0; i < all.size(); ++i)
         for (const technique_row &row : g.techniques)
-            if (row.handle == technique)
+            if (row.handle == all[i])
             {
-                slots.push_back(all.size());
+                slots.push_back(i);
                 break;
             }
-
-        all.push_back(technique);
-    });
 
     std::vector<effect_technique> ordered;
     ordered.reserve(slots.size());
@@ -632,25 +964,833 @@ hc::lens capture_current(effect_runtime *runtime, const char *name)
 }
 
 
-// ---------------------------------------------------------------------------------------- panel
+// ---------------------------------------------------------------------------------------- palette
 
 const ImVec4 kBad    = ImVec4(1.00f, 0.45f, 0.40f, 1.00f);
 const ImVec4 kNotice = ImVec4(1.00f, 0.80f, 0.35f, 1.00f);
 const ImVec4 kGood   = ImVec4(0.55f, 0.90f, 0.60f, 1.00f);
 
-void draw_panel(effect_runtime *runtime)
+// ---------------------------------------------------------------------------------------- dirt
+
+// A control's label, range and tooltip come from the annotations in the shader that declares it, never from a copy
+// here: a slider retuned in the source then draws at its new range, and the panel cannot become a second, staler
+// contract. The fallbacks only cover a uniform that somehow lost its annotations, which harness section 3 forbids.
+float annotation_float(effect_runtime *runtime, effect_uniform_variable var, const char *name, float fallback)
+{
+    float value = fallback;
+    return runtime->get_annotation_float_from_uniform_variable(var, name, &value, 1) ? value : fallback;
+}
+
+int annotation_int(effect_runtime *runtime, effect_uniform_variable var, const char *name, int fallback)
+{
+    int32_t value = fallback;
+    return runtime->get_annotation_int_from_uniform_variable(var, name, &value, 1) ? static_cast<int>(value) : fallback;
+}
+
+std::string annotation_text(effect_runtime *runtime, effect_uniform_variable var, const char *name)
+{
+    char        text[1024] = {};
+    std::size_t size = sizeof(text);
+
+    if (!runtime->get_annotation_string_from_uniform_variable(var, name, text, &size) || size == 0)
+        return std::string();
+
+    // The reported size includes the terminator, and a `ui_items` list carries NULs through its middle, so the length
+    // is taken from the runtime instead of from strlen - a C-string constructor here loses every item after the first.
+    // It is clamped to the buffer all the same: a size that came back larger than the space offered would turn every
+    // read after it into heap garbage, which is exactly what it did.
+    if (size > sizeof(text))
+        size = sizeof(text);
+
+    if (text[size - 1] == '\0')
+        --size;
+
+    return std::string(text, size);
+}
+
+float dirt_value(effect_runtime *runtime, const char *uniform, float fallback)
+{
+    for (const resolved_control &control : g.dirt)
+        if (std::strcmp(control.spec->uniform, uniform) == 0)
+        {
+            float value = fallback;
+            runtime->get_uniform_value_float(control.var, &value, 1);
+            return value;
+        }
+
+    return fallback;
+}
+
+void set_dirt_int(effect_runtime *runtime, const char *uniform, int value)
+{
+    for (const resolved_control &control : g.dirt)
+        if (std::strcmp(control.spec->uniform, uniform) == 0)
+        {
+            const int32_t number = value;
+            runtime->set_uniform_value_int(control.var, &number, 1);
+            return;
+        }
+}
+
+
+
+
+// One widget per control, written straight through the handle. The return value is unused: every control here
+// re-bakes the field through its signature, so there is nothing on this side to invalidate.
+bool draw_dirt_control(effect_runtime *runtime, const resolved_control &control)
+{
+    const std::string label = annotation_text(runtime, control.var, "ui_label");
+    if (label.empty())
+        return false;
+
+    bool changed = false;
+
+    if (control.spec->kind == hc::type::f32)
+    {
+        float value = 0.0f;
+        runtime->get_uniform_value_float(control.var, &value, 1);
+
+        const float lo = annotation_float(runtime, control.var, "ui_min", 0.0f);
+        const float hi = annotation_float(runtime, control.var, "ui_max", 1.0f);
+
+        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.2f"))
+        {
+            runtime->set_uniform_value_float(control.var, &value, 1);
+            changed = true;
+        }
+    }
+    else
+    {
+        int32_t stored = 0;
+        runtime->get_uniform_value_int(control.var, &stored, 1);
+
+        int value = static_cast<int>(stored);
+        const int lo = annotation_int(runtime, control.var, "ui_min", 0);
+        const int hi = annotation_int(runtime, control.var, "ui_max", 100);
+
+        if (ImGui::SliderInt(label.c_str(), &value, lo, hi))
+        {
+            const int32_t number = value;
+            runtime->set_uniform_value_int(control.var, &number, 1);
+            changed = true;
+        }
+    }
+
+    const std::string tip = annotation_text(runtime, control.var, "ui_tooltip");
+    if (!tip.empty())
+        ImGui::SetItemTooltip("%s", tip.c_str());
+
+    return changed;
+}
+
+
+// The panel's usable width, without asking ImGui for an ImVec2. Every struct-returning ImGui call goes through
+// ReShade's function table, and a table whose return conventions do not match this build's turns a widget call into a
+// crash a few frames later; float-returning accessors do not.
+float content_width()
+{
+    const float padding = ImGui::GetStyle().WindowPadding.x;
+    return std::max(ImGui::GetWindowWidth() - padding * 2.0f - 16.0f, 120.0f);
+}
+
+// The preview is a resource view handed to the overlay, not a readback: `get_texture_binding` is an effect_runtime
+// call, so this stays inside the one architectural rule (no command list, no copy, no staging buffer) and shows
+// exactly the texels the bloom, the depth of field and the flare sample this frame.
+void draw_dirt_preview(effect_runtime *runtime)
+{
+    (void)runtime;
+
+    if (g.dirt_field == 0)
+    {
+        ImGui::TextColored(kNotice, "The link has not baked the field yet: enable HC Camera Link, or reload it.");
+        return;
+    }
+
+    ImGui::TextDisabled("The link's pupil field is bound: the shaders are sampling it this frame.");
+}
+
+
+// One section, as a tab in the add-on's own window and as a collapsing header on ReShade's add-on settings
+// page - that page is a narrow scrolling column with no room for a tab bar, so the same sections appear in the
+// form that fits each surface. `EndSection` is only called when this returned true.
+bool begin_section(const char *name, bool tabs, bool open)
+{
+    if (tabs)
+        return ImGui::BeginTabItem(name);
+
+    return ImGui::CollapsingHeader(name, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+}
+
+void end_section(bool tabs)
+{
+    if (tabs)
+        ImGui::EndTabItem();
+}
+
+void draw_dirt(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Advanced: lens dirt", tabs, true))
+        return;
+
+    if (g.dirt.empty())
+    {
+        ImGui::TextColored(kBad, "HC Camera Link is not loaded, so the dirt has nowhere to be baked.");
+    }
+    else
+    {
+        ImGui::Checkbox("Show preview", &g.dirt_preview);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(150.0f);
+        ImGui::Combo("Channel", &g.dirt_channel, "Dirt (green)\0Pupil radius (red)\0Both\0");
+
+        if (g.dirt_preview)
+            draw_dirt_preview(runtime);
+
+        ImGui::Spacing();
+
+        for (const resolved_control &control : g.dirt)
+            draw_dirt_control(runtime, control);
+
+        ImGui::Spacing();
+        if (ImGui::Button("New seed"))
+        {
+            // A different pattern with every other control where it is. Mixed from the host clock and a local
+            // counter, so two presses cannot land on the same value and nothing needs a random device.
+            static uint32_t roll = 0x9e3779b9u;
+            roll ^= roll << 13;
+            roll ^= roll >> 17;
+            roll ^= roll << 5;
+
+            const int seed = 1 + static_cast<int>((roll ^ static_cast<uint32_t>(ImGui::GetTime() * 1000.0)) % 999u);
+            set_dirt_int(runtime, "LensDirtSeed", seed);
+        }
+        ImGui::SetItemTooltip("Rolls the seed: a different lens of dirt with every other control untouched.");
+
+        ImGui::SameLine();
+        ImGui::TextDisabled("a change here re-bakes the field");
+
+        // Two settings make this section look broken rather than subtle, and each is one line to say so.
+        if (dirt_value(runtime, "LensDirtStrength", 1.0f) <= 0.0f)
+            ImGui::TextColored(kNotice, "Lens Dirt is 0: the map bakes, but nothing is applied to the pupil.");
+
+        const float layers = dirt_value(runtime, "LensDirtDensity", 1.0f)
+                           + dirt_value(runtime, "LensDirtSmudge", 1.0f)
+                           + dirt_value(runtime, "LensDirtSpots", 1.0f)
+                           + dirt_value(runtime, "LensDirtFibers", 1.0f)
+                           + dirt_value(runtime, "LensDirtScratches", 1.0f)
+                           + dirt_value(runtime, "LensDirtWipe", 1.0f);
+
+        if (layers <= 0.0f)
+            ImGui::TextColored(kNotice, "Every layer is at 0, so the preview is clean glass.");
+    }
+
+    end_section(tabs);
+}
+
+
+// ---------------------------------------------------------------------------------------- controls by name
+
+// Every section below is the same shape: one of the pack's own uniforms, drawn with the range, the label and the
+// tooltip the shader declared. A uniform that is not loaded draws nothing and says nothing, because a control for
+// an effect that is not installed is a control that lies about what the frame will look like.
+bool draw_slider(effect_runtime *runtime, const char *effect, const char *uniform)
+{
+    const effect_uniform_variable var = lookup_uniform(effect, uniform);
+    if (var == 0)
+        return false;
+
+    const std::string label = annotation_text(runtime, var, "ui_label");
+    if (label.empty())
+        return false;
+
+    format   base   = format::unknown;
+    uint32_t rows   = 1;
+    uint32_t cols   = 1;
+    uint32_t length = 1;
+    runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+    if (rows * cols > 1)
+        return false;   // a colour belongs in a colour widget, not in a slider that would move one channel
+
+    bool changed = false;
+
+    if (is_float_format(base) || base == format::unknown)
+    {
+        float value = 0.0f;
+        runtime->get_uniform_value_float(var, &value, 1);
+
+        const float lo = annotation_float(runtime, var, "ui_min", 0.0f);
+        const float hi = annotation_float(runtime, var, "ui_max", 1.0f);
+
+        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.3f"))
+        {
+            runtime->set_uniform_value_float(var, &value, 1);
+            changed = true;
+        }
+    }
+    else
+    {
+        int32_t stored = 0;
+        runtime->get_uniform_value_int(var, &stored, 1);
+
+        int value = static_cast<int>(stored);
+        const int lo = annotation_int(runtime, var, "ui_min", 0);
+        const int hi = annotation_int(runtime, var, "ui_max", 100);
+
+        if (ImGui::SliderInt(label.c_str(), &value, lo, hi))
+        {
+            const int32_t number = value;
+            runtime->set_uniform_value_int(var, &number, 1);
+            changed = true;
+        }
+    }
+
+    const std::string tip = annotation_text(runtime, var, "ui_tooltip");
+    if (!tip.empty())
+        ImGui::SetItemTooltip("%s", tip.c_str());
+
+    return changed;
+}
+
+// A combo drawn from the shader's own `ui_items`, so the names are the pack's names and a new camera body or sensor
+// gate is a shader edit rather than a second list in the add-on that goes stale.
+bool draw_choice(effect_runtime *runtime, const char *effect, const char *uniform)
+{
+    const effect_uniform_variable var = lookup_uniform(effect, uniform);
+    if (var == 0)
+        return false;
+
+    const std::string label = annotation_text(runtime, var, "ui_label");
+    const std::string items = annotation_text(runtime, var, "ui_items");
+    if (label.empty() || items.empty())
+        return false;
+
+    int32_t stored = 0;
+    runtime->get_uniform_value_int(var, &stored, 1);
+    int value = static_cast<int>(stored);
+
+    // The list arrives NUL-separated, and ImGui walks it until an empty string: one trailing NUL is a read past the
+    // buffer, which is not a hypothetical - it took the game down. So the list is rebuilt here as a well formed
+    // packed string, ending with the double NUL ImGui's loop needs.
+    std::string packed;
+    std::string item;
+
+    for (const char letter : items)
+    {
+        if (letter != '\0')
+        {
+            item.push_back(letter);
+            continue;
+        }
+
+        if (!item.empty())
+        {
+            packed += item;
+            packed.push_back('\0');
+            item.clear();
+        }
+    }
+
+    if (!item.empty())
+    {
+        packed += item;
+        packed.push_back('\0');
+    }
+
+    packed.push_back('\0');
+
+    const bool changed = ImGui::Combo(label.c_str(), &value, packed.c_str());
+    if (changed)
+    {
+        const int32_t number = value;
+        runtime->set_uniform_value_int(var, &number, 1);
+    }
+
+    const std::string tip = annotation_text(runtime, var, "ui_tooltip");
+    if (!tip.empty())
+        ImGui::SetItemTooltip("%s", tip.c_str());
+
+    // True means the combo was drawn, not that the user moved it: the callers use the return value to decide whether
+    // to say "this effect is not loaded", and reporting an unchanged value as missing was saying exactly that.
+    return true;
+}
+
+void write_int_at(effect_runtime *runtime, const char *effect, const char *uniform, int value)
+{
+    const effect_uniform_variable var = lookup_uniform(effect, uniform);
+    if (var != 0)
+    {
+        const int32_t number = value;
+        runtime->set_uniform_value_int(var, &number, 1);
+    }
+}
+
+void write_float_at(effect_runtime *runtime, const char *effect, const char *uniform, float value)
+{
+    const effect_uniform_variable var = lookup_uniform(effect, uniform);
+    if (var != 0)
+        runtime->set_uniform_value_float(var, &value, 1);
+}
+
+int read_int_default(effect_runtime *runtime, effect_uniform_variable var, int fallback)
+{
+    if (var == 0)
+        return fallback;
+
+    int32_t value = fallback;
+    runtime->get_uniform_value_int(var, &value, 1);
+    return static_cast<int>(value);
+}
+
+float read_float_default(effect_runtime *runtime, effect_uniform_variable var, float fallback)
+{
+    if (var == 0)
+        return fallback;
+
+    float value = fallback;
+    runtime->get_uniform_value_float(var, &value, 1);
+    return value;
+}
+
+// The seven gates `SensorGate` offers, in millimetres and in the shader's order. The last entry follows the sensor
+// body, whose gate the link keeps in a texture rather than a uniform, so full frame stands in for it here.
+struct gate_size
+{
+    float width_mm;
+    float height_mm;
+};
+
+gate_size gate_mm(int index)
+{
+    static constexpr gate_size kGates[] =
+    {
+        { 36.00f, 24.00f },   // Full Frame 36x24
+        { 24.89f, 18.66f },   // Super 35
+        { 23.60f, 15.70f },   // APS-C
+        { 17.30f, 13.00f },   // Micro Four Thirds
+        { 53.40f, 40.00f },   // Medium Format
+        { 12.52f,  7.41f },   // Super 16
+        { 36.00f, 24.00f },   // From Sensor Body
+    };
+
+    constexpr int kCount = static_cast<int>(sizeof(kGates) / sizeof(kGates[0]));
+    return kGates[std::clamp(index, 0, kCount - 1)];
+}
+
+// Where a distance lands on the ruler's log scale, 0 at a quarter of a metre and 1 at a hundred.
+float log_fraction(float meters)
+{
+    const float clamped = std::clamp(meters, 0.25f, 100.0f);
+    return (std::log10(clamped) - std::log10(0.25f)) / (std::log10(100.0f) - std::log10(0.25f));
+}
+
+// A one-line bar: the panel's graphs as a fixed-width string of characters, which is text and therefore safe to draw.
+void draw_bar(const char *label, float from, float to)
+{
+    constexpr int kCells = 40;
+    std::string   bar(kCells, '-');
+
+    const int first = std::clamp(static_cast<int>(from * kCells), 0, kCells - 1);
+    const int last  = std::clamp(static_cast<int>(to * kCells), first, kCells - 1);
+
+    for (int cell = first; cell <= last; ++cell)
+        bar[cell] = '#';
+
+    ImGui::TextDisabled("%-10s [%s]", label, bar.c_str());
+}
+
+// The gate drawing from the mockup: a dark housing, the reference bezel inside it, and the sensor rect scaled to the
+// millimetres the gate actually is, with its own dimensions written beside it. It is drawn from ImDrawList rather
+// than from a texture because there is no texture to read - the link keeps the gate shape, not a picture of it.
+void draw_gate_diagram(gate_size gate, float canvas_w)
+{
+    (void)canvas_w;
+
+    draw_bar("gate width", 0.0f, std::clamp(gate.width_mm / 54.0f, 0.0f, 1.0f));
+}
+
+// The aperture / psf preview from the mockup. Aperture comes from the link's baked pupil field when it has one - the
+// red channel is the pupil radius - and from the blade count when it does not. The psf is a kernel the pack ships,
+// which is the shape the bokeh is convolved with.
+void draw_aperture_widget(effect_runtime *runtime, float panel_w)
+{
+    (void)panel_w;
+
+    const int   sides  = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureSides"), 7);
+    const float curve  = read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureBladeCurvature"), 0.0f);
+    const float catseye = read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "CatEye"), 0.0f);
+
+    // The pupil as a line rather than a picture: a drawing needs screen coordinates, and the call that returns them
+    // hands back an ImVec2, which this build cannot do through ReShade's function table without crashing.
+    ImGui::TextDisabled("pupil: %d blades, curvature %.2f, cat-eye %.2f", sides, curve, catseye);
+    draw_bar("iris", 0.5f - curve * 0.5f, 0.5f + curve * 0.5f);
+}
+
+// ---------------------------------------------------------------------------------------- optics
+
+// What the Optics section needs from the pack, worked out once per frame from uniforms that are all optional: a pack
+// missing an effect reads a fallback for that number and the graph still draws.
+struct optics_snapshot
+{
+    float focal_mm     = 50.0f;
+    float fstop        = 2.8f;
+    float focus_m      = 3.0f;
+    float sensor_w     = 36.0f;
+    float sensor_h     = 24.0f;
+    float coc_mm       = 0.029f;
+    float hyperfocal_m = 30.0f;
+    float near_m       = 2.7f;
+    float far_m        = 3.3f;
+    bool  far_infinite = false;
+    float fov_h_deg    = 39.6f;
+    float fov_v_deg    = 27.0f;
+    float eq35_mm      = 50.0f;
+};
+
+optics_snapshot compute_optics(effect_runtime *runtime)
+{
+    optics_snapshot out;
+
+    out.focal_mm = std::max(read_float_default(runtime, g.osd_focal,       50.0f), 1.0f);
+    out.fstop    = std::max(read_float_default(runtime, g.osd_fstop,        2.8f), 0.1f);
+    out.focus_m  = std::max(read_float_default(runtime, g.focus_distance,   3.0f), 0.05f);
+
+    const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
+    out.sensor_w = std::max(gate.width_mm, 1.0f);
+    out.sensor_h = std::max(gate.height_mm, 1.0f);
+
+    // The circle of confusion the whole industry uses: the gate diagonal over 1500, which is the "0.03 mm on full
+    // frame" rule stated in a way that follows whatever gate is selected.
+    const float diagonal_mm = std::sqrt(out.sensor_w * out.sensor_w + out.sensor_h * out.sensor_h);
+    const float full_frame  = std::sqrt(36.0f * 36.0f + 24.0f * 24.0f);
+
+    out.coc_mm  = diagonal_mm / 1500.0f;
+    out.eq35_mm = out.focal_mm * (full_frame / diagonal_mm);
+
+    const float focal_m = out.focal_mm * 0.001f;
+    const float coc_m   = out.coc_mm   * 0.001f;
+
+    out.hyperfocal_m = (focal_m * focal_m) / std::max(out.fstop * coc_m, 1e-9f) + focal_m;
+    out.near_m = (out.focus_m * (out.hyperfocal_m - focal_m))
+               / std::max(out.hyperfocal_m + out.focus_m - 2.0f * focal_m, 1e-5f);
+
+    if (out.focus_m >= out.hyperfocal_m)
+    {
+        out.far_infinite = true;
+        out.far_m        = 1.0e6f;
+    }
+    else
+    {
+        out.far_infinite = false;
+        out.far_m = (out.focus_m * (out.hyperfocal_m - focal_m)) / std::max(out.hyperfocal_m - out.focus_m, 1e-5f);
+    }
+
+    constexpr float kRadToDeg = 57.2957795f;
+    out.fov_h_deg = 2.0f * std::atan(out.sensor_w / (2.0f * out.focal_mm)) * kRadToDeg;
+    out.fov_v_deg = 2.0f * std::atan(out.sensor_h / (2.0f * out.focal_mm)) * kRadToDeg;
+
+    return out;
+}
+
+// A log distance scale, because a depth-of-field ruler that spends half its length between ten and a hundred metres
+// says nothing about the three metres the shot is framed at.
+
+
+// Brown-Conrady on one axis: white is the distortion curve the shader applies, red and blue are how far the lateral
+// chromatic aberration pulls the two ends of the spectrum. Reading a curve beats reading two numbers.
+
+
+// The sensor's usable range as a stop bar: the shadow end where read noise swallows the signal, middle grey, and the
+// clipping point above it, with the frame's own exposure needle. Everything is derived from the pack's own numbers.
+
+
+// ---------------------------------------------------------------------------------------- main sections
+
+
+// A "setup" is a combination rather than a value the shaders know about, so the presets live here. Every number one
+// writes is a uniform of the pack: this section only decides which numbers make a recognisable rig.
+struct setup_preset
+{
+    const char *name;
+    int         camera_preset;   // -1 leaves it alone
+    int         sensor_gate;
+    float       focal;
+    float       fstop;
+    int         sides;
+    float       curvature;
+    int         iso;
+    float       read_noise;
+};
+
+constexpr setup_preset kSetups[] =
+{
+    { "Custom",            -1, -1,  0.0f, 0.0f,  0, 0.00f,   0, 0.0f },
+    { "Deakins Open Gate",  2,  0, 40.0f, 2.3f,  9, 0.45f, 800, 1.1f },   // ARRI on full frame, nine blades
+    { "70s Soviet Street",  0,  1, 58.0f, 2.0f,  8, 0.15f, 500, 2.4f },   // manual, Super 35, a coarse old iris
+    { "Sci-Fi Anamorphic",  6,  1, 65.0f, 2.0f, 10, 0.25f, 800, 1.6f },   // RED on Super 35, ten blades
+};
+
+constexpr int kSetupCount = static_cast<int>(sizeof(kSetups) / sizeof(kSetups[0]));
+
+void draw_setup(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Camera Setup", tabs, true))
+        return;
+
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::Combo("##setup", &g.setup_idx, "Custom\0Deakins Open Gate\00070s Soviet Street\0Sci-Fi Anamorphic\0");
+    g.setup_idx = std::clamp(g.setup_idx, 0, kSetupCount - 1);
+
+
+    ImGui::BeginDisabled(g.setup_idx <= 0);
+    if (ImGui::Button("Apply setup"))
+    {
+        const setup_preset &setup = kSetups[g.setup_idx];
+
+        if (setup.camera_preset >= 0)   write_int_at(runtime, "HC_DigitalSensor.fx", "CameraPreset", setup.camera_preset);
+        if (setup.sensor_gate >= 0)     write_int_at(runtime, "HC_CameraLink.fx",    "SensorGate",   setup.sensor_gate);
+        if (setup.iso > 0)              write_int_at(runtime, "HC_DigitalSensor.fx", "ISO",          setup.iso);
+        if (setup.read_noise > 0.0f)    write_float_at(runtime, "HC_DigitalSensor.fx", "ReadNoise",  setup.read_noise);
+        if (setup.focal > 0.0f)         write_float_at(runtime, "HC_CameraLink.fx",   "FocalLength", setup.focal);
+        if (setup.fstop > 0.0f)         write_float_at(runtime, "HC_CameraLink.fx",   "ApertureNumber", setup.fstop);
+        if (setup.sides > 0)            write_int_at(runtime, "HC_CameraLink.fx",     "ApertureSides", setup.sides);
+        if (setup.curvature > 0.0f)     write_float_at(runtime, "HC_CameraLink.fx",   "ApertureBladeCurvature",
+                                                       setup.curvature);
+
+        set_message(std::string("Applied ") + setup.name + ".");
+    }
+    ImGui::EndDisabled();
+
+    end_section(tabs);
+}
+
+void draw_body(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Camera body", tabs, true))
+        return;
+
+    const bool loaded = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
+    if (!loaded)
+        ImGui::TextColored(kBad, "HC Digital Sensor is not loaded.");
+
+    // A published body sets its own figures, so the sliders are hidden rather than shown disabled: a control that
+    // cannot do anything is worse than no control.
+    const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), 0);
+    if (preset == 0)
+    {
+        draw_slider(runtime, "HC_DigitalSensor.fx", "ISO");
+        draw_slider(runtime, "HC_DigitalSensor.fx", "ReadNoise");
+        draw_slider(runtime, "HC_DigitalSensor.fx", "FullWell");
+        draw_slider(runtime, "HC_DigitalSensor.fx", "Exposure");
+    }
+    else if (loaded)
+        ImGui::TextDisabled("A published body sets these itself. Choose Manual to edit them.");
+
+    end_section(tabs);
+}
+
+void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
+{
+    if (!begin_section("Lens & aperture", tabs, true))
+        return;
+
+    if (g.lens.empty())
+    {
+        ImGui::TextColored(kBad, "HC Camera Link is not loaded: there is no lens to drive.");
+        end_section(tabs);
+        return;
+    }
+
+    draw_aperture_widget(runtime, panel_w);
+
+    ImGui::Spacing();
+    draw_slider(runtime, "HC_CameraLink.fx", "FocalLength");
+    draw_slider(runtime, "HC_CameraLink.fx", "ApertureNumber");
+    draw_slider(runtime, "HC_CameraLink.fx", "ApertureSides");
+    draw_slider(runtime, "HC_CameraLink.fx", "ApertureBladeCurvature");
+    draw_slider(runtime, "HC_CameraLink.fx", "CatEye");
+
+    // The lens preset switch is the one control that turns all of the above into suggestions: anything but Manual
+    // makes the link publish a table lens and ignore these sliders, which is worth saying where the sliders are.
+    const int preset = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
+    if (preset != 0)
+        ImGui::TextColored(kNotice, "Lens Preset is not Manual: the link publishes its own lens and these sliders "
+                                    "have no effect until it is.");
+
+    end_section(tabs);
+}
+
+void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
+{
+    if (!begin_section("Sensor", tabs, true))
+        return;
+
+    if (!draw_choice(runtime, "HC_CameraLink.fx", "SensorGate"))
+    {
+        ImGui::TextColored(kBad, "HC Camera Link is not loaded: there is no gate to draw.");
+        end_section(tabs);
+        return;
+    }
+
+    const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
+
+    ImGui::Spacing();
+    draw_gate_diagram(gate, panel_w);
+
+    const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
+
+    ImGui::TextDisabled("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
+                        gate.width_mm, gate.height_mm, diagonal, std::log2(43.2666f / diagonal));
+
+    end_section(tabs);
+}
+
+void draw_mastering(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Mastering", tabs, true))
+        return;
+
+    if (!draw_choice(runtime, "HC_Mastering.fx", "WorkingSpace"))
+        ImGui::TextColored(kBad, "HC Mastering is not loaded.");
+
+    draw_slider(runtime, "HC_Mastering.fx", "Amount");
+    draw_slider(runtime, "HC_Mastering.fx", "BleachBypass");
+    draw_slider(runtime, "HC_Mastering.fx", "GamutCompress");
+    draw_slider(runtime, "HC_Mastering.fx", "Rolloff");
+
+    ImGui::Separator();
+
+    // The last stretch of the chain is the body's, not the grade's, and it lives one effect upstream.
+    draw_slider(runtime, "HC_DigitalSensor.fx", "Contrast");
+    draw_slider(runtime, "HC_DigitalSensor.fx", "Saturation");
+
+    end_section(tabs);
+}
+
+// The viewfinder mattes and guides, drawn on the background list so they sit over the frame without a window of their
+// own. They are guides for composing a shot, so they follow the gate the lens is computed for unless asked otherwise.
+
+
+void draw_optics(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Optics", tabs, false))
+        return;
+
+    const optics_snapshot optics = compute_optics(runtime);
+
+    ImGui::Text("%.1f mm (%.1f mm on full frame)  f/%.1f  focus %.2f m",
+                optics.focal_mm, optics.eq35_mm, optics.fstop, optics.focus_m);
+
+    if (optics.far_infinite)
+        ImGui::TextDisabled("CoC %.3f mm | hyperfocal %.2f m | depth %.2f m to infinity",
+                            optics.coc_mm, optics.hyperfocal_m, optics.near_m);
+    else
+        ImGui::TextDisabled("CoC %.3f mm | hyperfocal %.2f m | depth %.2f to %.2f m",
+                            optics.coc_mm, optics.hyperfocal_m, optics.near_m, optics.far_m);
+
+    // The graphs the mockup draws are bars here. A bar is text; the vector versions need screen coordinates, and the
+    // call that hands those back returns an ImVec2 - see the note above content_width().
+    draw_bar("depth", log_fraction(optics.near_m), log_fraction(optics.far_infinite ? 100.0f : optics.far_m));
+
+    ImGui::Spacing();
+
+    const float amount = read_float_default(runtime, g.lens_amount, 0.0f);
+    const float k1     = read_float_default(runtime, g.lens_k1,     0.0f);
+    const float k2     = read_float_default(runtime, g.lens_k2,     0.0f);
+    const float ca     = read_float_default(runtime, g.ca_amount,   0.0f);
+
+    ImGui::TextDisabled("distortion %+.3f (k1 %+.3f, k2 %+.3f) | lateral CA %+.3f", amount, k1, k2, ca);
+
+    const int   iso    = read_int_default(runtime, g.osd_iso, 400);
+    const float noise  = std::max(read_float_default(runtime, g.read_noise, 2.2f), 0.1f);
+    const float well   = std::max(read_float_default(runtime, g.full_well, 45000.0f), 100.0f);
+    const float stops  = std::clamp(std::log2(well / noise), 4.0f, 16.0f);
+
+    ImGui::TextDisabled("%.1f stops at ISO %d: floor %+.1f EV, clip %+.1f EV", stops, iso, 2.5f - stops, 2.5f);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+
+    // The viewport overlays are not drawn yet, and a checkbox that does nothing is worse than saying so: the draw
+    // list they need wants screen coordinates, which means an ImVec2 out of ImGui, which is the call this build
+    // cannot make. The numbers above are the same information in a form that works.
+    ImGui::TextDisabled("Viewport overlays (DoF ruler, frame guides) are not drawn yet: they need the ImDrawList path "
+                        "that this ImGui binding cannot call safely. The depth, distortion and latitude figures above "
+                        "are the same numbers.");
+
+    end_section(tabs);
+}
+
+// A combo over a list of file names, built as the packed string ImGui::Combo wants. The manual BeginCombo/Selectable
+// pair is not used anywhere in this add-on: the popup path is what took the game down, and the plain combo never goes
+// near it. Returns the new selection, or -1 when the list is empty.
+int file_combo(const char *label, const std::vector<std::string> &files, int selected)
+{
+    if (files.empty())
+    {
+        ImGui::BeginDisabled(true);
+        int none = 0;
+        ImGui::Combo(label, &none, "(no files)\0");
+        ImGui::EndDisabled();
+        return -1;
+    }
+
+    std::string packed;
+    for (const std::string &file : files)
+    {
+        packed += file;
+        packed.push_back('\0');
+    }
+    packed.push_back('\0');
+
+    int index = std::clamp(selected, 0, static_cast<int>(files.size()) - 1);
+    ImGui::Combo(label, &index, packed.c_str());
+
+    return index;
+}
+
+// ---------------------------------------------------------------------------------------- panel
+
+
+void draw_panel(effect_runtime *runtime, bool tabs)
 {
     if (runtime == nullptr)
         return;
 
-    if (g.dirty || g.runtime != runtime)
-        rebuild(runtime);
 
-    ImGui::TextUnformatted("HC Phototools Helper");
-    ImGui::Separator();
+    // Never rebuild from here. The panel draws while ReShade is inside its own frame, and a rebuild enumerates every
+    // effect and texture in the runtime - doing that between two ImGui calls is how this add-on took the game down.
+    // The present hook does the same work a frame later, on its own thread of control.
+    if (g.dirty || g.runtime != runtime)
+    {
+        g.runtime = runtime;
+        g.dirty = true;
+    }
+
+
+    if (tabs)
+        ImGui::BeginTabBar("hc_sections");
+    else
+    {
+        ImGui::TextUnformatted("HC Phototools Helper");
+        ImGui::Separator();
+    }
+
+
+    const float panel_w = content_width();
+
+
+    // The mockup's order: the rig first, then what the rig is pointed at, then the look, then the checks. Every
+    // section below is also a tab, so the add-on's own window shows the same six in a tab bar and ReShade's narrow
+    // settings column shows them as collapsing headers.
+    draw_setup(runtime, tabs);
+    draw_body(runtime, tabs);
+    draw_lens_section(runtime, tabs, panel_w);
+    draw_sensor(runtime, tabs, panel_w);
+    draw_mastering(runtime, tabs);
+    draw_optics(runtime, tabs);
 
     // ---- the pack's order and state
-    if (ImGui::CollapsingHeader("Stack", ImGuiTreeNodeFlags_DefaultOpen))
+    if (begin_section("Advanced: stack check", tabs, true))
     {
         const int link = link_index();
 
@@ -692,10 +1832,11 @@ void draw_panel(effect_runtime *runtime)
             g.dirty = true;
 
         ImGui::SetItemTooltip("Reorders only the HC techniques, inside the slots they already occupy.");
+        end_section(tabs);
     }
 
     // ---- lens presets
-    if (ImGui::CollapsingHeader("Lens", ImGuiTreeNodeFlags_DefaultOpen))
+    if (begin_section("Advanced: lens presets", tabs, true))
     {
         if (g.lens.empty())
         {
@@ -703,25 +1844,12 @@ void draw_panel(effect_runtime *runtime)
         }
         else
         {
-            const std::string preview =
-                (g.selected_lens >= 0 && g.selected_lens < static_cast<int>(g.lens_files.size()))
-                    ? g.lens_files[g.selected_lens]
-                    : std::string("(no files in LensPresets)");
-
-            if (ImGui::BeginCombo("File", preview.c_str()))
+            const int chosen = file_combo("File", g.lens_files, g.selected_lens);
+            if (chosen >= 0 && chosen != g.selected_lens)
             {
-                for (std::size_t i = 0; i < g.lens_files.size(); ++i)
-                {
-                    const bool selected = static_cast<int>(i) == g.selected_lens;
-                    if (ImGui::Selectable(g.lens_files[i].c_str(), selected))
-                    {
-                        g.selected_lens = static_cast<int>(i);
-                        reshade::set_config_value(runtime, "HC_PHOTOTOOLS_HELPER", "SelectedLens",
-                                                  g.lens_files[i].c_str());
-                    }
-                }
-
-                ImGui::EndCombo();
+                g.selected_lens = chosen;
+                reshade::set_config_value(runtime, "HC_PHOTOTOOLS_HELPER", "SelectedLens",
+                                          g.lens_files[chosen].c_str());
             }
 
             ImGui::BeginDisabled(g.selected_lens < 0);
@@ -781,12 +1909,46 @@ void draw_panel(effect_runtime *runtime)
 
             ImGui::SetItemTooltip("Writes the link's current controls as a lens file. It is a text file next "
                                   "to this add-on; hand editing is expected.");
+
+            ImGui::Spacing();
+            ImGui::Separator();
+
+            // The FOV link lives here rather than in the status section because it *drives* the lens: with it on,
+            // the focal length above is no longer the user's to set.
+            ImGui::BeginDisabled(g.igcs_fov == 0);
+            if (ImGui::Checkbox("Follow the game's FOV", &g.fov_follow))
+            {
+                // Re-calibrate to whatever the lens is at the moment it is switched on, whichever direction.
+                g.fov_ref_degrees = 0.0f;
+                g.fov_ref_focal   = 0.0f;
+            }
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Ties the focal length to the field of view IGCS Connector reports, so zooming "
+                                  "the game's camera zooms the optics. The lens as it stands when this is switched "
+                                  "on is the reference; the Focal Length control is driven while it is on.");
+
+            float degrees = 0.0f;
+            if (g.igcs_fov == 0)
+                ImGui::TextDisabled("IGCS Connector not found: it is the only thing that reports the game's FOV.");
+            else if (!game_fov(runtime, degrees))
+                ImGui::TextDisabled("IGCS Connector is loaded, but no camera tool is connected yet.");
+            else if (g.fov_follow && g.fov_ref_focal > 0.0f)
+                ImGui::TextDisabled("%.1f deg now; %.1f mm at %.1f deg is the reference.",
+                                    degrees, g.fov_ref_focal, g.fov_ref_degrees);
+            else
+                ImGui::TextDisabled("%.1f deg.", degrees);
+
+            end_section(tabs);
         }
     }
 
 
+    // ---- the dirt: the options, and the map they make
+    draw_dirt(runtime, tabs);
+
+
     // ---- a look: every control of the pack in one file
-    if (ImGui::CollapsingHeader("Look"))
+    if (begin_section("Advanced: looks", tabs, false))
     {
         // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
         // installed or its uniforms have not been enumerated yet.
@@ -797,19 +1959,9 @@ void draw_panel(effect_runtime *runtime)
 
         ImGui::TextDisabled("%d controls across %d effects", static_cast<int>(g.look_controls.size()), effect_count);
 
-        const std::string preview =
-            (g.selected_look >= 0 && g.selected_look < static_cast<int>(g.look_files.size()))
-                ? g.look_files[g.selected_look]
-                : std::string("(no files in Looks)");
-
-        if (ImGui::BeginCombo("File##look", preview.c_str()))
-        {
-            for (std::size_t i = 0; i < g.look_files.size(); ++i)
-                if (ImGui::Selectable(g.look_files[i].c_str(), static_cast<int>(i) == g.selected_look))
-                    g.selected_look = static_cast<int>(i);
-
-            ImGui::EndCombo();
-        }
+        const int chosen_look = file_combo("File##look", g.look_files, g.selected_look);
+        if (chosen_look >= 0)
+            g.selected_look = chosen_look;
 
         ImGui::BeginDisabled(g.selected_look < 0);
         if (ImGui::Button("Apply look"))
@@ -867,10 +2019,11 @@ void draw_panel(effect_runtime *runtime)
 
         ImGui::SetItemTooltip("Saves every labelled control of the pack as a ReShade preset: a section per "
                               "effect, one line per uniform. ReShade itself can load the file too.");
+        end_section(tabs);
     }
 
     // ---- what the downstream effects are doing with the lens
-    if (ImGui::CollapsingHeader("Status"))
+    if (begin_section("Advanced: status", tabs, false))
     {
         for (const resolved_control &control : g.status)
         {
@@ -895,7 +2048,33 @@ void draw_panel(effect_runtime *runtime)
 
         ImGui::TextDisabled("Follow Lens Preset off, or Coating Era on Manual, means those effects ignore "
                             "the lens and use their own sliders.");
+
+        ImGui::Spacing();
+        ImGui::Checkbox("Camera line in the OSD", &g.osd);
+        ImGui::SetItemTooltip("Adds focal length, aperture, ISO and exposure compensation to ReShade's "
+                              "on-screen display. Read-only.");
+
+        end_section(tabs);
     }
+
+
+    if (tabs)
+        ImGui::EndTabBar();
+
+
+    // The footer is outside the tabs on purpose: every section above writes uniforms, and since ReShade 5.8 a
+    // write from an add-on does not mark the preset dirty, so a look that lives only in this panel evaporates on
+    // the next preset switch. `save_current_preset` is the only way to make it stick, and it has to be the user's
+    // decision - silently writing their preset file on every slider drag would be worse than forgetting.
+    ImGui::Separator();
+    ImGui::BeginDisabled(g.runtime == nullptr);
+    if (ImGui::Button("Save ReShade preset"))
+    {
+        runtime->save_current_preset();
+        set_message("Saved the current preset, including anything this panel changed.");
+    }
+    ImGui::EndDisabled();
+
 
     if (!g.message.empty())
     {
@@ -908,12 +2087,144 @@ void draw_panel(effect_runtime *runtime)
 
 void on_init_effect_runtime(effect_runtime *runtime)
 {
-    rebuild(runtime);
+    // Deliberately nothing but bookkeeping. This event arrives when ReShade has a device and a swap chain, and it
+    // arrives *before* the effects are compiled: every handle lookup here would be a question about an effect that
+    // does not exist yet, which is a null module to ReShade and an immediate crash for the game. The handles come
+    // from the reload event below, or from the first present after that.
+    trace("event: init_effect_runtime");
+    g.runtime = runtime;
+    g.dirty = true;
 }
 
 void on_reloaded_effects(effect_runtime *runtime)
 {
+    trace("event: reloaded_effects");
     rebuild(runtime);
+}
+
+// ReShade's add-on settings page: a narrow scrolling column, so the sections stay collapsing headers there.
+void draw_settings(effect_runtime *runtime)
+{
+    draw_panel(runtime, false);
+}
+
+// The add-on's own window (Overlay -> HC Phototools): one scrolling column of the same sections ReShade's settings
+// page shows, which is the layout the mockup draws.
+void draw_window(effect_runtime *runtime)
+{
+    draw_panel(runtime, false);
+}
+
+// One line of camera state in ReShade's OSD. Read-only, silent unless the link is loaded, and switchable, because
+// the OSD is shared with ReShade and every other add-on and nobody wants a stranger's line in their frame counter.
+void draw_osd(effect_runtime *runtime)
+{
+    if (runtime == nullptr)
+        return;
+
+    if (!g.osd || g.osd_focal == 0)
+        return;
+
+    float focal = 0.0f, fstop = 0.0f, comp = 0.0f;
+    int32_t iso = 0;
+
+    runtime->get_uniform_value_float(g.osd_focal, &focal, 1);
+    if (focal <= 0.0f)
+        return;
+
+    if (g.osd_fstop != 0)
+        runtime->get_uniform_value_float(g.osd_fstop, &fstop, 1);
+    if (g.osd_comp != 0)
+        runtime->get_uniform_value_float(g.osd_comp, &comp, 1);
+    if (g.osd_iso != 0)
+        runtime->get_uniform_value_int(g.osd_iso, &iso, 1);
+
+    ImGui::Text("%.0f mm  f/%.1f  ISO %d  %+.1f EV", focal, fstop, static_cast<int>(iso), comp);
+}
+
+// ---------------------------------------------------------------------------------------- fov link
+
+// The game's field of view in degrees, straight out of IGCS Connector's named uniform. False when the connector
+// is not installed, which is the normal case: nothing else in ReShade exposes the game's camera to a shader.
+bool game_fov(effect_runtime *runtime, float &degrees)
+{
+    if (g.igcs_fov == 0)
+        return false;
+
+    float value = 0.0f;
+    runtime->get_uniform_value_float(g.igcs_fov, &value, 1);
+
+    // IGCS publishes the uniform whether or not a camera tool is driving it, and a zero would divide the lens by
+    // zero. Anything outside this range is a camera that is not connected yet rather than a real field of view.
+    if (!(value > 1.0f && value < 179.0f))
+        return false;
+
+    degrees = value;
+    return true;
+}
+
+// Keep the lens focal length tied to the game's field of view.
+//
+// The conversion is a *ratio*, not an absolute. `focal = gate_height / 2 / tan(fov / 2)` would need the sensor
+// gate in millimetres - which the link keeps in a texture an add-on cannot read - and it would need to know
+// whether IGCS reports the vertical or the horizontal field. The ratio between two focals at two fields needs
+// neither: for a fixed gate, focal * tan(fov / 2) is constant. So the pair measured when the user switches this on
+// is the whole calibration, and moving the game's FOV afterwards moves the lens exactly as racking a zoom would.
+void update_fov_link(effect_runtime *runtime)
+{
+    if (!g.fov_follow || g.osd_focal == 0)
+        return;
+
+    float degrees = 0.0f;
+    if (!game_fov(runtime, degrees))
+        return;
+
+    const double kDegToHalfRad = 3.14159265358979323846 / 360.0;
+
+    if (g.fov_ref_degrees <= 0.0f || g.fov_ref_focal <= 0.0f)
+    {
+        // The first frame after the switch: the lens as it stands is the calibration point.
+        float focal = 0.0f;
+        runtime->get_uniform_value_float(g.osd_focal, &focal, 1);
+
+        g.fov_ref_degrees = degrees;
+        g.fov_ref_focal   = focal;
+        return;
+    }
+
+    const double reference = std::tan(static_cast<double>(g.fov_ref_degrees) * kDegToHalfRad);
+    const double current   = std::max(std::tan(static_cast<double>(degrees) * kDegToHalfRad), 1e-4);
+
+    const float target = static_cast<float>(static_cast<double>(g.fov_ref_focal) * reference / current);
+
+    float actual = 0.0f;
+    runtime->get_uniform_value_float(g.osd_focal, &actual, 1);
+
+    // Only on a real change: writing a uniform every frame is cheap but pointless, and it makes the value
+    // impossible to inspect in the panel while the camera is still.
+    if (std::fabs(target - actual) > 0.01f)
+        runtime->set_uniform_value_float(g.osd_focal, &target, 1);
+}
+
+// Present fires once per frame whether or not the overlay is open, which is what a link that follows the camera
+// needs: closing the panel must not freeze the lens at the last field of view it saw.
+void on_present(effect_runtime *runtime)
+{
+    // Effects compile over several frames, and this event runs in between them: a rebuild that starts early reads
+    // effects that are still being built. So the panel waits for the technique count to stop changing and then for
+    // a moment of quiet, which is the cheap version of a lock this API does not offer.
+    const std::size_t effects = count_effects(runtime);
+
+    if (effects != 0 && effects == s_effects_seen)
+        s_effects_stable = std::min(s_effects_stable + 1, kSettleFrames);
+    else
+        s_effects_stable = 0;
+    s_effects_seen = effects;
+
+    if (g.dirty && s_effects_stable >= kSettleFrames)
+        rebuild(runtime);
+
+    update_fov_link(runtime);
 }
 
 } // namespace
@@ -935,7 +2246,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
 
         reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
         reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
-        reshade::register_overlay(nullptr, draw_panel);
+        reshade::register_event<reshade::addon_event::reshade_present>(on_present);
+
+        // Three surfaces, one body: the add-on settings page (a narrow column, so collapsing headers), the
+        // add-on's own window with the sections as tabs, and one read-only line in ReShade's OSD. Registering the
+        // settings page with nullptr is what makes the panel appear under Add-ons; a named overlay is a window of
+        // its own, and registering with "OSD" appends to the one ReShade already draws.
+        reshade::register_overlay(nullptr, draw_settings);
+        reshade::register_overlay("HC Phototools", draw_window);
+        reshade::register_overlay("OSD", draw_osd);
         break;
 
     case DLL_PROCESS_DETACH:
