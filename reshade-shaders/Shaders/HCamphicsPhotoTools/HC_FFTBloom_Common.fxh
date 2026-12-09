@@ -13,13 +13,15 @@
         HC_FFTBloom.fx           PSF read from a DDS kernel in Textures/Kernels
         HC_FFTBloom_Aperture.fx  PSF baked on the GPU from the aperture controls
 
-    Pipeline, 15 passes
+    Pipeline, 17 passes
 
         once per kernel change
         BakeAperture  pupil and dust -> PSF field             (KERNEL_MODE 1 only)
         DustSum       normalize the dust map
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
+        WingSum       mean of the finished PSF, for the dust wing
+        BakeWing      dust-scatter wing, as a share of that mean
         BakeCommit    energy and phase normalization, store the signature
         KernelFFTX/Y  transform the kernel
         KernelCommit  energy, peak and its signature, read from the DC bin
@@ -738,11 +740,15 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 
 
 // The bloom's entry point: same maths, with its own pixel-softness floor from the bake grid. The cat's
-// eye is passed rather than read because this runs four times per bake texel.
-float ApertureMask(float2 d, float catEye, ApertureState pupil)
+// eye is passed rather than read because this runs four times per bake texel. The bare geometric mask
+// comes back alongside the attenuated one: DustSumCS needs the pupil's shape on its own, because the
+// light a speck blocks is exactly what the veiling wing has to put back.
+float ApertureMask(float2 d, float catEye, ApertureState pupil, out float maskGeom)
 {
-    return PupilShape(d, catEye, ApertureCatEyeAngle,
-                      3.0 / max(pupil.size * (float)FFT_SIZE, 1.0), pupil);
+    float dirt;
+    maskGeom = PupilMaskCore(d, catEye, ApertureCatEyeAngle,
+                             3.0 / max(pupil.size * (float)FFT_SIZE, 1.0), pupil, dirt);
+    return max(maskGeom * dirt, 0.0);
 }
 
 /*==============================================================================
@@ -754,7 +760,9 @@ float BakeSignature()
 {
     // Bump this whenever the bake maths changes. The cache is keyed on parameters alone, so without a salt a
     // fixed kernel would keep being reused until a slider moved - which is how a corrected bake can look broken.
-    #define BAKE_SIGNATURE_VERSION 2.0
+    // 3.0: the veiling wing became a share of the PSF's mean instead of an absolute level, and the dust
+    // statistic reads the geometric mask rather than dividing it back out of the attenuated one.
+    #define BAKE_SIGNATURE_VERSION 3.0
 
     // The pupil's own controls are hashed by the link, which bakes them into HC_PupilField once; reading that
     // hash means this re-bakes exactly when the pupil or the dust changed, without repeating the list. The
@@ -1325,19 +1333,42 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
 
     // One mask, four sub-texel taps. The three channels used to be computed separately with identical inputs and
     // then transformed as two identical complexes, of which only the first was ever read.
-    float m = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-             + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
+    float mA, mB, mC, mD;
+    float m = (ApertureMask(dA, catEye, pupil, mA) + ApertureMask(dB, catEye, pupil, mB)
+             + ApertureMask(dC, catEye, pupil, mC) + ApertureMask(dD, catEye, pupil, mD)) * 0.25;
+    float geom = (mA + mB + mC + mD) * 0.25;
 
     tex2Dstore(stBakeA, p, float4(m, 0.0, 0.0, 0.0));
 
-    tex2Dstore(stPupil, p, float4(m, m, m, dirt));
+    // b is the geometric mask on its own - the pupil's shape with no dirt in it. DustSumCS divides by
+    // the dirt to recover this, which is impossible exactly where the dust is opaque, and opaque
+    // specks are the dirt that blocks the most light. a stays the dust itself.
+    tex2Dstore(stPupil, p, float4(m, m, geom, dirt));
 }
 
-groupshared float2 g_dust_stats[DUST_SUM_THREADS];
+// One reduction for every bake statistic. Both callers dispatch a single group, so the sum lands on
+// thread 0 and the tree is written once rather than twice.
+groupshared float4 g_bake_stats[DUST_SUM_THREADS];
+
+float4 BakeStatsSum(uint tid, float4 v)
+{
+    g_bake_stats[tid] = v;
+    barrier();
+
+    for (uint s = DUST_SUM_THREADS / 2u; s > 0u; s >>= 1)
+    {
+        if (tid < s)
+            g_bake_stats[tid] += g_bake_stats[tid + s];
+        barrier();
+    }
+
+    return g_bake_stats[0];
+}
 
 // Mean fraction of the aperture that dust blocks. Scatter is incoherent, so the veiling wing needs
 // a global figure - a per-texel value has no meaning in PSF space, which is the whole point of the
 // transform. Reduced here, once per bake, so it costs nothing per frame.
+[shader("compute")]
 void DustSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BakeNeeded())
@@ -1359,30 +1390,102 @@ void DustSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     for (uint i = tid; i < count; i += DUST_SUM_THREADS)
     {
         int2   p   = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
-        float4 pup = tex2Dfetch(stPupil, p);                  // rgb = mask * dirt, a = dirt
-        float  dust = pup.a;
-        float  md   = max(pup.r, max(pup.g, pup.b));          // mask attenuated by the dust
-        float  mask = (dust > 1e-4) ? saturate(md / dust) : 0.0;
+        float4 pup = tex2Dfetch(stPupil, p);                  // b = geometric mask, a = dirt
 
-        blocked += (1.0 - dust) * mask;
+        // The mask straight out of the bake, not divided back out of the attenuated mask. The
+        // division was impossible where the dust is opaque - an opaque speck and the outside of the
+        // pupil both read zero - and a speck is exactly the dust that blocks the most light, so the
+        // figure that sizes the veiling wing ignored all of it.
+        float mask = saturate(pup.b);
+
+        blocked += (1.0 - pup.a) * mask;
         weight  += mask;
     }
 
-    g_dust_stats[tid] = float2(blocked, weight);
-    barrier();
-
-    for (uint s = DUST_SUM_THREADS / 2u; s > 0u; s >>= 1)
-    {
-        if (tid < s)
-            g_dust_stats[tid] += g_dust_stats[tid + s];
-        barrier();
-    }
+    float2 sums = BakeStatsSum(tid, float4(blocked, weight, 0.0, 0.0)).xy;
 
     if (tid == 0)
     {
-        float mean = (g_dust_stats[0].y > 1e-6) ? (g_dust_stats[0].x / g_dust_stats[0].y) : 0.0;
+        float mean = (sums.y > 1e-6) ? (sums.x / sums.y) : 0.0;
         tex2Dstore(stDustMean, int2(0, 0), float4(saturate(mean), 0.0, 0.0, 0.0));
     }
+}
+
+// Mean of the finished PSF, which is what the veiling wing has to be a share of. Folded in here
+// rather than in BakePSFCS because the wing needs the whole grid's mean, and one texel cannot know
+// another's value. Bake-time only, like the rest of the bake.
+[shader("compute")]
+void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+{
+    if (!BakeNeeded())
+        return;
+
+    uint tid = gtid.x;
+
+    if (LensDirtScatter <= 0.0)
+    {
+        if (tid == 0)
+        {
+            float4 stat = tex2Dfetch(stDustMean, int2(0, 0));
+            tex2Dstore(stDustMean, int2(0, 0), float4(stat.x, 0.0, 0.0, 0.0));
+        }
+        return;
+    }
+
+    float sum = 0.0;
+
+    const uint count = BAKE_SIZE * BAKE_SIZE;
+    for (uint i = tid; i < count; i += DUST_SUM_THREADS)
+    {
+        int2  p = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
+        float2 v = tex2Dfetch(stAperture, p).rg;              // SPEC_FMT is RG at the lower quality
+        sum += 0.5 * (v.x + v.y);
+    }
+
+    float total = BakeStatsSum(tid, float4(sum, 0.0, 0.0, 0.0)).x;
+
+    if (tid == 0)
+    {
+        float4 stat = tex2Dfetch(stDustMean, int2(0, 0));
+        float mean = total * RCP_BAKE_SIZE * RCP_BAKE_SIZE;
+        tex2Dstore(stDustMean, int2(0, 0), float4(stat.x, 0.0, max(mean, 0.0), 0.0));
+    }
+}
+
+// The reference mean the wing's level was tuned against: bake_model.py measures mean(psf) 0.0295 at
+// ApertureSize 0.35 and Beam Emphasis 2, the middle of the range.
+#define WING_REF_MEAN_PSF 0.0295
+
+// Dust scatter: particles scatter the light they block rather than absorbing it (Willson et al.,
+// iSAIRAS 2005), over the whole pupil, so the wing is a power-law skirt plus a flat pedestal.
+//
+// The level is 1.3e-5 of the kernel's own mean, not 1.3e-5 absolute. Absolute, it shrank as the
+// pupil opened, because the kernel's mean value grows with it - bake_model.py measures the wing's
+// share of the kernel drifting 2.42x across the aperture range. That is also why the comment used to
+// claim a quarter of the blocked light: as a share of the blocked light the shipped constant is
+// 1.3e-4, not 0.25. The tuned level is kept (the ratio below is exactly 1 at the reference
+// aperture) and only its aperture dependence is removed here.
+[shader("compute")]
+void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+{
+    if (!BakeNeeded() || LensDirtScatter <= 0.0 || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
+        return;
+
+    int2   o  = int2((int)dtid.x, (int)dtid.y);
+    float2 dC = (float2(o) - (float)(BAKE_SIZE / 2)) * RCP_BAKE_SIZE;
+
+    float4 stat    = tex2Dfetch(stDustMean, int2(0, 0));
+    float  blocked = saturate(stat.x);
+    float  meanPsf = max(stat.z, 1e-8);
+
+    float r2   = dot(dC, dC) * 4.0;                        // 0 center, 1 mid-edge, 2 corner
+    float wing = 1.0 / (1.0 + 18.0 * r2) + 0.15;
+
+    float level = LensDirtScatter * blocked * 1.3e-5 * (meanPsf / WING_REF_MEAN_PSF);
+
+    float4 psf = tex2Dfetch(stAperture, o);
+    psf.rgb += level * wing;
+    tex2Dstore(stAperture, o, psf);
 }
 
 [shader("compute")]
@@ -1483,17 +1586,8 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 
     float3 psf = pow(max(acc, 0.0), 1.0 / max(ApertureBeamGain, 1.0));
 
-    // Dust scatter: particles scatter the light they block rather than absorbing it (Willson et al.,
-    // iSAIRAS 2005), over the whole pupil, so the wing is a power-law skirt plus a flat pedestal.
-    // 1.3e-5 is an energy ratio against the unit-sum kernel: the wing then carries a quarter of the
-    // blocked light, the rest going to angles this grid cannot represent.
-    if (LensDirtScatter > 0.0)
-    {
-        float blocked = saturate(tex2Dfetch(stDustMean, int2(0, 0)).x);
-        float r2   = dot(dC, dC) * 4.0;                    // 0 center, 1 mid-edge, 2 corner
-        float wing = 1.0 / (1.0 + 18.0 * r2) + 0.15;
-        psf += (LensDirtScatter * blocked * 1.3e-5 * wing).xxx;
-    }
+    // The dust-scatter wing is not added here: it is a share of the mean of what this pass just wrote,
+    // and no texel can see the others. WingSumCS reduces the grid and BakeWingCS adds the wing.
 
     tex2Dstore(stAperture, o, float4(psf, 1.0));
 }
@@ -1922,8 +2016,11 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         }
         else
         {
-            // The bake stores the per-channel aperture mask, so dispersion shows up here as color.
-            v = saturate(tex2Dlod(sPupil, float4(k, 0.0, 0.0)).rgb);
+            // The bake stores the per-channel aperture mask, so dispersion shows up here as color. The
+            // blue channel is the bare geometric mask now, so it has to be attenuated for display the
+            // way red and green already are.
+            float4 pup = tex2Dlod(sPupil, float4(k, 0.0, 0.0));
+            v = saturate(float3(pup.r, pup.g, pup.b * pup.a));
         }
 #else
         // A DDS kernel has no pupil: full PSF on the left, its core at 2x on the right.
@@ -2058,6 +2155,8 @@ technique TECHNIQUE_NAME <
     pass BakeFFTX     { ComputeShader = BakeFFTXCS<BAKE_THREADS, 1, 1>; DispatchSizeX = 1;         DispatchSizeY = BAKE_SIZE; DispatchSizeZ = 1; }
     pass BakeFFTY     { ComputeShader = BakeFFTYCS<1, BAKE_THREADS, 1>; DispatchSizeX = BAKE_SIZE; DispatchSizeY = 1;         DispatchSizeZ = 1; }
     pass BakePSF      { ComputeShader = BakePSFCS<16, 16, 1>; DispatchSizeX = BAKE_SIZE / 16; DispatchSizeY = BAKE_SIZE / 16; DispatchSizeZ = 1; }
+    pass WingSum      { ComputeShader = WingSumCS<DUST_SUM_THREADS, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
+    pass BakeWing     { ComputeShader = BakeWingCS<16, 16, 1>; DispatchSizeX = BAKE_SIZE / 16; DispatchSizeY = BAKE_SIZE / 16; DispatchSizeZ = 1; }
     pass BakeCommit   { ComputeShader = BakeCommitCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 #endif
 

@@ -122,7 +122,12 @@ float PupilDirt(float2 d)
     return HCCam_Linked() ? HCCam_PupilFetch(d).y : 1.0;
 }
 
-float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+// The pupil as a bare geometric mask, with the dust handed back separately. The bloom's veiling
+// wing has to know how much of the pupil the dirt blocks, and the attenuated mask cannot answer
+// that: a fully opaque speck and the outside of the pupil both read zero. PupilShape below is this
+// with the dust applied, so the maths stays in one place.
+float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap,
+                    out float dirtOut)
 {
     float size = max(ap.size, 1e-4);
 
@@ -186,7 +191,14 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, Apert
         mask *= lerp(1.0, carve, saturate(u / max(rimSoft, 1e-3)));
     }
 
-    return max(mask * dirt, 0.0);
+    dirtOut = dirt;
+    return mask;
+}
+
+float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+{
+    float dirt;
+    return max(PupilMaskCore(d, catEye, catEyeAngle, pixSoft, ap, dirt) * dirt, 0.0);
 }
 
 #endif // HC_APERTURE_INCLUDED
