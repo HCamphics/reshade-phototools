@@ -359,61 +359,23 @@ float2 CoCPixels(float2 uv)
 ==============================================================================*/
 
 
-// sRGB transfer curves for the optional linear-light blend.
-float3 SRGBToLinear3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-}
-
-float3 LinearToSRGB3(float3 c)
-{
-    c = max(c, 0.0);
-    // 1.055 * pow(c, 1/2.4) - 0.055 as a mad, plus the reciprocal exponent as a literal.
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-}
-
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear), 3 HDR10 (PQ code
 // values). The gather mixes light, so a PQ frame has to be decoded before it and re-encoded after, and an scRGB
 // frame must not be touched at either end. LinearBlend is the users choice on an SDR buffer and mandatory on a PQ
-// one - blending PQ code values would be averaging a logarithm of light.
-#define DOF_PQ      (BUFFER_COLOR_SPACE == 3)
-#define DOF_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define DOF_PQ_WHITE_NITS 100.0
-
+// one - blending PQ code values would be averaging a logarithm of light. The transfer itself is in HC_Color.fxh.
 bool BlendInLinear()
 {
-    return DOF_PQ || (BUFFER_COLOR_SPACE == 2) || LinearBlend != 0;
+    return HC_BUFFER_PQ || (BUFFER_COLOR_SPACE == 2) || LinearBlend != 0;
 }
 
 float3 ToBlendSpace(float3 c)
 {
-#if DOF_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * DOF_PQ_WHITE_NITS;
-#elif DOF_ENCODED
-    return LinearBlend ? SRGBToLinear3(c) : max(c, 0.0);
-#else
-    return max(c, 0.0);
-#endif
+    return BlendInLinear() ? HCColor_BufferToLinear(c) : max(c, 0.0);
 }
 
 float3 FromBlendSpace(float3 c)
 {
-#if DOF_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / DOF_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / DOF_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / DOF_PQ_WHITE_NITS);
-    return n;
-#elif DOF_ENCODED
-    return LinearBlend ? LinearToSRGB3(c) : max(c, 0.0);
-#else
-    return max(c, 0.0);
-#endif
+    return BlendInLinear() ? HCColor_LinearToBuffer(c) : max(c, 0.0);
 }
 
 // Every read of the back buffer goes through here, so the blend happens in the space the switch selects

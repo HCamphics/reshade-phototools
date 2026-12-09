@@ -29,6 +29,7 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Camera.fxh"
+#include "HC_Color.fxh"
 
 #define HALO_DIV 4
 #define HALO_W ((BUFFER_WIDTH  + HALO_DIV - 1) / HALO_DIV)
@@ -99,18 +100,6 @@ storage2D stHaloB { Texture = TexHaloB; };
 
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
-float3 SRGBToLinear3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-}
-
-float3 LinearToSRGB3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-}
-
 // Nine taps, gaussian weights, spacing scaled by Radius. Separable, so the halo costs two passes rather than 81.
 #define HALO_TAPS 9
 
@@ -133,10 +122,10 @@ void HaloBrightCS(uint3 tid : SV_DispatchThreadID)
 
     // Four taps of the full-resolution frame: the halo is a low-frequency thing, so there is nothing to lose.
     float2 t = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * 2.0;
-    float3 c = SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5, -0.5) * t, 0, 0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5, -0.5) * t, 0, 0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5,  0.5) * t, 0, 0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5,  0.5) * t, 0, 0)).rgb);
+    float3 c = HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5, -0.5) * t, 0, 0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5, -0.5) * t, 0, 0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5,  0.5) * t, 0, 0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5,  0.5) * t, 0, 0)).rgb);
     c *= 0.25;
 
     // Soft knee above the threshold, so a highlight does not switch the halo on at an edge: the weight reaches 1 at
@@ -209,20 +198,20 @@ void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
 
 float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float3 scene = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
     float3 halo  = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
 
     if (DebugView == 1)
-        return float4(LinearToSRGB3(halo * Amount), 1.0);
+        return float4(HCColor_LinearToSRGB(halo * Amount), 1.0);
 
     if (DebugView == 2)
-        return float4(LinearToSRGB3(halo), 1.0);
+        return float4(HCColor_LinearToSRGB(halo), 1.0);
 
     // Additive, because it is light that arrived at the sensor a second time. The tint is applied here rather
     // than to the blur so the threshold stays a luminance decision.
     scene += halo * HaloTint * Amount;
 
-    return float4(LinearToSRGB3(max(scene, 0.0)), 1.0);
+    return float4(HCColor_LinearToSRGB(max(scene, 0.0)), 1.0);
 }
 
 float4 HaloComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target

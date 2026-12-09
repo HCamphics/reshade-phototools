@@ -433,43 +433,16 @@ groupshared int  g_aeMode;
 #endif
 
 // HDR10 code values are PQ normalized to 10,000 nits. The meter works in linear light where 1.0 is SDR white, so
-// the decode target is this many nits; 100 is the SDR-reference convention, 203 is the common HDR10 grading
-// white. Get this wrong and the meter aims one or two stops off on an HDR display, which is why it is a named
-// constant rather than a magic factor.
-#define AE_PQ_WHITE_NITS 100.0
-
+// the decode target is this many nits; the value and the reasoning live in HC_Color.fxh with the transfer itself.
+// Get this wrong and the meter aims one or two stops off on an HDR display.
 float3 AeDecode(float3 c)
 {
-#if AE_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * AE_PQ_WHITE_NITS;
-#elif AE_ENCODED
-    float3 lo = c / 12.92;
-    float3 hi = pow(max(c + 0.055, 0.0) / 1.055, 2.4);
-    return lerp(lo, hi, step(0.04045, c));
-#else
-    return c;
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
 float3 AeEncode(float3 c)
 {
-#if AE_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / AE_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / AE_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / AE_PQ_WHITE_NITS);
-    return n;
-#elif AE_ENCODED
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
-    return lerp(lo, hi, step(0.0031308, c));
-#else
-    return c;
-#endif
+    return HCColor_LinearToBuffer(c);
 }
 
 // Luminance weights for the space the light is in. Rec.2020 for HDR10, Rec.709 everywhere else - weighting a wide

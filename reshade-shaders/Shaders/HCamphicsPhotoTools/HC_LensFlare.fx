@@ -146,42 +146,9 @@ uniform int DebugView <
 
 // Same two curves as the vignette: exact standards, and each effect compiles on its own.
 // ReShade reports the buffer's encoding: 1 sRGB, 2 scRGB (linear), 3 HDR10 (ST.2084 in Rec.2020). Running the sRGB
-// curves on a PQ frame bends the transfer and flattens the highlights the flare is made of.
-#define FLARE_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define FLARE_PQ      (BUFFER_COLOR_SPACE == 3)
-#define FLARE_PQ_WHITE_NITS 100.0
-
-float3 SRGBToLinear3(float3 c)
-{
-#if FLARE_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * FLARE_PQ_WHITE_NITS;
-#elif FLARE_ENCODED
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-#else
-    return max(c, 0.0);
-#endif
-}
-
-float3 LinearToSRGB3(float3 c)
-{
-#if FLARE_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / FLARE_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / FLARE_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / FLARE_PQ_WHITE_NITS);
-    return n;
-#elif FLARE_ENCODED
-    c = max(c, 0.0);
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-#else
-    return max(c, 0.0);
-#endif
-}
+// curves on a PQ frame bends the transfer and flattens the highlights the flare is made of. The three cases come
+// from HC_Color.fxh: this file had the macros for them and never used them, which is how a PQ frame ended up
+// decoded with the sRGB curve anyway.
 
 // The bright pass: linear scene scaled by how far it sits above the threshold, so color survives and only
 // the light itself flares.
@@ -189,7 +156,7 @@ float3 BrightAt(float2 uv)
 {
     // tex2Dlod, not tex2D: this runs in a compute shader, where an implicit-LOD sample has no
     // derivatives to pick a mip from.
-    float3 lin = SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
+    float3 lin = HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
     float  l   = dot(lin, float3(0.2126, 0.7152, 0.0722));
 
     return lin * saturate((l - Threshold) / max(l, 1e-4));
@@ -391,7 +358,7 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
 
 float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float3 scene  = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene  = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
     float3 streak = tex2Dlod(sStreakV, float4(uv, 0.0, 0.0)).rgb;
     float3 ghosts = tex2Dlod(sGhosts,  float4(uv, 0.0, 0.0)).rgb;
 
@@ -408,7 +375,7 @@ float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : S
     else
         outc = scene + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts);
 
-    return float4(LinearToSRGB3(max(outc, 0.0)), 1.0);
+    return float4(HCColor_LinearToBuffer(outc), 1.0);
 }
 
 /*==============================================================================

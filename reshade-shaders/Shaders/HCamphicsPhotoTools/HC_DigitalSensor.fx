@@ -343,45 +343,16 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear), 3 HDR10 (ST.2084
 // code values in Rec.2020). This file used to run the sRGB curves unconditionally and saturate at the end, which
 // on an HDR buffer both bends the transfer curve and clamps away the highlight headroom the whole effect models.
-#define SENSOR_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define SENSOR_PQ      (BUFFER_COLOR_SPACE == 3)
-
-// HDR10 code values are PQ normalized to 10,000 nits. The sensor works in linear light where 1.0 is SDR white, so
-// the decode target is this many nits - 100 is the SDR-reference convention, 203 the common grading white.
-#define SENSOR_PQ_WHITE_NITS 100.0
-
+// The transfer itself lives in HC_Color.fxh: this effect, the bloom, the scatter filter, the vignette and the
+// grade all need the same three buffer encodings, and each one used to carry its own copy.
 float3 SRGBToLinear(float3 c)
 {
-#if SENSOR_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * SENSOR_PQ_WHITE_NITS;
-#elif SENSOR_ENCODED
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-#else
-    return c;
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
-// The clamp belongs inside the SDR branch: an sRGB encode of a value above 1 leaves the range, while a PQ encode
-// is defined up to 10,000 nits and is where HDR highlights are supposed to go.
 float3 LinearToSRGB(float3 c)
 {
-#if SENSOR_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / SENSOR_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / SENSOR_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / SENSOR_PQ_WHITE_NITS);
-    return n;
-#elif SENSOR_ENCODED
-    c = saturate(max(c, 0.0));
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-#else
-    return c;
-#endif
+    return HCColor_LinearToBuffer(c);
 }
 
 // PCG-style integer hash: pure ALU, no VRAM, no tiling seam at any resolution, and no sin - which on a modern

@@ -32,6 +32,7 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Camera.fxh"
+#include "HC_Color.fxh"
 
 #define COAT_GRID 64
 #define RCP_COAT_GRID (1.0 / (float)COAT_GRID)
@@ -118,18 +119,6 @@ storage2D stCoatVeil  { Texture = TexCoatVeil; };
 
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
-float3 SRGBToLinear3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-}
-
-float3 LinearToSRGB3(float3 c)
-{
-    c = max(c, 0.0);
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
-}
-
 struct CoatingParams
 {
     float  veil;
@@ -214,10 +203,10 @@ void CoatingDownsampleCS(uint3 tid : SV_DispatchThreadID)
     float2 sub = float2(0.25, 0.25) * RCP_COAT_GRID;
 
     // Four stratified taps per cell, so a small specular cannot fall between grid samples.
-    float3 c = SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
-             + SRGBToLinear3(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
+    float3 c = HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
+             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
     c *= 0.25;
 
     // Oblique rays near the frame edge meet the curved front element at a steeper angle and reflect more of
@@ -281,13 +270,13 @@ void CoatingScatterCS(uint3 tid : SV_DispatchThreadID)
 
 float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float3 scene = SRGBToLinear3(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
 
     CoatingParams cp = GetCoatingParams();
     float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount;
 
     if (DebugView == 1)
-        return float4(LinearToSRGB3(veil), 1.0);
+        return float4(HCColor_LinearToSRGB(veil), 1.0);
 
     if (DebugView == 2)
     {
@@ -306,7 +295,7 @@ float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) :
 
     float3 outLinear = scene * trans * atten + veil;
 
-    return float4(LinearToSRGB3(max(outLinear, 0.0)), 1.0);
+    return float4(HCColor_LinearToSRGB(max(outLinear, 0.0)), 1.0);
 }
 
 float4 CoatingComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target

@@ -265,25 +265,10 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (linear), 3 HDR10 (ST.2084 code
 // values in Rec.2020). Beer-Lambert attenuation and the luma gate below are linear-light operations, so a PQ
 // buffer has to be decoded first - treating every space above 1 as linear applied them to code values.
-#define SCR_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define SCR_PQ      (BUFFER_COLOR_SPACE == 3)
-
-// PQ is normalized to 10,000 nits; the filter works in linear light where 1.0 is SDR white.
-#define SCR_PQ_WHITE_NITS 100.0
-
+// The transfer lives in HC_Color.fxh: three buffer encodings, one copy for the whole pack.
 float3 ScatterToLinear(float3 c)
 {
-#if SCR_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * SCR_PQ_WHITE_NITS;
-#elif SCR_ENCODED
-    return HCColor_SRGBToLinear(max(c, 0.0));
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
 // Display-referred buffers have no highlight headroom, and that is what makes diffusion look like nothing on an SDR
@@ -298,7 +283,7 @@ float3 ScatterToLinear(float3 c)
 // Measured round trip over 0..1: 6.7e-16.
 float3 ExpandSDR(float3 c)
 {
-#if SCR_ENCODED
+#if HC_BUFFER_ENCODED
     const float l = max(c.r, max(c.g, c.b));
 
     if (l > 0.5)
@@ -322,7 +307,7 @@ float3 ExpandSDR(float3 c)
 
 float3 CompressSDR(float3 c)
 {
-#if SCR_ENCODED
+#if HC_BUFFER_ENCODED
     const float l = max(c.r, max(c.g, c.b));
 
     if (l > 0.5)
@@ -352,17 +337,7 @@ float3 CompressSDR(float3 c)
 
 float3 ScatterToDisplay(float3 c)
 {
-#if SCR_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / SCR_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / SCR_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / SCR_PQ_WHITE_NITS);
-    return n;
-#elif SCR_ENCODED
-    return HCColor_LinearToSRGB(max(c, 0.0));
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_LinearToBuffer(c);
 }
 
 

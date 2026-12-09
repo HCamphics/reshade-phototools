@@ -95,6 +95,9 @@ float3 HCColor_Cbrt3(float3 x)
 
 float3 HCColor_SRGBToLinear(float3 c)
 {
+    // Clamped first, like every copy this replaced did: below zero the linear segment would mirror the input
+    // through the curve instead of pinning it at black.
+    c = max(c, 0.0);
     float3 lo = c / 12.92;
     float3 hi = pow(max(c + 0.055, 0.0) / 1.055, 2.4);
     return lerp(lo, hi, step(0.04045, c));
@@ -102,6 +105,7 @@ float3 HCColor_SRGBToLinear(float3 c)
 
 float3 HCColor_LinearToSRGB(float3 c)
 {
+    c = max(c, 0.0);
     float3 lo = c * 12.92;
     float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
     return lerp(lo, hi, step(0.0031308, c));
@@ -124,6 +128,60 @@ float HCColor_PQDecode(float n)
 {
     float t = pow(max(n, 0.0), 1.0 / HC_PQ_M2);
     return pow(max(t - HC_PQ_C1, 0.0) / max(HC_PQ_C2 - HC_PQ_C3 * t, 1e-6), 1.0 / HC_PQ_M1);
+}
+
+/*==============================================================================
+    Buffer encodings
+
+    What the back buffer holds, per ReShade's BUFFER_COLOR_SPACE: 0 unknown, 1 sRGB-encoded, 2 scRGB (linear),
+    3 HDR10 (ST.2084 code values). Every effect that touches a buffer needs all three cases with a matching
+    inverse, and each one used to carry its own copy - nine of them under five names, with two different sRGB
+    decodes (one of them open-coded with magic numbers) and two different white points. They are here once now.
+
+    The unit is SDR white = 1.0, and PQ is the only encoding that hides a scale behind its code values: ST.2084
+    is normalized to 10,000 cd/m2, so the decode target has to be named. HC_PQ_WHITE_NITS is 100, the classic
+    SDR reference and what seven of the nine copies already used. BT.2408 puts graphics white at 203 cd/m2, and
+    80 is what Windows' scRGB desktop composites SDR at; both are defensible, neither is worth moving a finished
+    preset over, so 100 stays and HC_Mastering's 80 (a 0.32-stop outlier) moves to it.
+
+    scRGB is deliberately *not* rescaled. Its 1.0 is the swapchain's own SDR white - the OS decided which nits
+    that is - and the shader's contract is "1.0 means SDR white", which both encodings then satisfy. What the
+    forms below have to guarantee is that a value means the same *light* on the way in as on the way out, which
+    is why each decode has exactly one encode that undoes it.
+==============================================================================*/
+
+#define HC_PQ_WHITE_NITS   100.0     // 1.0 in linear light, in cd/m2, on an HDR10 buffer
+#define HC_PQ_PEAK_NITS  10000.0     // ST.2084's own normalization
+
+#define HC_BUFFER_PQ      (BUFFER_COLOR_SPACE == 3)
+#define HC_BUFFER_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+
+float3 HCColor_BufferToLinear(float3 c)
+{
+#if HC_BUFFER_PQ
+    return float3(HCColor_PQDecode(c.r), HCColor_PQDecode(c.g), HCColor_PQDecode(c.b))
+         * (HC_PQ_PEAK_NITS / HC_PQ_WHITE_NITS);
+#elif HC_BUFFER_ENCODED
+    return HCColor_SRGBToLinear(max(c, 0.0));
+#else
+    // scRGB and unknown: already linear. The clamp is the one added for scRGB mid-tones, which arrive as small
+    // negatives from an upstream effect's matrix and then render as black sparkle through a pow.
+    return max(c, 0.0);
+#endif
+}
+
+float3 HCColor_LinearToBuffer(float3 c)
+{
+#if HC_BUFFER_PQ
+    float3 y = max(c, 0.0) * (HC_PQ_WHITE_NITS / HC_PQ_PEAK_NITS);
+    return float3(HCColor_PQEncode(y.r), HCColor_PQEncode(y.g), HCColor_PQEncode(y.b));
+#elif HC_BUFFER_ENCODED
+    // The clamp belongs on this side only: an sRGB encode of a value above 1 leaves the range, while PQ is
+    // defined to 10,000 nits and is exactly where an HDR highlight is supposed to go.
+    return HCColor_LinearToSRGB(saturate(c));
+#else
+    return max(c, 0.0);
+#endif
 }
 
 /*==============================================================================

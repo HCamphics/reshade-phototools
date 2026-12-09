@@ -133,34 +133,18 @@ uniform int DebugView <
     it double-darkened linear buffers and distorted PQ ones. Same three branches HC_LensFilters.fx uses.
 ==============================================================================*/
 
-#define VIG_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define VIG_PQ      (BUFFER_COLOR_SPACE == 3)
+// The buffer cases come from HC_Color.fxh, so the dither below tests the same thing the transfer does.
+#define VIG_ENCODED HC_BUFFER_ENCODED
 
-// PQ is normalized to 10,000 nits; the filter works where 1.0 is SDR white.
-#define VIG_PQ_NITS 100.0
-
+// The transfer lives in HC_Color.fxh: three buffer encodings, one copy for the whole pack.
 float3 VignetteToLinear(float3 c)
 {
-#if VIG_PQ
-    return float3(HCColor_PQDecode(c.r), HCColor_PQDecode(c.g), HCColor_PQDecode(c.b)) * VIG_PQ_NITS;
-#elif VIG_ENCODED
-    return HCColor_SRGBToLinear(max(c, 0.0));
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
 float3 VignetteToDisplay(float3 c)
 {
-#if VIG_PQ
-    return float3(HCColor_PQEncode(c.r / VIG_PQ_NITS),
-                  HCColor_PQEncode(c.g / VIG_PQ_NITS),
-                  HCColor_PQEncode(c.b / VIG_PQ_NITS));
-#elif VIG_ENCODED
-    return HCColor_LinearToSRGB(max(c, 0.0));
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_LinearToBuffer(c);
 }
 
 #define GOLDEN_ANGLE 2.39996323

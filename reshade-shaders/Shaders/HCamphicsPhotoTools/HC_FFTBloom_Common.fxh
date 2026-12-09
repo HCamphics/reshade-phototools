@@ -612,54 +612,29 @@ float Luminance(float3 c)
 
 // The exact sRGB piecewise curve, not pow(x, 2.2): the two differ by several percent below 0.04, and the
 // depth of field, the vignette and the flare all use this one, so stacking them has to agree near black.
+// The curve itself lives in HC_Color.fxh now, with the rest of the transfer helpers.
 float3 LinearToSRGB(float3 c)
 {
-    c = max(c, 0.0);
-    return (c <= 0.0031308) ? c * 12.92 : mad(pow(c, 0.41666666), 1.055, -0.055);
+    return HCColor_LinearToSRGB(c);
 }
 
 float3 SRGBToLinear(float3 c)
 {
-    c = max(c, 0.0);
-    return (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
+    return HCColor_SRGBToLinear(c);
 }
 
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (linear), 3 HDR10 (ST.2084 code
 // values). The bloom does its arithmetic in linear light either way, so only the two ends of the chain care - and
 // they have to care, or an HDR10 frame gets the sRGB curve applied to PQ code values and a scRGB frame gets the
-// sRGB decode applied twice. HC_LensFilters and HC_AutoExposure already did this; this file did not.
-#define BLOOM_PQ      (BUFFER_COLOR_SPACE == 3)
-#define BLOOM_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
-#define BLOOM_PQ_WHITE_NITS 100.0
-
+// sRGB decode applied twice. The three cases live in HCColor_BufferToLinear now, one copy for the whole pack.
 float3 DisplayToLinear(float3 c)
 {
-#if BLOOM_PQ
-    float3 lin;
-    lin.r = HCColor_PQDecode(c.r);
-    lin.g = HCColor_PQDecode(c.g);
-    lin.b = HCColor_PQDecode(c.b);
-    return lin * BLOOM_PQ_WHITE_NITS;
-#elif BLOOM_ENCODED
-    return SRGBToLinear(c);
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
 float3 LinearToDisplay(float3 c)
 {
-#if BLOOM_PQ
-    float3 n;
-    n.r = HCColor_PQEncode(c.r / BLOOM_PQ_WHITE_NITS);
-    n.g = HCColor_PQEncode(c.g / BLOOM_PQ_WHITE_NITS);
-    n.b = HCColor_PQEncode(c.b / BLOOM_PQ_WHITE_NITS);
-    return n;
-#elif BLOOM_ENCODED
-    return LinearToSRGB(c);
-#else
-    return max(c, 0.0);
-#endif
+    return HCColor_LinearToBuffer(c);
 }
 
 float2 ContentSize()

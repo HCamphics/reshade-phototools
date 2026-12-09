@@ -88,9 +88,6 @@
 #define HC_DOMAIN_EV_MIN (-12.0)
 #define HC_DOMAIN_EV_MAX (  8.0)
 
-// scRGB puts SDR white at 1.0 = 80 nits; PQ puts 10,000 nits at 1.0. The factor between them is 125.
-#define HC_PQ_TO_SCRGB 125.0
-
 // A real 3D texture, not a flattened 2D atlas. ReShade 6.8 exposes texture3D, sampler3D and storage3D, so there is
 // no reason to tile slices into a grid - that layout puts slice N's last texel next to slice N+1's first, which means
 // any hardware-filtered tap near a boundary bleeds into the wrong slice and leaves a seam every N blue steps. Point
@@ -450,30 +447,20 @@ float3 GradeWhiteGain(float warmth, float tint)
     Buffer and domain conversions
 
     Three buffer encodings, all normalized to "SDR white is 1.0" internally so the grade itself never has to know
-    which one it is running on. The bake and the apply pass both go through these, which is the whole point.
+    which one it is running on. The bake and the apply pass both go through these, which is the whole point. The
+    conversion itself is in HC_Color.fxh now: this file used to be the one place that disagreed with the rest of
+    the pack about what 1.0 means, at 80 cd/m2 (a factor of 125) against everybody else's 100, which put its
+    HDR10 white 0.32 stops under theirs.
 ==============================================================================*/
 
 float3 GradeBufferToLinear(float3 c)
 {
-#if BUFFER_COLOR_SPACE == 2
-    return c;                                       // scRGB: already linear, 1.0 = 80 nits
-#elif BUFFER_COLOR_SPACE == 3
-    return float3(HCColor_PQDecode(c.r), HCColor_PQDecode(c.g), HCColor_PQDecode(c.b)) * HC_PQ_TO_SCRGB;
-#else
-    return HCColor_SRGBToLinear(c);
-#endif
+    return HCColor_BufferToLinear(c);
 }
 
 float3 GradeLinearToBuffer(float3 lin)
 {
-#if BUFFER_COLOR_SPACE == 2
-    return max(lin, 0.0);                           // the swapchain wants linear light
-#elif BUFFER_COLOR_SPACE == 3
-    float3 y = max(lin, 0.0) * (1.0 / HC_PQ_TO_SCRGB);
-    return float3(HCColor_PQEncode(y.r), HCColor_PQEncode(y.g), HCColor_PQEncode(y.b));
-#else
-    return HCColor_LinearToSRGB(saturate(lin));
-#endif
+    return HCColor_LinearToBuffer(lin);
 }
 
 float3 GradeDomainEncode(float3 lin)
