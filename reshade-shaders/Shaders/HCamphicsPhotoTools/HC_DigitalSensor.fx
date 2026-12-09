@@ -420,24 +420,6 @@ uint FrameSeed()
 //
 // Block 1 is the per-pixel case and takes the short path - the four-corner form would return the same thing for
 // four times the hashes.
-float2 ValueUniforms(int2 p, float block, uint seed)
-{
-    if (block <= 1.5)
-        return float2(HashCell(p, 41u + seed), HashCell(p + int2(37, 61), 47u + seed));
-
-    float2 g = float2(p) / block;
-    int2   c = int2(floor(g));
-    float2 f = g - float2(c);
-    f = f * f * (3.0 - 2.0 * f);
-
-    float2 u = float2(lerp(lerp(HashCell(c + int2(0, 0), 41u + seed), HashCell(c + int2(1, 0), 41u + seed), f.x),
-                           lerp(HashCell(c + int2(0, 1), 41u + seed), HashCell(c + int2(1, 1), 41u + seed), f.x), f.y),
-                     lerp(lerp(HashCell(c + int2(0, 0), 47u + seed), HashCell(c + int2(1, 0), 47u + seed), f.x),
-                           lerp(HashCell(c + int2(0, 1), 47u + seed), HashCell(c + int2(1, 1), 47u + seed), f.x), f.y));
-
-    return u;
-}
-
 // Box-Muller: two independent unit normals from one logarithm and one sine/cosine.
 float2 Gauss2(float2 u)
 {
@@ -447,6 +429,37 @@ float2 Gauss2(float2 u)
 
     return r * float2(cs, sn);
 }
+
+// Unit-variance Gaussians, correlated across a demosaic cell. The four corner *Gaussians* are drawn first and then
+// interpolated; the old form interpolated the uniforms that feed Box-Muller, and blending uniforms gives a triangular
+// distribution, so the noise's variance shrank towards the cell centre and its phase drifted - a faint grid in smooth
+// areas, and why Demosaic changed the character of the grain rather than just its shape. The weights are renormalised
+// by their L2 norm so the variance is 1 at every point, including the centre where all four contribute equally.
+float2 ValueGauss2(int2 p, float block, uint seed)
+{
+    if (block <= 1.5)
+        return Gauss2(float2(HashCell(p, 41u + seed), HashCell(p + int2(37, 61), 47u + seed)));
+
+    float2 g = float2(p) / block;
+    int2   c = int2(floor(g));
+    float2 f = g - float2(c);
+    f = f * f * (3.0 - 2.0 * f);
+
+    const float w00 = (1.0 - f.x) * (1.0 - f.y);
+    const float w10 = f.x * (1.0 - f.y);
+    const float w01 = (1.0 - f.x) * f.y;
+    const float w11 = f.x * f.y;
+
+    const float norm = rsqrt(max(w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11, 1e-6));
+
+    const float2 g00 = Gauss2(float2(HashCell(c + int2(0, 0), 41u + seed), HashCell(c + int2(37, 61), 47u + seed)));
+    const float2 g10 = Gauss2(float2(HashCell(c + int2(1, 0), 41u + seed), HashCell(c + int2(38, 61), 47u + seed)));
+    const float2 g01 = Gauss2(float2(HashCell(c + int2(0, 1), 41u + seed), HashCell(c + int2(37, 62), 47u + seed)));
+    const float2 g11 = Gauss2(float2(HashCell(c + int2(1, 1), 41u + seed), HashCell(c + int2(38, 62), 47u + seed)));
+
+    return (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) * norm;
+}
+
 
 // CameraPreset 1..n maps to table row 0..n-1; Manual is -1 and uses the sliders.
 int ProfileIndex()
@@ -616,8 +629,8 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     if (NoiseAmount > 0.0)
     {
         const uint seed = FrameSeed();
-        const float2 rg = Gauss2(ValueUniforms(p, b.block, seed));
-        const float2 bb = Gauss2(ValueUniforms(p + int2(19, 7), b.block, seed + 1u));
+        const float2 rg = ValueGauss2(p, b.block, seed);
+        const float2 bb = ValueGauss2(p + int2(19, 7), b.block, seed + 1u);
 
         n3 = float3(rg.x * sigmaE.r * b.bleed, rg.y * sigmaE.g, bb.x * sigmaE.b * b.bleed);
     }

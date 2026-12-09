@@ -256,10 +256,10 @@ uniform float HighlightShoulder <
 
 uniform int BlendMode <
     ui_type = "combo";
-    ui_items = "Lerp (energy conserving)\0Additive\0Screen (display only)\0Physical Scatter\0";
+    ui_items = "Lerp (energy conserving)\0Additive\0Screen (display only)\0";
     ui_category = "Bloom";
     ui_label = "Blend Mode";
-    ui_tooltip = "How the glow is added to the frame. Lerp is what a lens does and conserves light; Additive is punchier; Screen is clamped; Physical Scatter swaps light for glow.";
+    ui_tooltip = "How the glow is added to the frame. Lerp is what a lens does and conserves light; Additive is punchier; Screen is clamped.";
 > = 1;
 
 uniform float HighlightBoost <
@@ -1673,6 +1673,11 @@ void IFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BloomNeeded())
         return;
+
+    // The spectrum view reads TexImageA/B, so the inverse passes must leave them alone on the frame that shows it.
+    if (DebugView == 4)
+        return;
+
     uint row  = dtid.y;
     uint lane = gtid.x;
 
@@ -1723,6 +1728,11 @@ void IFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BloomNeeded())
         return;
+
+    // Same reason as the row pass: the inverse is what destroys the spectrum the debug view is showing.
+    if (DebugView == 4)
+        return;
+
     uint col  = dtid.x;
     uint lane = gtid.y;
 
@@ -1880,7 +1890,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 
     float3 outc;
 
-    if (BlendMode == 0)
+    if (BlendMode == 0 || BlendMode > 2)
         outc = lerp(scene, bloom, saturate(BloomIntensity));
     else if (BlendMode == 1)
         outc = scene + bloom * BloomIntensity;
@@ -1889,9 +1899,10 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         // (1 - scene) negative and *subtract* the glow from the brightest objects.
         outc = 1.0 - (1.0 - saturate(scene)) * (1.0 - saturate(bloom * BloomIntensity));
     else
-        // Physical scatter: the halo replaces a fraction of the light instead of stacking on it, so the frame
-        // keeps its energy and the glow reads as haze rather than as an addition.
-        outc = scene + saturate(BloomIntensity) * (bloom - scene);
+        // A fourth mode, "Physical Scatter", used to live here and evaluated to scene + a * (bloom - scene) - which is
+        // the lerp above. A control that does what another control does is a bug report waiting to happen, so it is gone
+        // and a preset that stored 3 keeps the behaviour it had.
+        outc = lerp(scene, bloom, saturate(BloomIntensity));
 
     if (DebugView == 1)
     {
