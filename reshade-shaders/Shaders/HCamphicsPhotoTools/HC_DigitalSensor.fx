@@ -515,7 +515,9 @@ SensorBody GetSensorBody()
 
     b.readE = readE;
     b.gain  = max(fullE * (isoBase / max((float)ISO, 1.0)), 1.0);
-    b.push  = saturate(((float)ISO / max(isoBase, 1.0) - 1.0) / 8.0);
+    // Push is in stops, because everything it drives - dark current, amp glow, read noise - is a doubling per stop.
+    // The linear form saturated at nine times base ISO, which is 3.17 stops, while the comment promised eight.
+    b.push  = saturate(log2(max((float)ISO / max(isoBase, 1.0), 1.0)) / 8.0);
 
     // The demosaic quantum: neighbours inside one cell share most of their draw. Foveon has none - it stacks the
     // colours in the same silicon, so its noise is per photosite.
@@ -660,7 +662,9 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //    density is the sensor's - which is why an 8-bit body bands in the shadows and not in the highlights.
     if (Bits > 0)
     {
-        float stepSize = (exp2((float)Bits) - 1.0) / max(k, 1e-3);
+        // Counted against the well, not against the knee: step 5 already maps the well onto 0..1, so the level count is
+        // exp2(Bits) - 1 and dividing it by k inflated an 8-bit body to 728 levels that moved whenever ClipKnee did.
+        float stepSize = exp2((float)Bits) - 1.0;
         v = floor(v * stepSize + 0.5) / stepSize;
     }
 
@@ -874,7 +878,10 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
         // ships contrast 1.0.
         if (abs(contrast - 1.0) > 1e-4)
             lin = 0.18 * pow(max(lin, 1e-6) / 0.18, contrast);
-        lin = lerp(lin, 1.0 - (1.0 - saturate(lin)) * (1.0 - saturate(lin)), toe);
+        // The toe lift, written so it leaves everything above white alone: saturate(lin) made the target 1.0 for any
+        // HDR pixel and the lerp pulled it down to SDR white (4.0 became 3.25 at Toe 0.25). Identical on [0, 1].
+        float3 toeX = saturate(lin);
+        lin += toe * (toeX - toeX * toeX);
     }
 
     if (DebugView == 4)

@@ -197,7 +197,10 @@ float ComputeAutoCropScale(DistortParams p)
     if (!AutoCrop)
         return 1.0;
 
+    // The horizontal desqueeze is applied after this scale, so the gate that actually gets sampled is wider on x by
+    // 1/desqueeze. Leaving it out let a desqueezed frame sample past the edge and paint black bars with AutoCrop on.
     float2 halfMm    = SensorHalfMm(ReShade::AspectRatio);
+    halfMm.x        /= max(p.desqueeze, 0.25);
     float  rn2Edge   = (halfMm.x * halfMm.x) / (HC_FF_HALF_DIAG_MM * HC_FF_HALF_DIAG_MM);
     float  rn2Corner = dot(halfMm, halfMm) / (HC_FF_HALF_DIAG_MM * HC_FF_HALF_DIAG_MM);
 

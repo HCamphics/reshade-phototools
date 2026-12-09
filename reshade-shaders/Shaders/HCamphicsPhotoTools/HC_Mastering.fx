@@ -954,7 +954,14 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
         graded += (n1 - n2) / scale;
     }
 
+    // scRGB (BUFFER_COLOR_SPACE 2) legitimately exceeds 1.0 - that is what 1.0 means on that buffer, 80 nits - so an
+    // unconditional saturate here clipped every highlight back to white and killed negative wide-gamut values. The
+    // encoded and PQ buffers still need it: their code values are bounded by definition.
+#if BUFFER_COLOR_SPACE == 2
+    return float4(graded, 1.0);
+#else
     return float4(saturate(graded), 1.0);
+#endif
 }
 
 technique HC_Mastering <

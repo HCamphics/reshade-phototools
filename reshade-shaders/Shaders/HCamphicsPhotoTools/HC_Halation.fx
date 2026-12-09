@@ -158,7 +158,9 @@ void HaloBlurHCS(uint3 tid : SV_DispatchThreadID)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
-    float  sigma = 1.6 * max(Radius, 0.1);
+    // The weights are a Gaussian over tap *index*, so sigma belongs in index units and only the spacing scales with
+    // Radius. Scaling both collapsed the halo to its centre tap at Radius 0.2 and flattened it into a box at 4.0.
+    float  sigma = 1.6;
     float  sum = 0.0;
     float3 acc = 0.0;
 
@@ -182,7 +184,9 @@ void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
-    float  sigma = 1.6 * max(Radius, 0.1);
+    // The weights are a Gaussian over tap *index*, so sigma belongs in index units and only the spacing scales with
+    // Radius. Scaling both collapsed the halo to its centre tap at Radius 0.2 and flattened it into a box at 4.0.
+    float  sigma = 1.6;
     float  sum = 0.0;
     float3 acc = 0.0;
 

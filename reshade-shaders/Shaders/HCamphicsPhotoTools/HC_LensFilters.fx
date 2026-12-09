@@ -307,8 +307,13 @@ float3 ExpandSDR(float3 c)
         // the halo to the frame's peak. It used to reach ten times at white, which made the coarsest octave - a 16 px
         // texel, and 40 px before the divisors were evened out - the loudest thing in the field, so its facets showed.
         // A fifth of the quadratic keeps the curve continuous at 0.5 and peaks at three.
-        const float u = min(l - 0.5, 0.5);
-        const float L = 0.5 + u + (0.4 * u * u) / (0.55 - u);
+        //
+        // Past white there is no headroom left to create: continuing the curve there divides the value by itself, so a
+        // 10-stop uncoated ND comp that legitimately lands above 1.0 came back crushed to a sixth of itself and the
+        // inverse could not recover it. Above 1.0 the expansion is the constant factor white gets, which
+        // CompressSDR divides out again.
+        const float u = l - 0.5;
+        const float L = (u <= 0.5) ? 0.5 + u + (0.4 * u * u) / (0.55 - u) : 3.0 * l;
         c *= L / l;
     }
 #endif
@@ -325,10 +330,21 @@ float3 CompressSDR(float3 c)
         // The inverse of the curve in ExpandSDR, solved rather than approximated: D = u + 0.4u^2/(0.55 - u) rearranges
         // to 0.6u^2 - (0.55 + D)u + 0.55D = 0. Leaving the old 2.0 coefficient's root here cost flat white about a tenth
         // of its brightness, because the two halves of the pair stopped agreeing.
+        //
+        // Above 3.0 the field was expanded by the constant factor white gets, so dividing by it is the exact inverse -
+        // the quadratic's reach ends at u = 0.5 and would fold a brighter value back down.
         const float D = l - 0.5;
-        const float b = 0.55 + D;
-        const float u = (b - sqrt(max(b * b - 1.32 * D, 0.0))) / 1.2;
-        c *= (0.5 + u) / l;
+
+        if (D > 2.5)
+        {
+            c *= 1.0 / 3.0;
+        }
+        else
+        {
+            const float b = 0.55 + D;
+            const float u = (b - sqrt(max(b * b - 1.32 * D, 0.0))) / 1.2;
+            c *= (0.5 + u) / l;
+        }
     }
 #endif
     return c;

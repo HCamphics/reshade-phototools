@@ -643,7 +643,7 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     bool  init    = sane && s1.x > 0.5;
     float applied = init ? clamp(s0.x, -p.evLimit, p.evLimit) : 0.0;
 
-    float target = AE_ANCHOR_EV - metered + p.bias + AeCompensation;
+    float target = AE_ANCHOR_EV - metered + p.bias;
 
     // Clip guard: when a lot of the frame is already white the meter is being told about light it cannot use, so the
     // target eases down instead of chasing the clipped area. Bounded at three quarters of a stop on purpose.
@@ -659,6 +659,10 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     // "over-brightens bright areas" report. A soft shoulder in AeApply catches whatever still overshoots.
     if (target > 0.0)
         target = min(target, max(0.0, log2(AE_PEAK) - AeHighlightHeadroom - p98Ev));
+
+    // The user's compensation rides *on top of* the automatic ceiling. Inside it, a bright sky clamped the meter to
+    // 0 EV and dialling +2 EV did nothing at all - a manual override the automatic answer could veto.
+    target += AeCompensation;
 
     target = clamp(target, -p.evLimit, p.evLimit);
 
@@ -825,7 +829,12 @@ float4 AeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
     outc += AeTriDither(vpos.xy) * (codes / ((float)((1 << BUFFER_COLOR_BIT_DEPTH) - 1)));
 
+    // Same rule as the grade: on scRGB the frame is allowed above 1.0, so only the bounded buffers get saturated.
+#if BUFFER_COLOR_SPACE == 2
+    return float4(outc, 1.0);
+#else
     return float4(saturate(outc), 1.0);
+#endif
 }
 
 technique HC_AutoExposure <

@@ -536,10 +536,11 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     float2 g = (float2(gtid.xy) + 0.5) / (float)AF_GRID;
     float2 r = g * 2.0 - 1.0;
 
-    // The window is square on screen, so its half width is given in frame units and scaled by the aspect -
-    // a radius in UV alone would be an ellipse on a wide frame.
+    // The window is square on screen. In UV, one unit of y is the frame height and one unit of x is the frame width,
+    // so a radius that is square in pixels has to be *divided* by the aspect on x - multiplying made the window
+    // aspect^2 wider than it was tall, 3.16:1 at 16:9, and the autofocus read a strip across the frame.
     float2 center  = saturate(AutoFocusCenter * 0.5 + 0.5);
-    float2 winHalf = float2(AutoFocusRadius * ReShade::AspectRatio, AutoFocusRadius);
+    float2 winHalf = float2(AutoFocusRadius / ReShade::AspectRatio, AutoFocusRadius);
     float2 suv     = saturate(center + r * winHalf);
 
     float z = max(LinearDepth(suv), 1e-3);
@@ -812,13 +813,14 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float  lvl = max(sc.r, max(sc.g, sc.b));
         float  hl  = 1.0 + HighlightBoost * (saturate(lvl) + 0.25 * max(lvl - 1.0, 0.0));
 
-        // Longitudinal CA: each channel has its own disc radius, so the three soft edges land at
-        // different distances from the center. The sign of the sample's CoC decides which way round,
-        // which is what puts magenta in front of the focus plane and green behind it.
+        // Longitudinal CA: the red and blue discs both focus on the far side of green, so the pair is defocused
+        // together and the middle channel is the sharp one - which is what puts magenta on one side of the focus plane
+        // and green on the other. Shifting red and blue in *opposite* directions, as this did, is lateral CA: a
+        // rainbow rim with no green/magenta at all.
         float  sgn = (scoc.y >= scoc.x) ? 1.0 : -1.0;
         float  dlt = LoCA * 0.18 * sgn * radiusPx;
         float3 lc  = (LoCA > 0.0)
-                   ? saturate((radiusPx + dlt * float3(-1.0, 0.0, 1.0) - rr) * 3.0 + 0.5)
+                   ? saturate((radiusPx + dlt * float3(-1.0, 1.0, -1.0) - rr) * 3.0 + 0.5)
                    : float3(1.0, 1.0, 1.0);
 
         // The weight this tap would carry if nothing were in its way, and the weight it does carry.
