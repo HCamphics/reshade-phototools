@@ -246,13 +246,20 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     // Direction slides the sampled window: 0.5 is symmetric, the ends are one-sided.
     float bias = (StreakDirection - 0.5) * L;
 
+    // A fixed stair of 48 px taps cannot sample a kernel that is 120-480 px wide: at the shipped default every
+    // tap sat inside the first half sigma, so the streak was the bright core of a Gaussian whose wings the loop
+    // never reached, and it read as a stub at every setting. The stride follows the kernel now - 2.5 sigma either
+    // side, so 25 taps cover the whole thing - and never goes below the old value, so a short streak looks and
+    // costs exactly what it did. Same tap count either way; only where they sit changed.
+    float  stride = max(2.5 * L / (float)STREAK_TAPS, STREAK_STEP * STREAK_RES);
+
     float3 sum  = 0.0;
     float3 wsum = 0.0;
 
     [loop]
     for (int i = -STREAK_TAPS; i <= STREAK_TAPS; ++i)
     {
-        float  d   = (float)i * STREAK_STEP * STREAK_RES;
+        float  d   = (float)i * stride;
         float  sx  = uv.x + (d + bias) * BUFFER_RCP_WIDTH;
         float2 suv = float2(saturate(sx), uv.y);
         float3 s   = tex2Dlod(sFlareBright, float4(suv, 0.0, 0.0)).rgb;

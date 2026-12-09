@@ -39,6 +39,9 @@
 
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
+// This effect publishes the link, so it is the last one that should warn that the link is
+// missing - and it draws nothing of its own, so it skips the banner texture entirely.
+#define HC_NO_LINK_WARNING
 #include "HC_Camera.fxh"
 // For the analytic fold and ApertureState: the link bakes what the other effects then read.
 #include "HC_Aperture.fxh"
