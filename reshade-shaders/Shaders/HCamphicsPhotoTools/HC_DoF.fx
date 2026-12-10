@@ -793,7 +793,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // background tap that cannot reach anywhere outvoted the near taps that did, and the halo vanished a few
     // texels outside every foreground edge. Numerator and denominator are counted over the same taps, or the
     // ratio can exceed 1 and starve the far layer.
-    float  nearRMax = max(cocCenter.x, nearSmall) / (float)GATHER_DIV;
+    float  nearReach = max(max(cocCenter.x, nearSmall), nearDilated);
+    float  nearRMax  = nearReach / (float)GATHER_DIV;
     float3 wAllNear = 0.0;                    // the near disc's total
     float3 nearWCov = 0.0;                    // the share of it that landed here
 
@@ -921,13 +922,14 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // side owns the pixel, so only an in-focus pixel is left uncovered.
     // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
     // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
-    float  nearEff   = max(cocCenter.x, nearSmall);
-    // A cross-fade over the whole 0.5-4 px band, not a handover at one end of it. The gather cannot render a disc
-    // narrower than about two half-res texels, so below 4 px the full-res bridge carries the blur - but its share
-    // has to be *reduced* gradually across that band, or the pixel changes character at whichever CoC the handover
-    // sits on, which reads as a contour drawn along a smoothly receding surface.
-    float  nearSide  = saturate((nearEff - 0.5) / 3.5);
-    float  farSide   = saturate((cocCenter.y - 0.5) / 3.5);
+    float  nearEff   = nearReach;
+    // The ramp starts exactly where this pass early-outs. Below 1.5 px the layers are empty, so an ownership share
+    // that had already begun at 0.5 px would jump from its value to zero across a single pixel - which is a contour
+    // drawn along any surface receding through it. The full-res bridge covers everything under 1.5, and its share
+    // falls away as this one rises, so the two cross-fade to full ownership at 4 px where the gather can resolve a
+    // disc.
+    float  nearSide  = saturate((nearEff - 1.5) / 2.5);
+    float  farSide   = saturate((cocCenter.y - 1.5) / 2.5);
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
 
@@ -1223,13 +1225,14 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     float  small  = saturate((ownCoc - 0.5) / 3.0);
     if (small > 0.01 && uncovered > 0.05)
     {
-        // Weighted by luminance agreement, not a plain box: inside a pixel of a silhouette a blind 3x3 averages the
-        // foreground with the background behind it, which is the last place colour bleeds across an edge.
+        // Weighted by agreement on *depth*, not on brightness. A defocused lens blurs texture - mortar lines and brick
+        // grain included - and only refuses to cross a silhouette. Weighting by luminance did the opposite: it kept
+        // the mortar crisp inside the blur and then handed the pixel to a gather that blurred it, which is the step
+        // along the wall at whatever CoC the handover sits on.
         // The taps spread by the CoC itself, so what this delivers is the blur the CoC asks for - which is the
         // property that makes the handover invisible: whichever of the two owns the pixel, the reach is the same.
         // A fixed one-texel box was a faint smear next to a four-pixel gather, and half the CoC left a dip.
         float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
-        float  l0 = dot(sharp, HC_LUMA);
         float3 b  = 0.0;
         float  bw = 0.0;
 
@@ -1239,10 +1242,11 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
             [unroll]
             for (int i = -1; i <= 1; ++i)
             {
-                float3 sm = SampleSharp(uv + float2((float)i, (float)j) * t);
-                float  dl = abs(dot(sm, HC_LUMA) - l0);
-                float  wt = exp2(-dl * 4.0);      // half weight about a fifth of a stop apart
-                b  += sm * wt;
+                float2 suv = uv + float2((float)i, (float)j) * t;
+                float2 nc  = tex2Dlod(sCoC, float4(suv, 0.0, 0.0)).xy;
+                float  dc  = abs(max(nc.x, nc.y) - ownCoc);
+                float  wt  = exp2(-dc * dc * 0.5);   // half weight about 1.2 px of defocus apart
+                b  += SampleSharp(suv) * wt;
                 bw += wt;
             }
         }
