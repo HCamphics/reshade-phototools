@@ -637,8 +637,9 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
     // Only where there is background behind the pixel. The max is what keeps a one-pixel silhouette's own blur from
     // being divided away, but on a continuous foreground it lifts the CoC into a plateau five texels wide with a
     // step at the edge of the window - a hard contour drawn through the middle of the near ramp. Testing the far
-    // bound tells the two apart: a silhouette over background has one, a solid foreground does not.
-    float nearOut = (o0.y > 0.5) ? m : o0.x;
+    // bound tells the two apart: a silhouette over background has one, a solid foreground does not. Faded, not
+    // switched, because a receding surface crosses the threshold somewhere and the switch draws a line there.
+    float nearOut = lerp(o0.x, m, saturate(o0.y * 2.0));
 
     tex2Dstore(stCoCSmall, p, float4(nearOut, 0.0, 0.0, 0.0));
 }
@@ -921,11 +922,12 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
     // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
     float  nearEff   = max(cocCenter.x, nearSmall);
-    // Handover at 4 px, not 2: at 2 px the gather's radius is under two half-res texels, so its whole spiral lands
-    // in the same texel or two and the layer it takes over is barely blurred - a dead band between the full-res
-    // bridge and the gather. At 4 px the radius covers four, which is the smallest a half-res gather can render.
-    float  nearSide  = saturate((nearEff - 1.5) / 2.5);
-    float  farSide   = saturate((cocCenter.y - 1.5) / 2.5);
+    // A cross-fade over the whole 0.5-4 px band, not a handover at one end of it. The gather cannot render a disc
+    // narrower than about two half-res texels, so below 4 px the full-res bridge carries the blur - but its share
+    // has to be *reduced* gradually across that band, or the pixel changes character at whichever CoC the handover
+    // sits on, which reads as a contour drawn along a smoothly receding surface.
+    float  nearSide  = saturate((nearEff - 0.5) / 3.5);
+    float  farSide   = saturate((cocCenter.y - 0.5) / 3.5);
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
 
@@ -1147,6 +1149,13 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
     nearOut = ns / max(wsN, 1e-30);
 }
 
+// The largest defocus bound published for one tile, point-sampled: a max must never be interpolated.
+float Bounds1(int2 tile, float2 rcp)
+{
+    float4 b = tex2Dlod(sDilateTile, float4((float2(tile) + 0.5) * rcp, 0.0, 0.0));
+    return max(b.r, max(b.g, b.b));
+}
+
 float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 sharp = SampleSharp(uv);
@@ -1175,13 +1184,19 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
 
     float  ownCoc = max(coc.x, coc.y);
 
-    // The layers are empty all over a sharp tile (the gather wrote zeros there), so the upsample would return
-    // zeros twelve fetches later. The sub-pixel bridge below still runs: it works on the sharp frame.
-    int2   tile   = min(int2(vpos.xy) >> 3, int2(DIL_W - 1, DIL_H - 1));
-    float4 bounds = tex2Dlod(sDilateTile, float4((float2(tile) + 0.5) * float2(1.0 / (float)DIL_W,
-                                                 1.0 / (float)DIL_H), 0.0, 0.0));
+    // The layers are empty all over a sharp tile, so the upsample would return zeros twelve fetches later. The
+    // test has to cover the four tiles the bilinear upsample actually reads - its own tile being sharp says
+    // nothing about the neighbour it pulls a halo from, and skipping on the pixel's own tile dropped those halos
+    // in eight-pixel blocks. The sub-pixel bridge below still runs: it works on the sharp frame.
+    float2 gb    = uv * float2(GATHER_W, GATHER_H) - 0.5;
+    int2   b0    = int2(floor(gb));
+    int2   tA    = clamp(b0 / TILE_STEP, int2(0, 0), int2(DIL_W - 1, DIL_H - 1));
+    int2   tB    = clamp((b0 + 1) / TILE_STEP, int2(0, 0), int2(DIL_W - 1, DIL_H - 1));
+    float2 tRcp  = float2(1.0 / (float)DIL_W, 1.0 / (float)DIL_H);
+    float  tMax  = max(max(Bounds1(tA, tRcp), Bounds1(tB, tRcp)),
+                       max(Bounds1(int2(tB.x, tA.y), tRcp), Bounds1(int2(tA.x, tB.y), tRcp)));
     float4 farT   = 0.0, nearT = 0.0;
-    if (max(bounds.r, max(bounds.g, bounds.b)) >= 1.5)
+    if (tMax >= 1.5)
         UpSampleLayers(uv, ownCoc, farT, nearT);
 
     if (DebugView == 6)
