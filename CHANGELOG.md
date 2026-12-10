@@ -37,6 +37,31 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Digital Sensor: CCD Smear drew only its local halo, never the column streak.** The column texture was declared
+  two channels while the pass wrote three and the draw read the third, so the full-column charge streak was dropped
+  on write and read back as zero. It is four channels now.
+- **Digital Sensor: CCD Smear could not fire on an SDR frame at all.** The overflow test was a fixed 0.95 against
+  the mapped well, and the soft clip puts a full well at 0.916 - so the threshold asked for 0.16 EV above white at
+  the shipped clip knee, 1.01 EV at 1.0, and no SDR pixel could reach it. The threshold is 95 % of where white
+  lands, computed from the clip knee, so a clipped photosite smears at any setting.
+- **Digital Sensor: CCD Smear was twice as strong at 4K.** The column total summed raw rows, so the same scene
+  covered twice as many of them on a taller frame: measured, 9.94 at 1080p against 19.87 at 2160p for one scene.
+  It is a fraction of the frame height now, which is 0.0092 at all three resolutions.
+- **Digital Sensor: HDR10 frames were treated as Rec.709.** A PQ buffer carries Rec.2020 primaries, and the body's
+  matrices and every luminance here are derived against Rec.709 - so a saturated colour clipped in the wrong
+  photosite and a body's colour twist landed on the wrong hue. The primaries are crossed around the matrices and
+  the luminance weights follow the buffer. Rec.2020 luma is (0.2627, 0.6780, 0.0593) against Rec.709's
+  (0.2126, 0.7152, 0.0722), which is a several-percent error in every luminance this file computes.
+- **Digital Sensor: the optical low-pass was a six-neighbour kernel with a blind diagonal.** The previous fix made
+  it symmetric about the pixel but sampled two opposite corners, which leaves zeros on one anti-diagonal: 1/8 at the
+  four edges and two corners, 1/4 at the centre, nothing on the other two corners. It smoothed along one diagonal
+  and not the other, so a fence at 45 degrees kept its aliasing in one direction. All four corners give the
+  binomial in both axes, for two more fetches and the same strength.
+- **Digital Sensor: Tone Only kept the body's saturation.** The view drops the matrix and the colour twist with it,
+  but the preset's saturation was still applied afterwards, so the view was not the tone curve alone.
+- **Digital Sensor: two tooltips were wrong.** Micro Contrast described only its softening direction while negative
+  values soften and positive ones sharpen, and Amp Glow claimed to grow with the black level when it grows with the
+  ISO.
 - **Auto Exposure: highlight-weighted metering no longer underexposes the scene by two stops.** It measured the
   brightest part of the frame on purpose and then aimed *that* at 18 % grey, so a window or a sky covering a
   quarter of the frame was pulled down to middle grey: on the Sony Venice row, whose window is 75-98 %, a frame

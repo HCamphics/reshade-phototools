@@ -39,7 +39,7 @@
       never pays - the target itself stays declared, because the two bodies that sharpen do need it.
 
     Pipeline, 1 to 3 passes
-        SensorNoise   full     noise and wells into TexSensor   - only when NeedsNoisyImage()
+        SensorNoise   full     noise and wells into TexSensor   - only when the body needs it
         ColumnSmear   W x 1    per-column overflow: peak, its row, total  - only when CcdSmear > 0
         CameraColor   full     the colour science, and the noise too when it was not needed above
 
@@ -205,7 +205,7 @@ uniform float OpticalLowPass <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Micro Contrast";
-    ui_tooltip = "How much fine detail the sensor stack softens on purpose, to stop aliasing. 0.35 is a typical 24-megapixel body; 0 is a camera with no filter at all.";
+    ui_tooltip = "Negative softens the sensor's own detail to stop aliasing -0.35 is a typical 24-megapixel body. Positive sharpens instead, which is what a camcorder does in its ISP.";
 > = -0.35;
 
 uniform float Crosstalk <
@@ -226,7 +226,7 @@ uniform float AmpGlow <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Amp Glow";
-    ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. Grows with the black level. 0 is off.";
+    ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. Grows with the ISO, like every other thermal term. 0 is off.";
 > = 0.2;
 
 uniform float CcdSmear <
@@ -279,7 +279,9 @@ storage2D stSensor { Texture = TexSensor; };
 
 // One texel per column: (overflow above the well, the luminance-weighted row it sits at). 1 texel tall on
 // purpose - a smear is a column phenomenon.
-texture TexColumn { Width = BUFFER_WIDTH; Height = 1; Format = RG16F; };
+// Three channels: peak overflow, its row, and the column's overflow per row. RG16F held the first two and silently
+// dropped the third, which is the whole-column streak - the effect rendered only its local halo.
+texture TexColumn { Width = BUFFER_WIDTH; Height = 1; Format = RGBA16F; };
 
 sampler sColumn
 {
@@ -347,7 +349,16 @@ storage2D stHC_SensorBody { Texture = HC_SensorBody; };
     Helpers
 ==============================================================================*/
 
+// An HDR10 buffer carries Rec.2020 primaries and everything else here carries Rec.709, so the weights follow the
+// buffer and the sensor's own matrices - which are derived against Rec.709 - get the primaries crossed around
+// them in ToSensor and ToDisplay. Weighting a wide-gamut signal with narrow-gamut weights is a hue-dependent
+// error in every luminance this file computes: the noise magnitude, the white balance normalisation, the false
+// colour view and the zebra.
+#if HC_BUFFER_PQ
+static const float3 LUMA = float3(0.2627, 0.6780, 0.0593);
+#else
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+#endif
 
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear), 3 HDR10 (ST.2084
 // code values in Rec.2020). This file used to run the sRGB curves unconditionally and saturate at the end, which
@@ -402,7 +413,8 @@ uint FrameSeed()
 // Box-Muller: two independent unit normals from one logarithm and one sine/cosine.
 float2 Gauss2(float2 u)
 {
-    float r = sqrt(-2.0 * log(max(u.x, 1e-6)));
+    // log2 is one instruction and log is not; -2 ln u is -2 ln2 log2 u.
+    float r = sqrt(-1.3862944 * log2(max(u.x, 1e-6)));
     float sn, cs;
     sincos(6.2831853 * u.y, sn, cs);
 
@@ -557,11 +569,19 @@ float3 ToSensor(float3 v, SensorBody b)
 
     int p = max(b.profile, 0);
 
+    // The tables are Rec.709. An HDR10 buffer is Rec.2020, so the signal is crossed in here and back out in
+    // ToDisplay: without it a saturated colour clips in the wrong photosite and a body's colour twist lands on
+    // the wrong hue - silent, and it reads as a slightly odd grade rather than as a bug.
+    float3 c7 = v;
+#if HC_BUFFER_PQ
+    c7 = HCColor_Rec2020ToSRGB(c7);
+#endif
+
     float3 r0 = lerp(float3(1.0, 0.0, 0.0), HC_CAM_MAT_INV[p * 3 + 0], b.matMix);
     float3 r1 = lerp(float3(0.0, 1.0, 0.0), HC_CAM_MAT_INV[p * 3 + 1], b.matMix);
     float3 r2 = lerp(float3(0.0, 0.0, 1.0), HC_CAM_MAT_INV[p * 3 + 2], b.matMix);
 
-    return float3(dot(r0, v), dot(r1, v), dot(r2, v));
+    return float3(dot(r0, c7), dot(r1, c7), dot(r2, c7));
 }
 
 float3 ToDisplay(float3 v, SensorBody b)
@@ -575,7 +595,11 @@ float3 ToDisplay(float3 v, SensorBody b)
     float3 r1 = lerp(float3(0.0, 1.0, 0.0), HC_CAM_MAT[p * 3 + 1], b.matMix);
     float3 r2 = lerp(float3(0.0, 0.0, 1.0), HC_CAM_MAT[p * 3 + 2], b.matMix);
 
-    return float3(dot(r0, v), dot(r1, v), dot(r2, v));
+    float3 c7 = float3(dot(r0, v), dot(r1, v), dot(r2, v));
+#if HC_BUFFER_PQ
+    c7 = HCColor_SRGBToRec2020(c7);
+#endif
+    return c7;
 }
 
 // The clean frame the sensor sees, optically low-passed in linear light, at the exposure the shutter asks for.
@@ -585,10 +609,18 @@ float3 ToDisplay(float3 v, SensorBody b)
 // around that corner, so one read half a texel up and left is a box centred a quarter of a pixel away from the
 // pixel it gets blended into: at the shipped -0.35 that dragged the whole image an eighth of a pixel up and
 // left, against the depth buffer and every other effect, and further the harder the low-pass was set. A pair at
-// +-half a texel averages to the binomial [1 2 1] centred exactly on the pixel - no phase shift at all. The same
-// weight leaves the centre; splitting it across both sides raises the second moment by a tenth at the shipped
-// -0.35 (radius 0.28 px to 0.30 px), which is the honest cost of centring it and is invisible beside an eighth
-// of a pixel of misregistration.
+// Four corner reads average to the binomial [1 2 1] in both axes, centred exactly on the pixel - no phase shift,
+// and no direction either. Two opposite corners are not enough: sampling at -half and +half in *both* axes lands
+// on the main diagonal, which leaves the kernel
+//
+//     1/8 1/8  0
+//     1/8 1/4 1/8
+//      0  1/8 1/8
+//
+// - zero on one anti-diagonal, so the low-pass smooths along one diagonal and not the other, and a fence at
+// 45 degrees keeps its aliasing in one direction. All four corners give 1/16 2/16 1/16 both ways, which is the
+// isotropy the filter exists for. Two more fetches, only when the low-pass is on, and the centre weight is
+// identical (1 - 3w/4), so the strength does not move.
 float3 SampleClean(float2 uv, float2 texel, float olpf)
 {
     float3 c = SRGBToLinear(tex2Dlod(sBack, float4(uv, 0.0, 0.0)).rgb);
@@ -597,8 +629,10 @@ float3 SampleClean(float2 uv, float2 texel, float olpf)
     if (olpf <= 0.0)
         return c * gain;
 
-    float3 soft = 0.5 * (SRGBToLinear(tex2Dlod(sBack, float4(uv - texel * 0.5, 0.0, 0.0)).rgb)
-                       + SRGBToLinear(tex2Dlod(sBack, float4(uv + texel * 0.5, 0.0, 0.0)).rgb));
+    float3 soft = 0.25 * (SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
+                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
+                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb)
+                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb));
 
     return lerp(c, soft, olpf * 0.5) * gain;
 }
@@ -606,9 +640,11 @@ float3 SampleClean(float2 uv, float2 texel, float olpf)
 // Does anything need the noisy frame as an *image*? Two things do: the ISP sharpening needs its neighbours'
 // noise, and the CCD smear needs a column statistic of the frame. Everything else here is per-pixel, so for a
 // normal preset the noise runs inside the composite and the 16 MB intermediate is never written.
-bool NeedsNoisyImage()
+bool NeedsNoisyImage(SensorBody b)
 {
-    return CcdSmear > 0.0 || GetSensorBody().sharpen > 0.0;
+    // Takes the body rather than resolving its own: both entry points need one anyway, and a second
+    // GetSensorBody() per pixel is a second set of table lookups, a log2 and two rsqrts for the same struct.
+    return CcdSmear > 0.0 || b.sharpen > 0.0;
 }
 
 // The body's whole sensor, for one pixel: light in, scene-linear light out, plus the noise magnitude the debug
@@ -666,11 +702,13 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     // 3. Shot and read noise, one Gaussian per channel. The variances add, so the two sources are one draw:
     //    sigma = sqrt(e + read^2), which is the paper's formula and the reason there is no Poisson loop here.
     //    Two Box-Muller pairs carry three channels; the frame seed is what makes the draw different every frame.
-    float3 sigmaE = sqrt(max(e + darkE, 0.0) + b.readE * b.readE);
-    float3 n3     = 0.0;
+    float3 n3 = 0.0;
 
     if (NoiseAmount > 0.0)
     {
+        // Inside the guard: three square roots and the read-noise term for a draw that is about to be
+        // multiplied by zero.
+        float3 sigmaE = sqrt(max(e + darkE, 0.0) + b.readE * b.readE);
         const uint seed = FrameSeed();
         const float2 rg = ValueGauss2(p, b.block, seed);
         const float2 bb = ValueGauss2(p + int2(19, 7), b.block, seed + 1u);
@@ -745,16 +783,17 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
         tex2Dstore(stHC_SensorBody, int2(0, 0),
                    float4(CameraPreset, (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
 
-    if (!NeedsNoisyImage())
+    SensorBody b = GetSensorBody();
+
+    if (!NeedsNoisyImage(b))
         return;
 
     if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
         return;
 
-    int2       p     = int2((int)tid.x, (int)tid.y);
-    float2     uv    = (float2(p) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
-    float2     texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
-    SensorBody b     = GetSensorBody();
+    int2   p     = int2((int)tid.x, (int)tid.y);
+    float2 uv    = (float2(p) + 0.5) * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
     float  noiseMag;
     float3 lin = SensorSample(SampleClean(uv, texel, b.olpf), uv, p, b, noiseMag);
@@ -797,6 +836,13 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     float my   = 0.0;
     float wsum = 0.0;
 
+    // Where *white* lands once the well has been soft-clipped, which is what "overflowed" means on this side of
+    // the sensor. Step 5 maps a full well (v = 1) to k + (1 - k)(1 - 1/e): 0.916 at the shipped ClipKnee of 0.35
+    // and 0.761 at 1.0. A fixed 0.95 in the mapped space therefore asked for 0.16 EV above white on one setting
+    // and 1.6 EV on the other, and no SDR pixel could reach it at all - which is why nothing smeared.
+    const float kClip   = lerp(1.0, 0.35, saturate(ClipKnee));
+    const float wellTop = kClip + (1.0 - kClip) * (1.0 - exp(-1.0));
+
     for (uint y = gid.y; y < (uint)BUFFER_HEIGHT; y += SMEAR_SLICES)
     {
         float3 sp = tex2Dlod(sSensor, float4((col + 0.5) * BUFFER_RCP_WIDTH,
@@ -805,7 +851,7 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
         // The peak channel, not the luma. The well that overflows is one photosite, and a saturated blue is the
         // clearest case of it: its luma is 0.07, so a blue specular blew its well, clipped and produced no smear
         // at all. Overflow is what any single channel has past the top.
-        float over = max(max(sp.r, max(sp.g, sp.b)) - 0.95, 0.0);
+        float over = max(max(sp.r, max(sp.g, sp.b)) - 0.95 * wellTop, 0.0);
         if (over > 0.0)
         {
             // The strongest row and where it is, not a centroid: two highlights in one column put the centroid
@@ -843,8 +889,11 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
         tSum += g_smearSum[i];
     }
 
+    // Both statistics are per frame height: the peak is already a mapped value, and the total is divided by the row
+    // count. Summing raw rows made the streak twice as bright at 4K, because the same scene then covers twice as
+    // many of them - and a 200-row highlight put a fifth of white down the whole column at 1080p.
     tex2Dstore(stColumn, int2((int)tid.x, 0),
-               float4(tMax, tY * BUFFER_RCP_HEIGHT, tSum, 0.0));
+               float4(tMax, tY * BUFFER_RCP_HEIGHT, tSum * BUFFER_RCP_HEIGHT, 0.0));
 }
 
 /*==============================================================================
@@ -863,7 +912,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     float3 lin;
     float  noiseMag;
 
-    if (NeedsNoisyImage())
+    if (NeedsNoisyImage(b))
     {
         float4 sensor = tex2Dfetch(sSensor, p);
 
@@ -903,7 +952,11 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     // column a few percent deep while the light itself is not dimmed by it.
     if (CcdSmear > 0.0)
     {
-        const float SMEAR_TRANSFER = 0.02;
+        // Charge transfer inefficiency, per frame height of overflow: a highlight covering 1 % of the height
+        // deposits 1 % of its own overflow in every row it is read through, so a small light streaks faintly and a
+        // blown window streaks a few percent deep - which is what a CCD does. The scale is one because the total is
+        // already a fraction of the height; the units cancel and only the inefficiency is left.
+        const float SMEAR_TRANSFER = 1.0;
 
         float3 col = tex2Dlod(sColumn, float4(uv.x, 0.5, 0.0, 0.0)).xyz;
         float  d   = abs(uv.y - col.y);
@@ -948,6 +1001,11 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
         shoulder   = Shoulder;
         saturation = Saturation;
     }
+
+    // Tone Only means the tone curve and nothing else: the body's saturation is part of its colour twist, which
+    // that view drops along with the matrix, so it must not come back in through the look.
+    if (DebugView == 3)
+        saturation = 1.0;
 
     // White balance and the body's matrix are behind us: both run in sensor space inside SensorSample, where the
     // wells are, so a channel clips after the balance and before the look. What is left here is the look itself.
