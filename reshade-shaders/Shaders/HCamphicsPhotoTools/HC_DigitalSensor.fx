@@ -171,6 +171,17 @@ uniform float ChromaNoise <
     ui_tooltip = "Extra noise in red and blue. 1 is as clean as green; real sensors are 1.1 to 1.5.";
 > = 1.15;
 
+// Multi-frame capture: phones and any camera in a night mode read this many frames and average them. The noise
+// falls by the square root of the count, which is the whole point of the mode - a 12-frame stack turns a grain
+// that the sensor could not avoid into a clean frame. Statistically identical to reading N frames and averaging
+// them, because a photo is a static scene; it costs one multiplication rather than N draws.
+uniform int StackFrames <
+    ui_type = "drag"; ui_min = 1; ui_max = 32; ui_step = 1;
+    ui_category = "Noise";
+    ui_label = "Stack Frames";
+    ui_tooltip = "Frames averaged in a multi-frame mode. Noise falls as the square root: 12 frames is 3.5x cleaner. 1 is a single exposure.";
+> = 1;
+
 uniform float Demosaic <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
@@ -472,6 +483,8 @@ struct SensorBody
     float xtalk;     // colour crosstalk
     float sharpen;   // ISP edge enhancement
     float olpf;      // optical low-pass, 0 to 1
+    float sub;       // noise averaging from the sensor's photosites down to the back buffer
+                   // (1.0 when the buffer is at least as big as the sensor)
 };
 
 SensorBody GetSensorBody()
@@ -509,6 +522,26 @@ SensorBody GetSensorBody()
         b.block = 1.0;
     if (b.block < 1.0)
         b.block = 1.0;
+
+    // Resolution. The wells are per photosite and the buffer is not the sensor: a 24 MP body packs eleven
+    // photosites into one 1080p pixel, so the noise at that output is 3.4x smaller than one photosite's -
+    // which is why a phone at ISO 400 reads grainier than a full frame at the same print size. The count is
+    // already in the file: the gate and the pitch are per body, and the photosites are what divides out of
+    // them. Binning needs no separate term - a 4-in-1 readout and a downscale are both just averaging more
+    // sensor area into the same output pixel.
+    float2 gate  = (b.profile >= 0) ? HC_CAM_GATE[b.profile].xy : float2(36.0, 24.0);
+    float  pitch = (b.profile >= 0) ? HC_CAM_GATE[b.profile].z  : 6.0;
+    float  sensorPx = (gate.x * 1000.0 / pitch) * (gate.y * 1000.0 / pitch);
+    float  bufferPx = (float)BUFFER_WIDTH * (float)BUFFER_HEIGHT;
+    b.sub = (sensorPx > bufferPx) ? rsqrt(sensorPx / bufferPx) : 1.0;
+
+    // ...and the multi-frame mode divides it again, because averaging N exposures is averaging N samples of the
+    // same scene: the variance falls by N and the sigma by its root.
+    b.sub *= rsqrt(max((float)StackFrames, 1.0));
+
+    // A 2 px demosaic cell is sub-pixel once eleven photosites average into one output pixel, so the blotch
+    // correlation fades toward fine grain exactly when the resolution ratio says it should.
+    b.block = 1.0 + (b.block - 1.0) * b.sub;
 
     b.sharpen = saturate(OpticalLowPass) + ((b.profile >= 0) ? HC_CAM_CFA[b.profile].w : 0.0);
     b.olpf    = saturate(-OpticalLowPass);
@@ -603,7 +636,9 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
         const float2 rg = ValueGauss2(p, b.block, seed);
         const float2 bb = ValueGauss2(p + int2(19, 7), b.block, seed + 1u);
 
-        n3 = float3(rg.x * sigmaE.r * b.bleed, rg.y * sigmaE.g, bb.x * sigmaE.b * b.bleed);
+        // Divided by the photosite averaging: the variance adds over those photosites and the signal sums, so
+        // the ratio falls by its square root.
+        n3 = float3(rg.x * sigmaE.r * b.bleed, rg.y * sigmaE.g, bb.x * sigmaE.b * b.bleed) * b.sub;
     }
 
     noiseMag = saturate(dot(abs(n3 / b.gain), LUMA) * 40.0);
