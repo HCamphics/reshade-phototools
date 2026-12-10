@@ -1230,7 +1230,7 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
         float4 sb = tex2Dlod(sDilateTile, float4((float2(st) + 0.5) * float2(1.0 / (float)DIL_W,
                                                            1.0 / (float)DIL_H), 0.0, 0.0));
         if (max(sb.r, max(sb.g, sb.b)) < 1.5)
-            return tex2D(ReShade::BackBuffer, uv);
+            return float4(tex2D(ReShade::BackBuffer, uv).rgb, 1.0);   // same alpha the normal path writes
     }
 
     // The layers are empty all over a sharp tile, so the upsample would return zeros twelve fetches later. The
