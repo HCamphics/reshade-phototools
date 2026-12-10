@@ -37,6 +37,34 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Digital Sensor: the optical low-pass was shifting the image a sub-pixel up and left.** A bilinear read at a
+  texel corner returns the two-by-two box around that corner, so the one blur available sat a quarter of a pixel
+  away from the pixel it was blended into: at the shipped -0.35 the whole frame was dragged an eighth of a pixel
+  off the depth buffer and every other effect, and further the harder the slider was set. It reads a symmetric
+  pair now, which has no phase shift at all. One extra fetch, only when the low-pass is on, and the blur radius
+  moves by 0.02 px - the price of centring it.
+- **Digital Sensor: only a pure white highlight produced any CCD smear.** The overflow test was the pixel's luma
+  against 0.95, and a well overflows one photosite at a time: a fully saturated red reads 0.21 by luma and a blue
+  0.07, so neither ever smeared. It tests the peak channel now.
+- **Digital Sensor: a smear could appear between two highlights and on neither.** The reduction stored one
+  vertical centroid per column, so two lights at a tenth and nine tenths of the height put the smear in the dark
+  gap between them - 432 px from each, where the falloff is 0.004. It keeps the peak's own row, and adds the part
+  that was always missing: the column's total overflow, spread over the whole column at a 2 % per-row transfer
+  inefficiency, which is what the shift register actually does.
+- **Digital Sensor: dark current and amp glow were a pedestal with no noise and no ceiling.** They were added after
+  the noise draw and after the well clip, so they could neither carry shot noise nor saturate. Both are thermal
+  charge in the well and go in as electrons before the noise now: at ISO 800 the deep-shadow sigma rises from 2.0
+  to 3.4 electrons, and a pushed exposure clips the way it should. No change at base ISO, where the push term is
+  zero.
+- **Digital Sensor: the white balance was spaced in kelvin.** A colour temperature difference is proportional to
+  1/T, so 3000 to 2000 K - by far the larger colour change - took the same 0.154 of the slider as 11000 to 12000.
+  It is spaced in mireds now, as every camera's kelvin slider is, which moves 0.48 of the range for the first and
+  0.02 for the second. Two side effects worth knowing: the gain is normalised by its own luma, so a white balance
+  can no longer change the exposure, and the warm end of the slider is much gentler than it was (12000 K used to
+  add 25 % to red, now 6 %). 6500 K is still exactly inert.
+- **Digital Sensor: the Zebra view only marked full white.** It reads the peak channel now, because the sensor
+  clips per channel and a saturated blue is the case a photographer most needs to see; the dimmed frame behind it
+  is also dimmed in linear light, so the two stops stay two stops on a PQ curve.
 - **Depth of field: an anamorphic lens was clipping the top and bottom off every bokeh oval.** The pupil was read
   at the tap's screen offset, which is the ellipse the anamorphic squeezes the disc into - so the blades, the
   cat's-eye carve and the dust lean were stretched with it as well, and at Anamorphic 2.0 the outer two thirds of

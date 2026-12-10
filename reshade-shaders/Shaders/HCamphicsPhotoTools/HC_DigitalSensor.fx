@@ -40,7 +40,7 @@
 
     Pipeline, 1 to 3 passes
         SensorNoise   full     noise and wells into TexSensor   - only when NeedsNoisyImage()
-        ColumnSmear   W x 1    per-column overflow, two-stage  - only when CcdSmear > 0
+        ColumnSmear   W x 1    per-column overflow: peak, its row, total  - only when CcdSmear > 0
         CameraColor   full     the colour science, and the noise too when it was not needed above
 
     Needs no depth. Reads HC_CameraLink.fx only for the missing-link warning.
@@ -550,6 +550,11 @@ SensorBody GetSensorBody()
 // sensor stage is a no-op and the effect is the plain RGB model it started as.
 float3 ToSensor(float3 v, SensorBody b)
 {
+    // The matrix blends toward identity by matMix, so at zero the stage is the identity: six dots and six
+    // lerps to multiply by one. Tone Only and Matrix Strength 0 are the ordinary cases.
+    if (b.matMix <= 0.0)
+        return v;
+
     int p = max(b.profile, 0);
 
     float3 r0 = lerp(float3(1.0, 0.0, 0.0), HC_CAM_MAT_INV[p * 3 + 0], b.matMix);
@@ -561,6 +566,9 @@ float3 ToSensor(float3 v, SensorBody b)
 
 float3 ToDisplay(float3 v, SensorBody b)
 {
+    if (b.matMix <= 0.0)
+        return v;
+
     int p = max(b.profile, 0);
 
     float3 r0 = lerp(float3(1.0, 0.0, 0.0), HC_CAM_MAT[p * 3 + 0], b.matMix);
@@ -571,9 +579,16 @@ float3 ToDisplay(float3 v, SensorBody b)
 }
 
 // The clean frame the sensor sees, optically low-passed in linear light, at the exposure the shutter asks for.
-// One fetch for the 2x2 box rather than four: sampling the back buffer at the corner between the four texels a
-// box would average returns exactly their mean, because bilinear weights are 0.25 each at a texel corner. In
-// linear light on purpose - averaging encoded values is a brightness curve, not a blur.
+// In linear light on purpose - averaging encoded values is a brightness curve, not a blur.
+//
+// The low-pass is two fetches, symmetric about the pixel. A bilinear read at a texel *corner* is the 2x2 box
+// around that corner, so one read half a texel up and left is a box centred a quarter of a pixel away from the
+// pixel it gets blended into: at the shipped -0.35 that dragged the whole image an eighth of a pixel up and
+// left, against the depth buffer and every other effect, and further the harder the low-pass was set. A pair at
+// +-half a texel averages to the binomial [1 2 1] centred exactly on the pixel - no phase shift at all. The same
+// weight leaves the centre; splitting it across both sides raises the second moment by a tenth at the shipped
+// -0.35 (radius 0.28 px to 0.30 px), which is the honest cost of centring it and is invisible beside an eighth
+// of a pixel of misregistration.
 float3 SampleClean(float2 uv, float2 texel, float olpf)
 {
     float3 c = SRGBToLinear(tex2Dlod(sBack, float4(uv, 0.0, 0.0)).rgb);
@@ -582,7 +597,8 @@ float3 SampleClean(float2 uv, float2 texel, float olpf)
     if (olpf <= 0.0)
         return c * gain;
 
-    float3 soft = SRGBToLinear(tex2Dlod(sBack, float4(uv - texel * 0.5, 0.0, 0.0)).rgb);
+    float3 soft = 0.5 * (SRGBToLinear(tex2Dlod(sBack, float4(uv - texel * 0.5, 0.0, 0.0)).rgb)
+                       + SRGBToLinear(tex2Dlod(sBack, float4(uv + texel * 0.5, 0.0, 0.0)).rgb));
 
     return lerp(c, soft, olpf * 0.5) * gain;
 }
@@ -609,8 +625,20 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //     that are the point: a channel pushed up by a tungsten setting also runs out of headroom sooner, and the
     //     matrix that follows sees a balanced signal rather than an unbalanced one. Normalized so 6500 K with no
     //     tint is exactly inert.
-    float tWB = clamp((WhiteBalance - 6500.0) / 6500.0, -1.0, 1.0);
-    s *= float3(1.0 + 0.30 * tWB, 1.0 - 0.20 * Tint, 1.0 - 0.30 * tWB);
+    //
+    //     Spaced in mireds, and keeping the control's own convention - the tooltip's 'higher is warmer', so 2000 K
+    //     is the cool end. What mireds fix is the spacing: a colour temperature difference is proportional to 1/T,
+    //     so stepping linearly in kelvin spends the same 0.154 of the range on 2000 to 3000 as on 11000 to 12000,
+    //     where the first is twenty times the colour change. Every camera's kelvin slider is spaced this way, which
+    //     is why equal steps feel equal. Measured: 3000 to 2000 K moves 0.48 of the range, 12000 to 11000 moves
+    //     0.02, and linearly in kelvin both move 0.154.
+    //
+    //     Normalised by the gain's own luma so a white balance cannot change the exposure along with the colour -
+    //     the point of moving white balance onto the sensor signal is that the wells see it, not that the frame
+    //     gets darker. At 6500 K with no tint the gain is exactly one and none of this runs.
+    float tWB   = clamp((153.846 - 1.0e6 / max(WhiteBalance, 1.0)) / 346.154, -1.0, 1.0);
+    float3 wb   = float3(1.0 + 0.30 * tWB, 1.0 - 0.20 * Tint, 1.0 - 0.30 * tWB);
+    s *= wb / max(dot(wb, LUMA), 1e-3);
 
     // 2. Electrons at this ISO, then the sensor's own gain pattern. Both static maps are fetched once: photo
     //    response scales the signal, dark current offsets it later.
@@ -620,10 +648,20 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     if (PhotoResponse > 0.0)
         e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * PhotoResponse);
 
+    // 2b. Dark current and amp glow, in electrons, before the noise and before the well. Both are thermal charge
+    //     that accumulated in the well during the exposure, so both carry shot noise of their own and both count
+    //     toward saturation. Added after the noise and after the clip - which is where they were - they were a
+    //     mathematically clean pedestal that could never saturate: no sensor has one. Uneven per channel on
+    //     purpose, since the dark current of a real sensor is (it is what puts the magenta bias in a long
+    //     exposure), and modulated by the baked dark-current map rather than being flat.
+    float2 edge  = abs(uv - 0.5) * 2.0;
+    float3 darkE = (BlackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g)
+                  + AmpGlow * b.push * 0.010 * dot(edge, edge)) * b.gain;
+
     // 3. Shot and read noise, one Gaussian per channel. The variances add, so the two sources are one draw:
     //    sigma = sqrt(e + read^2), which is the paper's formula and the reason there is no Poisson loop here.
     //    Two Box-Muller pairs carry three channels; the frame seed is what makes the draw different every frame.
-    float3 sigmaE = sqrt(max(e, 0.0) + b.readE * b.readE);
+    float3 sigmaE = sqrt(max(e + darkE, 0.0) + b.readE * b.readE);
     float3 n3     = 0.0;
 
     if (NoiseAmount > 0.0)
@@ -639,16 +677,21 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 
     noiseMag = saturate(dot(abs(n3 / b.gain), LUMA) * 40.0);
 
-    float3 noisy = e + n3 * NoiseAmount;
+    float3 noisy = e + darkE + n3 * NoiseAmount;
 
     // 4. The readout's own offsets, in electrons, from the baked strips: the ADC bank's per-column offset with
     //    its slow drift, and the row offset. Static on purpose - this is the chip, not the frame - and one scalar
     //    for all three channels, because it is one amplifier's offset.
-    float3 colStrip = StripTexel(p.x, 0);
-    float3 rowStrip = StripTexel(p.y, 1);
-    float  fpn      = (colStrip.r - 0.5) * 2.0 * ColumnFpn + (colStrip.b - 0.5) * ColumnFpn
-                    + (rowStrip.r - 0.5) * 2.0 * Banding  + (rowStrip.b - 0.5) * Banding;
-    noisy += fpn * b.readE * 8.0;
+    // Two fetches, and both controls are off in most presets: a uniform branch costs one comparison and no
+    // memory traffic at all.
+    if (ColumnFpn > 0.0 || Banding > 0.0)
+    {
+        float3 colStrip = StripTexel(p.x, 0);
+        float3 rowStrip = StripTexel(p.y, 1);
+        float  fpn      = (colStrip.r - 0.5) * 2.0 * ColumnFpn + (colStrip.b - 0.5) * ColumnFpn
+                        + (rowStrip.r - 0.5) * 2.0 * Banding  + (rowStrip.b - 0.5) * Banding;
+        noisy += fpn * b.readE * 8.0;
+    }
 
     // 5. Back to scene-referred units inside the sensor space, where the wells saturate. Each channel runs out of
     //    its own headroom, so which one clips first is the body's matrix talking: a blown red and a blown blue
@@ -665,14 +708,7 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     if (b.xtalk > 0.0)
         v = v * (1.0 - 2.0 * b.xtalk) + (v.gbr + v.brg) * b.xtalk;
 
-    // 7. Dark current: a pedestal that grows as the ISO is pushed, uneven per channel (the magenta bias real
-    //    sensors show) and modulated by the baked dark-current map, plus thermal glow from the frame edge.
-    float3 pedestal = BlackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g);
-    float2 edge     = abs(uv - 0.5) * 2.0;
-    float  glow     = AmpGlow * b.push * 0.010 * dot(edge, edge);
-    v = max(v + pedestal + glow, 0.0);
-
-    // 8. The ADC's quantisation, where the paper puts it: after conversion gain, before white balance and the
+    // 7. The ADC's quantisation, where the paper puts it: after conversion gain, before white balance and the
     //    colour matrix. The levels are counted against the well rather than against SDR white, so the step
     //    density is the sensor's - which is why an 8-bit body bands in the shadows and not in the highlights.
     if (Bits > 0)
@@ -683,7 +719,7 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
         v = floor(v * stepSize + 0.5) / stepSize;
     }
 
-    // 9. Back to display-referred light. Below clipping this is the inverse of step 1, so nothing has moved; above
+    // 8. Back to display-referred light. Below clipping this is the inverse of step 1, so nothing has moved; above
     //    it, the difference is the body's own highlight colour.
     return ToDisplay(max(v, 0.0), b);
 }
@@ -737,7 +773,7 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
 #define SMEAR_SLICES 8
 
 groupshared float g_smearMax[64 * SMEAR_SLICES];
-groupshared float g_smearWy [64 * SMEAR_SLICES];
+groupshared float g_smearY  [64 * SMEAR_SLICES];
 groupshared float g_smearSum[64 * SMEAR_SLICES];
 
 [shader("compute")]
@@ -753,7 +789,7 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     uint slot = gid.x + gid.y * 64u;
 
     float mx   = 0.0;
-    float wy   = 0.0;
+    float my   = 0.0;
     float wsum = 0.0;
 
     for (uint y = gid.y; y < (uint)BUFFER_HEIGHT; y += SMEAR_SLICES)
@@ -761,17 +797,25 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
         float3 sp = tex2Dlod(sSensor, float4((col + 0.5) * BUFFER_RCP_WIDTH,
                                              (y + 0.5) * BUFFER_RCP_HEIGHT, 0.0, 0.0)).rgb;
 
-        float over = max(dot(sp, LUMA) - 0.95, 0.0);
+        // The peak channel, not the luma. The well that overflows is one photosite, and a saturated blue is the
+        // clearest case of it: its luma is 0.07, so a blue specular blew its well, clipped and produced no smear
+        // at all. Overflow is what any single channel has past the top.
+        float over = max(max(sp.r, max(sp.g, sp.b)) - 0.95, 0.0);
         if (over > 0.0)
         {
-            mx    = max(mx, over);
-            wy   += over * (float)y;
+            // The strongest row and where it is, not a centroid: two highlights in one column put the centroid
+            // between them, which draws one smear in the dark gap and none on either light.
+            if (over > mx)
+            {
+                mx = over;
+                my = (float)y;
+            }
             wsum += over;
         }
     }
 
     g_smearMax[slot] = mx;
-    g_smearWy [slot] = wy;
+    g_smearY  [slot] = my;
     g_smearSum[slot] = wsum;
 
     barrier();
@@ -779,20 +823,23 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     if (gid.y != 0u || tid.x >= (uint)BUFFER_WIDTH)
         return;
 
-    float tMax = 0.0, tWy = 0.0, tSum = 0.0;
+    float tMax = 0.0, tY = 0.0, tSum = 0.0;
     [unroll]
     for (uint s = 0; s < SMEAR_SLICES; ++s)
     {
         uint i = gid.x + s * 64u;
 
-        tMax = max(tMax, g_smearMax[i]);
-        tWy  += g_smearWy[i];
+        // Argmax across the slices, so the peak keeps its own row.
+        if (g_smearMax[i] > tMax)
+        {
+            tMax = g_smearMax[i];
+            tY   = g_smearY[i];
+        }
         tSum += g_smearSum[i];
     }
 
-    float yc = (tSum > 1e-6) ? (tWy / tSum) * BUFFER_RCP_HEIGHT : 0.0;
-
-    tex2Dstore(stColumn, int2((int)tid.x, 0), float4(tMax, yc, 0.0, 0.0));
+    tex2Dstore(stColumn, int2((int)tid.x, 0),
+               float4(tMax, tY * BUFFER_RCP_HEIGHT, tSum, 0.0));
 }
 
 /*==============================================================================
@@ -839,14 +886,24 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
 
     // CCD vertical smear: charge overflowing a clipped photosite is dragged out along the column by the shift
-    // register. The reduction pass already found the overflow and where it sits, so this is one fetch and a
-    // falloff.
+    // register. The reduction pass found three things, and the effect needs all three - a smear is not one shape.
+    //
+    //   * the brightest overflow in the column and the row it is on: a local bleed around the light itself.
+    //   * the column's total overflow: every row is read out through the same register, so the charge that
+    //     passed through leaves a share on all of them, not on the rows near the light. This is the part that
+    //     reads as a smear on a CCD and the part a centroid could not produce.
+    //
+    // SMEAR_TRANSFER is the charge transfer inefficiency per row - 2 % of the column's overflow deposited in each
+    // pixel as it goes by, which is the right order for a good CCD and the reason a bright light streaks a whole
+    // column a few percent deep while the light itself is not dimmed by it.
     if (CcdSmear > 0.0)
     {
-        float2 col = tex2Dlod(sColumn, float4(uv.x, 0.5, 0.0, 0.0)).xy;
+        const float SMEAR_TRANSFER = 0.02;
+
+        float3 col = tex2Dlod(sColumn, float4(uv.x, 0.5, 0.0, 0.0)).xyz;
         float  d   = abs(uv.y - col.y);
 
-        lin += col.x * CcdSmear * exp(-d * 14.0) * float3(0.85, 0.90, 1.0);
+        lin += (col.x * exp(-d * 14.0) + col.z * SMEAR_TRANSFER) * CcdSmear * float3(0.85, 0.90, 1.0);
     }
 
     // Edge enhancement: the sharpening a consumer body bakes in, and the thing the VX1000 is recognised by. It is
@@ -858,6 +915,13 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
                      + tex2Dlod(sSensor, float4(uv + float2(0.0, texel.y), 0.0, 0.0)).rgb
                      + tex2Dlod(sSensor, float4(uv - float2(0.0, texel.y), 0.0, 0.0)).rgb) * 0.25;
 
+        // In linear light, and that is deliberate. Taking the mask in a compressive space and expanding it back
+        // looks like it would bound the bright overshoot, and it does the opposite: the inverse expands the same
+        // relative excursion further than the compression shrank it. Measured on a 0.5 to 4.0 edge at sharpen 0.5,
+        // linear gives +44 % on the light side and sqrt-then-square +56 %; on a 0.5 to 50 edge, +50 % against
+        // +66 %. What is genuinely asymmetric is that the dark side can only fall to zero while the light side has
+        // no ceiling, and no choice of space fixes that - it takes a bounded form, such as multiplying by
+        // exp(k * log(lin / blur)), which adds and removes the same number of stops on both sides.
         lin = max(lin + (lin - blur) * b.sharpen * 2.0, 0.0);
     }
 
@@ -914,9 +978,12 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
     if (DebugView == 5)
     {
-        // Zebra: everything at or above display white, over a dimmed image so the framing stays readable.
-        float3 enc = LinearToSRGB(lin);
-        return (dot(lin, LUMA) >= 0.98) ? float4(1.0, 0.0, 1.0, 1.0) : float4(enc * 0.55, 1.0);
+        // Zebra: any channel at or above display white, over a dimmed image so the framing stays readable. The
+        // peak channel rather than the luma, because the sensor clips per channel: a saturated blue reads 0.07 by
+        // luma and is the one case where the photographer most needs to know. Dimmed in linear light, so two stops
+        // down stays two stops down on a PQ curve instead of turning into a different tone.
+        float3 enc = LinearToSRGB(lin * 0.25);
+        return (max(lin.r, max(lin.g, lin.b)) >= 0.98) ? float4(1.0, 0.0, 1.0, 1.0) : float4(enc, 1.0);
     }
 
     float luma = dot(lin, LUMA);
