@@ -768,7 +768,12 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
             float sa     = (SphericalAberration >= 0.0) ? lerp(0.35, 1.45, rNorm * rNorm)
                                                        : lerp(1.45, 0.35, rNorm * rNorm);
             float saEff  = (saSign > 0.0) ? sa : (1.8 - sa);
-            ap *= lerp(1.0, saEff, abs(SphericalAberration));
+            // Third-order SA's wavefront error goes as NA^4 while defocus goes as NA^2, so the shape factor
+            // falls as 1/N^2: the rim keeps its wide-open bite at f/2.8, is a quarter of it by f/5.6 and a
+            // sixteenth by f/11. Held flat, the rim looked identical at every stop, which no lens does.
+            float fN     = max(HCCam_FNumber(), 1.0);
+            float saFall = min((2.8 / fN) * (2.8 / fN), 1.0);
+            ap *= lerp(1.0, saEff, abs(SphericalAberration) * saFall);
         }
         // Weighted by the tap's own brightness. saturate() capped an HDR specular at the same boost as a white
         // SDR pixel, so above 1.0 the term adds headroom instead - identical on an SDR frame, which tops out at 1.
