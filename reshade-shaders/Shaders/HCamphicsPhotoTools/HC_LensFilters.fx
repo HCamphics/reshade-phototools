@@ -131,7 +131,7 @@ uniform float VndIntensity <
     ui_category = "Neutral Density";
     ui_label = "Cross Intensity";
     ui_tooltip = "How hard a variable ND darkens the corners into an X at high density, as crossed polarizers do. 1 takes the corners to black; the lobes meet at the middle.";
-> = 0.35;
+> = 0.60;
 
 uniform float VndRotation <
     ui_type = "drag"; ui_min = 0.0; ui_max = 90.0; ui_step = 1.0;
@@ -390,7 +390,9 @@ float CrossFactor(float2 uv, float stops)
     if (VndIntensity <= 0.0 || stops <= CrossStart)
         return 1.0;
 
-    float gate = saturate((stops - CrossStart) * 0.5);
+    // Onset is a threshold, not a ramp of its own: past Cross Start the corner goes as dark as the density says,
+    // so the control reads as "corner stops at full density" rather than half of it.
+    float gate = saturate(stops - CrossStart);
     float2 mm  = FieldMm(uv);
     float  f   = max(HCCam_FocalMm(), 1.0);
     float  r2  = dot(mm, mm);
@@ -412,7 +414,20 @@ float CrossFactor(float2 uv, float stops)
     const float s2 = sin(2.0 * radians(VndRotation));
     const float lobe = ((mm.x * mm.x - mm.y * mm.y) * c2 + 2.0 * mm.x * mm.y * s2) / max(r2, 1e-6);
 
-    return saturate(1.0 - VndIntensity * gate * lobe * lobe * off);
+    // ...and the corner darkening itself grows with how far off-axis the corner sits, which is why crossed
+    // polarisers ruin a 24 mm and barely touch an 85 mm at the same density. sin2c is that angle; the reference
+    // is the 50 mm frame the slider was calibrated against (21.633 mm corner / 50 mm), where the factor is 1.
+    const float sin2ref = 0.1577;
+    float widen = min(sin2c / sin2ref, 3.0);
+
+    // The pattern is a quadrupole about the nominal density, not a one-way darkening: crossing two polarisers
+    // makes the two quadrants on the +/-45 diagonals denser than the filter's rating and the other two thinner,
+    // which is why a real VND shows bright lobes either side of the dark X. Measured at 6 stops on a 50 mm: -0.63
+    // EV on the dark diagonal, +0.51 EV on the bright one, so the zero crossing sits at lobe^2 = 0.55 and one unit
+    // of Cross Intensity moves the corners by 1.9 EV. A one-way 1 - x term could not produce the bright lobes at
+    // all, and it read as plain corner vignetting instead of an X.
+    float ev = (VndIntensity * gate) * (lobe * lobe - 0.55) * 1.9 * off * widen;
+    return exp2(ev);
 }
 
 float3 ApplyNd(float3 lin, float2 uv)

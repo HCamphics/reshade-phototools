@@ -168,8 +168,8 @@ uniform float ChromaNoise <
     ui_type = "drag"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Chroma Noise";
-    ui_tooltip = "Extra noise in red and blue. 1 is as clean as green; real sensors are 1.1 to 1.5.";
-> = 1.15;
+    ui_tooltip = "How much noisier red and blue are than green. They collect a third of the photons and are white-balanced up, so a raw file carries 1.7-2.1x; 1.0 is a chroma-denoised JPEG.";
+> = 1.80;
 
 // Multi-frame capture: phones and any camera in a night mode read this many frames and average them. The noise
 // falls by the square root of the count, which is the whole point of the mode - a 12-frame stack turns a grain
@@ -207,8 +207,8 @@ uniform float OpticalLowPass <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Micro Contrast";
-    ui_tooltip = "Negative softens the image before noise is added, like the filter in front of a sensor. Positive sharpens, adding halos and grain. 0 is a bare sensor.";
-> = -0.25;
+    ui_tooltip = "Anti-alias filter strength: the fraction of contrast it removes at Nyquist. A 24 MP body splits the beam 0.5-0.7 px, which is 29-57 percent; 0 is a filterless body.";
+> = -0.35;
 
 uniform float Crosstalk <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.01;

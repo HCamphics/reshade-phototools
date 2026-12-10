@@ -278,8 +278,8 @@ uniform float VeilingGlare <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Veiling Glare";
-    ui_tooltip = "Artistic. Milky haze over the whole frame, as light scattering inside a lens does. Lifts blacks, so a little goes a long way.";
-> = 0.035;
+    ui_tooltip = "Scattered light from the whole scene, as a fraction of it. ISO 9358 spans 1-10 percent; a modern multicoated prime charts at 0.4-0.5, a vintage single-coated one at 3-5.";
+> = 0.012;
 
 uniform float3 GlareTint <
     ui_type = "color";

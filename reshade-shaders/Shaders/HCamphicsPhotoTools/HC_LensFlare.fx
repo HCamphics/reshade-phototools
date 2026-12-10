@@ -104,7 +104,7 @@ uniform float Ghosts <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghosts";
-    ui_tooltip = "The mirrored aperture shapes. Real reflections sit at a fraction of a percent of a bare light source, which is what 0.15 is; 0 is off.";
+    ui_tooltip = "The mirrored aperture shapes. 0.15 is about 10,000x the internal-reflection physics (R^2 = 1e-5 of the source); it reads because an SDR frame clips that source.";
 > = 0.15;
 
 uniform int GhostCount <
