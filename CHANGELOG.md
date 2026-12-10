@@ -37,6 +37,25 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Depth of field: no ownership shelf beside a silhouette.** Ownership was reading the same wide max that sets a
+  halo's reach - five gather texels, ten screen pixels - so a background pixel a few pixels outside a foreground
+  edge claimed foreground ownership, had its coverage filled to 1, and held it until that box ended. Ownership
+  reads a one-texel-out max now: enough to survive the half-resolution reduction on a one-pixel silhouette, not
+  enough to reach across the background behind it. The wide max still sets the reach, which is what it is for.
+- **Depth of field: a near-sharp pixel no longer takes a far layer at full strength.** The upsample normalises by
+  its own weights, so a weight that is merely small divides back out to a full layer: at a hundredth of a pixel of
+  defocus the weight is 0.024 and the normalised result 1.000, so a nearly sharp pixel took an eighteen-pixel
+  neighbour at full alpha. The far layer is scaled by its own CoC after the normalise now, 1.000 to 0.02.
+- **Depth of field: the far layer is keyed on the far CoC.** That scale was reading the larger of the two CoCs,
+  which on a foreground pixel is all near blur: it stood at 1.0 there, so the bilinear tap still pulled background
+  blur onto the foreground's rim. Both the ratio weight and the scale use the far CoC now.
+- **Depth of field: the near-sharp bridge is a ring, not a square.** The bridge under four pixels sampled an
+  axis-aligned three by three, and an axis-aligned box has four-fold symmetry - beside a circular gather that reads
+  as faint square ghosting in the last pixel or two before the handover. The outer taps sit on a golden-angle ring
+  now, rotated per pixel off the interleaved gradient noise so the ring cannot be seen either. Same nine fetches.
+- **Depth of field: sharp pixels are handed back untouched.** The composite converts to linear light and back, a
+  pair that is an exact inverse, so a pixel with no defocus and no blurred neighbour in its block spends two
+  transfer evaluations to come out bit-identical. It returns the buffer directly instead.
 - **Depth of field: the 0.5-4 px band is continuous.** Three things met in that band and each one drew an edge. The
   half-resolution gather took ownership at a 2 px CoC, where its radius is under two half-resolution texels -
   too little to render a disc - while the full-resolution bridge had already shut off, so the blur was handed to

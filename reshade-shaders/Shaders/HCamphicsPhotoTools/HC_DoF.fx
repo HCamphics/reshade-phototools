@@ -625,7 +625,8 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
     float2 c0 = (float2(p) + 0.5) * rcp;
     float2 o0 = tex2Dlod(sCoCHalf, float4(c0, 0.0, 0.0)).rg;   // this texel: max near, max far
 
-    float m = 0.0;
+    float m   = 0.0;
+    float own = 0.0;
     [unroll]
     for (int dy = -2; dy <= 2; ++dy)
     {
@@ -633,7 +634,10 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
         for (int dx = -2; dx <= 2; ++dx)
         {
             float2 t = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) + 0.5) * rcp;
-            m = max(m, tex2Dlod(sCoCHalf, float4(t, 0.0, 0.0)).r);
+            float  v = tex2Dlod(sCoCHalf, float4(t, 0.0, 0.0)).r;
+            m = max(m, v);
+            if (abs(dx) <= 1 && abs(dy) <= 1)
+                own = max(own, v);
         }
     }
 
@@ -643,20 +647,6 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
     // bound tells the two apart: a silhouette over background has one, a solid foreground does not. Faded, not
     // switched, because a receding surface crosses the threshold somewhere and the switch draws a line there.
     float nearOut = lerp(o0.x, m, saturate(o0.y * 2.0));
-
-    // One gather texel out, for ownership: enough to survive the half-resolution reduction on a one-pixel
-    // silhouette, not enough to reach across the background beside it.
-    float own = 0.0;
-    [unroll]
-    for (int uy = -1; uy <= 1; ++uy)
-    {
-        [unroll]
-        for (int ux = -1; ux <= 1; ++ux)
-        {
-            float2 t = (float2(clamp(p + int2(ux, uy), int2(0, 0), hi)) + 0.5) * rcp;
-            own = max(own, tex2Dlod(sCoCHalf, float4(t, 0.0, 0.0)).r);
-        }
-    }
 
     tex2Dstore(stCoCSmall, p, float4(nearOut, own, 0.0, 0.0));
 }
@@ -1140,7 +1130,7 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
 
 // Validity-aware upsample: each corner weighted by defocus agreement, so a texel from the other side
 // of a depth step is not used.
-void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOut)
+void UpSampleLayers(float2 uv, float2 coc, out float4 farOut, out float4 nearOut)
 {
     float2 g  = uv * float2(GATHER_W, GATHER_H) - 0.5;
     float2 b  = floor(g);
@@ -1167,7 +1157,7 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
             // exactly what has to be let through. A texel sharper than the pixel is what drags sharp
             // color into a blurred edge. Comparing for equality rejected both.
             float2 bw = float2((dx == 0) ? (1.0 - f.x) : f.x, (dy == 0) ? (1.0 - f.y) : f.y);
-            float  sharper = min(max(cocPx - tc, 0.0), 40.0);   // clamped so the weight cannot underflow
+            float  sharper = min(max(coc.x - tc, 0.0), 40.0);   // clamped so the weight cannot underflow
             float  bwxy   = bw.x * bw.y;
 
             // The near layer keeps the one-sided rule: a foreground blur legitimately spills onto pixels that are
@@ -1177,7 +1167,7 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
             // The far layer does not: it sits behind the geometry that carries it, so it may only reach a pixel
             // that is itself about as blurred. Weighted by the ratio of the two blurs, a texel eighteen pixels out
             // of focus arrives at a fifth of its weight on a half-pixel pixel instead of at all of it.
-            float  wFar   = bwxy * saturate(sqrt(cocPx / max(tc, 1.0)));
+            float  wFar   = bwxy * saturate(sqrt(coc.y / max(tc, 1.0)));
 
             fs  += ft * wFar;
             ns  += nt * wNear;
@@ -1188,8 +1178,10 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
 
     // The ratios above normalise, so a weight that is merely small still divides out to a full layer. Where this
     // pixel is nearly sharp the far layer has to be scaled down *after* that normalisation, or a background texel
-    // eighteen pixels out of focus arrives at 1.0 on a pixel with a tenth of a pixel of defocus.
-    const float farScale = saturate(cocPx * 2.0);
+    // eighteen pixels out of focus arrives at 1.0 on a pixel with a tenth of a pixel of defocus. The scale is the
+    // *far* CoC: on a foreground pixel the max is all near blur, and scaling by it let background blur be
+    // upsampled onto the foreground's rim.
+    const float farScale = saturate(coc.y * 2.0);
     farOut  = fs / max(wsF, 1e-30) * farScale;
     nearOut = ns / max(wsN, 1e-30);
 }
@@ -1229,6 +1221,18 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
 
     float  ownCoc = max(coc.x, coc.y);
 
+    // Sharp, and surrounded by sharp: nothing here is touched, and ToBlendSpace/FromBlendSpace are exact
+    // inverses, so handing the buffer back is bit-identical to round-tripping through both of them. The
+    // focus helper and the debug views still need the path below.
+    if (DebugView == 0 && !FocusHelper && max(coc.x, coc.y) < 0.5)
+    {
+        int2   st = min(int2(vpos.xy) >> 3, int2(DIL_W - 1, DIL_H - 1));
+        float4 sb = tex2Dlod(sDilateTile, float4((float2(st) + 0.5) * float2(1.0 / (float)DIL_W,
+                                                           1.0 / (float)DIL_H), 0.0, 0.0));
+        if (max(sb.r, max(sb.g, sb.b)) < 1.5)
+            return tex2D(ReShade::BackBuffer, uv);
+    }
+
     // The layers are empty all over a sharp tile, so the upsample would return zeros twelve fetches later. The
     // test has to cover the four tiles the bilinear upsample actually reads - its own tile being sharp says
     // nothing about the neighbour it pulls a halo from, and skipping on the pixel's own tile dropped those halos
@@ -1242,7 +1246,7 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
                        max(Bounds1(int2(tB.x, tA.y), tRcp), Bounds1(int2(tA.x, tB.y), tRcp)));
     float4 farT   = 0.0, nearT = 0.0;
     if (tMax >= 1.5)
-        UpSampleLayers(uv, ownCoc, farT, nearT);
+        UpSampleLayers(uv, coc, farT, nearT);
 
     if (DebugView == 6)
         return float4(tex2Dlod(sColor, float4(uv, 0.0, 0.0)).rgb, 1.0);
@@ -1277,26 +1281,32 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
         // The taps spread by the CoC itself, so what this delivers is the blur the CoC asks for - which is the
         // property that makes the handover invisible: whichever of the two owns the pixel, the reach is the same.
         // A fixed one-texel box was a faint smear next to a four-pixel gather, and half the CoC left a dip.
-        float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
+        // A golden-angle ring rather than a 3x3 square. An axis-aligned box has four-fold symmetry, and beside
+        // a circular gather disc that reads as faint square ghosting in the last pixel or two before the
+        // handover. Same nine fetches, and the ring's own rotation is dithered per pixel so it cannot be seen.
+        float2 ring = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
+        float  ign  = frac(52.9829189 * frac(dot(vpos.xy, float2(0.06711056, 0.00583715))));
+        float  rot  = ign * 6.28318530718;
+        float2 dir  = float2(cos(rot), sin(rot));
+
+        // Signed: a near-blurred pixel and a far-blurred one of the same magnitude have the same max, so
+        // comparing magnitudes let them donate to each other straight through the focus plane.
         const float ownSigned = coc.y - coc.x;
-        float3 b  = 0.0;
-        float  bw = 0.0;
+        float3 b  = SampleSharp(uv);
+        float  bw = 1.0;
 
         [unroll]
-        for (int j = -1; j <= 1; ++j)
+        for (int k = 0; k < 8; ++k)
         {
-            [unroll]
-            for (int i = -1; i <= 1; ++i)
-            {
-                float2 suv = uv + float2((float)i, (float)j) * t;
-                float2 nc  = tex2Dlod(sCoC, float4(suv, 0.0, 0.0)).xy;
-                // Signed: a near-blurred pixel and a far-blurred one of the same magnitude have the same
-                // max, so comparing magnitudes let them donate to each other straight through the focus plane.
-                float  dc  = abs((nc.y - nc.x) - ownSigned);
-                float  wt  = exp2(-dc * dc * 0.5);   // half weight about 1.2 px of defocus apart
-                b  += SampleSharp(suv) * wt;
-                bw += wt;
-            }
+            float2 suv = uv + dir * ring;
+            dir = float2(dir.x * COS_GA - dir.y * SIN_GA,
+                         dir.x * SIN_GA + dir.y * COS_GA);
+
+            float2 nc  = tex2Dlod(sCoC, float4(suv, 0.0, 0.0)).xy;
+            float  dc  = abs((nc.y - nc.x) - ownSigned);
+            float  wt  = exp2(-dc * dc * 0.5);   // half weight about 1.2 px of defocus apart
+            b  += SampleSharp(suv) * wt;
+            bw += wt;
         }
         color = lerp(color, b / max(bw, 1e-6), small);
     }
