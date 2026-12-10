@@ -55,7 +55,10 @@ At their defaults a frame is byte-identical to before, except for the look chang
   now, rotated per pixel off the interleaved gradient noise so the ring cannot be seen either. Same nine fetches.
 - **Depth of field: sharp pixels are handed back untouched.** The composite converts to linear light and back, a
   pair that is an exact inverse, so a pixel with no defocus and no blurred neighbour in its block spends two
-  transfer evaluations to come out bit-identical. It returns the buffer directly instead.
+  transfer evaluations to come out bit-identical. It returns the buffer directly instead. The guard is the
+  pixel's own CoC, not the empty-tile test on its own: a surface at 0.6 to 1.4 px of defocus has an empty tile
+  and still needs the sub-pixel bridge, so the tile test alone would drop the blur on exactly the gentle
+  transitions the bridge exists for. Below 0.5 px the bridge's own ramp is already at zero.
 - **Depth of field: the 0.5-4 px band is continuous.** Three things met in that band and each one drew an edge. The
   half-resolution gather took ownership at a 2 px CoC, where its radius is under two half-resolution texels -
   too little to render a disc - while the full-resolution bridge had already shut off, so the blur was handed to

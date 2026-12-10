@@ -1222,9 +1222,14 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     float  ownCoc = max(coc.x, coc.y);
 
     // Sharp, and surrounded by sharp: nothing here is touched, and ToBlendSpace/FromBlendSpace are exact
-    // inverses, so handing the buffer back is bit-identical to round-tripping through both of them. The
-    // focus helper and the debug views still need the path below.
-    if (DebugView == 0 && !FocusHelper && max(coc.x, coc.y) < 0.5)
+    // inverses, so handing the buffer back is bit-identical to round-tripping through both of them.
+    //
+    // The guard is `ownCoc`, the same quantity the bridge's `small` is built from, and not the tile test on
+    // its own: a surface sitting at 0.6 to 1.4 px of defocus has an empty tile and still needs the bridge, so
+    // `tMax < 1.5` alone would skip the blur on exactly the gentle transitions the bridge exists for. Below
+    // 0.5 px `small` is saturate(negative) - exactly zero - so the bridge cannot fire. The two constants are
+    // tied: the bridge needs ownCoc > 0.53, and this is stricter.
+    if (DebugView == 0 && !FocusHelper && ownCoc < 0.5)
     {
         int2   st = min(int2(vpos.xy) >> 3, int2(DIL_W - 1, DIL_H - 1));
         float4 sb = tex2Dlod(sDilateTile, float4((float2(st) + 0.5) * float2(1.0 / (float)DIL_W,
