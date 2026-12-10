@@ -252,7 +252,10 @@ texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };   
 // magnitude the dominant one of the pair. A gather tap then costs one fetch instead of two, and because the alpha is
 // averaged with the colour it describes the same footprint the colour came from - the half-resolution colour and the
 // full-resolution CoC used to disagree about that, which is the staircase along a silhouette.
-texture TexCoCSmall { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
+// r = the 5x5 max that sets how far a halo reaches, g = a 3x3 max that decides ownership. The wide one is what
+// keeps a one-pixel silhouette's own blur from being divided away; the narrow one is what stops a background
+// pixel a few px outside an edge from claiming to be foreground.
+texture TexCoCSmall { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };
 // r = dilated near CoC, g = the tile's max near, b = its max far. Bilinear on r so a halo fades between
 // cells; the two bounds are read with a POINT sampler, because interpolating a max gives a number that is
 // neither tile's.
@@ -641,7 +644,21 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
     // switched, because a receding surface crosses the threshold somewhere and the switch draws a line there.
     float nearOut = lerp(o0.x, m, saturate(o0.y * 2.0));
 
-    tex2Dstore(stCoCSmall, p, float4(nearOut, 0.0, 0.0, 0.0));
+    // One gather texel out, for ownership: enough to survive the half-resolution reduction on a one-pixel
+    // silhouette, not enough to reach across the background beside it.
+    float own = 0.0;
+    [unroll]
+    for (int uy = -1; uy <= 1; ++uy)
+    {
+        [unroll]
+        for (int ux = -1; ux <= 1; ++ux)
+        {
+            float2 t = (float2(clamp(p + int2(ux, uy), int2(0, 0), hi)) + 0.5) * rcp;
+            own = max(own, tex2Dlod(sCoCHalf, float4(t, 0.0, 0.0)).r);
+        }
+    }
+
+    tex2Dstore(stCoCSmall, p, float4(nearOut, own, 0.0, 0.0));
 }
 
 // Dilation of the near CoC, which is what lets a blurred foreground's halo reach pixels whose own CoC is
@@ -696,8 +713,11 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
     [loop]
     for (int dy = -rad; dy <= rad; ++dy)
     {
+        // A square window around a circle is a quarter wasted work at high settings, and the reach test
+        // discards what it finds there anyway.
+        const int maxDx = (int)floor(sqrt(max((float)(rad * rad - dy * dy), 0.0)));
         [loop]
-        for (int dx = -rad; dx <= rad; ++dx)
+        for (int dx = -maxDx; dx <= maxDx; ++dx)
         {
             // The centre of the block of gather texels this cell owns.
             float2 c = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) * stepGather
@@ -939,7 +959,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // spiral to cast to sample a foreground silhouette nearby; letting it answer whether this pixel is foreground as
     // well made every background pixel inside the halo claim full coverage through `rests`, and that claim ends on
     // the dilate pass's tile grid. `nearReach` stays in `nearRMax`, where it only sets the disc coverage is measured.
-    float  nearEff   = max(cocCenter.x, nearSmall);
+    float  nearEff   = max(cocCenter.x, tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).g);
     // The ramp starts exactly where this pass early-outs. Below 1.5 px the layers are empty, so an ownership share
     // that had already begun at 0.5 px would jump from its value to zero across a single pixel - which is a contour
     // drawn along any surface receding through it. The full-res bridge covers everything under 1.5, and its share
@@ -1166,7 +1186,11 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
         }
     }
 
-    farOut  = fs / max(wsF, 1e-30);
+    // The ratios above normalise, so a weight that is merely small still divides out to a full layer. Where this
+    // pixel is nearly sharp the far layer has to be scaled down *after* that normalisation, or a background texel
+    // eighteen pixels out of focus arrives at 1.0 on a pixel with a tenth of a pixel of defocus.
+    const float farScale = saturate(cocPx * 2.0);
+    farOut  = fs / max(wsF, 1e-30) * farScale;
     nearOut = ns / max(wsN, 1e-30);
 }
 
