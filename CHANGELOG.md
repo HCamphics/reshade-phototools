@@ -56,6 +56,9 @@ At their defaults a frame is byte-identical to before, except for the look chang
   charge in the well and go in as electrons before the noise now: at ISO 800 the deep-shadow sigma rises from 2.0
   to 3.4 electrons, and a pushed exposure clips the way it should. No change at base ISO, where the push term is
   zero.
+- **Digital Sensor: the white balance costs a third of what it did.** One reciprocal and one multiply-add instead
+  of two divisions - 100 to 57 quarter-VALU for the statement, measured by re-running the optimizer on the file.
+  Same numbers out to the seventh digit, and the guards a hand-edited preset needs are still on it.
 - **Digital Sensor: the white balance was spaced in kelvin.** A colour temperature difference is proportional to
   1/T, so 3000 to 2000 K - by far the larger colour change - took the same 0.154 of the slider as 11000 to 12000.
   It is spaced in mireds now, as every camera's kelvin slider is, which moves 0.48 of the range for the first and

@@ -636,8 +636,13 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //     Normalised by the gain's own luma so a white balance cannot change the exposure along with the colour -
     //     the point of moving white balance onto the sensor signal is that the wells see it, not that the frame
     //     gets darker. At 6500 K with no tint the gain is exactly one and none of this runs.
-    float tWB   = clamp((153.846 - 1.0e6 / max(WhiteBalance, 1.0)) / 346.154, -1.0, 1.0);
-    float3 wb   = float3(1.0 + 0.30 * tWB, 1.0 - 0.20 * Tint, 1.0 - 0.30 * tWB);
+    //     Folded, because this runs once per pixel: 0.30 * tWB is one reciprocal and one mad
+    //     (-866.66666 = 0.3e6 / 346.154, 0.13333333 = 0.3 * 153.846 / 346.154), and clamping the
+    //     scaled value to +-0.3 is the same statement as clamping tWB to +-1. sopt found the fold worth
+    //     40 % of the statement and could only get there by deleting the two guards, which stay.
+    float rwb   = rcp(max(WhiteBalance, 1.0));
+    float wr    = clamp(mad(-866.66666, rwb, 0.13333333), -0.30, 0.30);
+    float3 wb   = float3(1.0 + wr, 1.0 - 0.20 * Tint, 1.0 - wr);
     s *= wb / max(dot(wb, LUMA), 1e-3);
 
     // 2. Electrons at this ISO, then the sensor's own gain pattern. Both static maps are fetched once: photo
