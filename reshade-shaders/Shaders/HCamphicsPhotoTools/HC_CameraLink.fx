@@ -341,6 +341,7 @@ texture HC_PupilFieldState { Width = 1; Height = 1; Format = R32F; };
 sampler sHC_PupilFieldState { Texture = HC_PupilFieldState; };
 
 storage2D stHC_PupilField      { Texture = HC_PupilField; };
+storage2D stHC_PupilFieldLow   { Texture = HC_PupilFieldLow; };
 storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 
 // The aperture the preset or the sliders resolve to, *without* reading HC_CameraState. Publish writes that
@@ -475,6 +476,29 @@ void BakeFieldCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+// The box-downsampled copy the depth of field gathers from: eight by eight of the field's texels per low texel, once
+// per bake. It runs before CommitField, because FieldNeeded() stops being true the moment that pass writes.
+[shader("compute")]
+void BakeFieldLowCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (!FieldNeeded() || tid.x >= HC_PUPIL_LOW || tid.y >= HC_PUPIL_LOW)
+        return;
+
+    const uint step = HC_PUPIL_SIZE / HC_PUPIL_LOW;
+    int2 base = int2(tid.xy) * (int)step;
+    float2 acc = 0.0;
+
+    [unroll]
+    for (uint y = 0; y < step; ++y)
+    {
+        [unroll]
+        for (uint x = 0; x < step; ++x)
+            acc += tex2Dfetch(stHC_PupilField, base + int2((int)x, (int)y)).xy;
+    }
+
+    tex2Dstore(stHC_PupilFieldLow, int2(tid.xy), float4(acc / (float)(step * step), 0.0, 0.0));
+}
+
 // In its own pass: the sizes differ (1x1 against 1024x1024, which cannot be bound together) and this must not
 // run in the same pass as the store that reads its own state.
 [shader("compute")]
@@ -601,5 +625,6 @@ technique HC_CameraLink <
     // 32x32 groups, each thread writing a FIELD_TILE^2 block: 8x8 = 64 groups (65,536 threads) for a 1024^2
     // field, instead of 1,024 groups (1.05M threads) that mostly just read the signature and return.
     pass BakeField   { ComputeShader = BakeFieldCS<32, 32, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeY = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeZ = 1; }
+    pass BakeFieldLow { ComputeShader = BakeFieldLowCS<8, 8, 1>; DispatchSizeX = (HC_PUPIL_LOW + 7) / 8; DispatchSizeY = (HC_PUPIL_LOW + 7) / 8; DispatchSizeZ = 1; }
     pass CommitField { ComputeShader = CommitFieldCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 }

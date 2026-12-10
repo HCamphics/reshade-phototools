@@ -127,15 +127,16 @@ float PupilDirt(float2 d)
 // that: a fully opaque speck and the outside of the pupil both read zero. PupilShape below is this
 // with the dust applied, so the maths stays in one place.
 float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap,
-                    out float dirtOut)
+                    out float dirtOut, bool coarse = false)
 {
     float size = max(ap.size, 1e-4);
 
-    // One fetch for both channels: this runs once per gather tap, and rn and dirt share a texel.
+    // One fetch for both channels: this runs once per gather tap, and rn and dirt share a texel. `coarse` takes the
+    // box-downsampled field instead, for the callers that sample it at tap spacing rather than per pixel.
     float rn, dirt;
     if (ap.baked)
     {
-        float2 field = HCCam_PupilFetch(d);
+        float2 field = coarse ? HCCam_PupilFetchLow(d) : HCCam_PupilFetch(d);
         rn   = min(field.x, 4.0);
         dirt = field.y;
     }
@@ -199,6 +200,14 @@ float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, Apert
 {
     float dirt;
     return max(PupilMaskCore(d, catEye, catEyeAngle, pixSoft, ap, dirt) * dirt, 0.0);
+}
+
+// Same shape, read from the downsampled field: the depth of field's gather evaluates this once per tap, where the
+// fine map is neither resolvable nor affordable.
+float PupilShapeGather(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+{
+    float dirt;
+    return max(PupilMaskCore(d, catEye, catEyeAngle, pixSoft, ap, dirt, true) * dirt, 0.0);
 }
 
 #endif // HC_APERTURE_INCLUDED

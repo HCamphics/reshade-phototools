@@ -374,6 +374,30 @@ float2 HCCam_PupilFetch(float2 d)
     return tex2Dlod(sHC_PupilField, float4(d + 0.5, 0.0, 0.0)).xy;
 }
 
+// A box-downsampled copy for the gather, which evaluates the pupil once per tap: 48-96 taps across an iris
+// that spans ~360 of the 1024 texels means a tap looks at 4-8 texels, so a full-resolution fetch costs an
+// 8x cache line to read something it then averages anyway - and a point sample of a map that fine makes a
+// thin scratch appear and vanish as the spiral rotates. 128 puts the iris on ~45 texels, which is the
+// spacing the taps actually have.
+#define HC_PUPIL_LOW 128
+
+texture HC_PupilFieldLow { Width = HC_PUPIL_LOW; Height = HC_PUPIL_LOW; Format = RG16F; };
+
+sampler sHC_PupilFieldLow
+{
+    Texture   = HC_PupilFieldLow;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
+float2 HCCam_PupilFetchLow(float2 d)
+{
+    return tex2Dlod(sHC_PupilFieldLow, float4(d + 0.5, 0.0, 0.0)).xy;
+}
+
 /*==============================================================================
     Cache hashing, shared by the link's field bake and the bloom's kernel bake
 ==============================================================================*/

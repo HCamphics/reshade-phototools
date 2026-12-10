@@ -63,6 +63,7 @@
 // Dilated-CoC grid. The near CoC is reduced to gather resolution, max-filtered, and stored at one eighth
 // of the frame: a cell is 8 px, so a 7x7 window reaches about 32 px of halo - enough for any near CoC the
 // cap allows - and reading it bilinearly still gives a continuous ramp rather than a stepped one.
+#define TILE_STEP (8 / GATHER_DIV)          // gather texels in one DIL cell
 #define DIL_W     ((BUFFER_WIDTH  + 7) / 8)
 #define DIL_H     ((BUFFER_HEIGHT + 7) / 8)
 // The sensor size and the mm-to-pixel scale live in HC_Lens.fxh.
@@ -252,7 +253,10 @@ texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
 // averaged with the colour it describes the same footprint the colour came from - the half-resolution colour and the
 // full-resolution CoC used to disagree about that, which is the staircase along a silhouette.
 texture TexCoCSmall { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
-texture TexDilate  { Width = DIL_W;    Height = DIL_H;    Format = R16F; };
+// r = dilated near CoC, g = the tile's max near, b = its max far. Bilinear on r so a halo fades between
+// cells; the two bounds are read with a POINT sampler, because interpolating a max gives a number that is
+// neither tile's.
+texture TexDilate  { Width = DIL_W;    Height = DIL_H;    Format = RGBA16F; };
 // The gather radius each texel used. The layers' alpha carries coverage now, so the denoise and the
 // upsample read their defocus signal from here.
 texture TexGatherCoC { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
@@ -298,6 +302,7 @@ sampler sCoC  { Texture = TexCoC;  AddressU = CLAMP; AddressV = CLAMP; MagFilter
 sampler sCoCHalf  { Texture = TexCoCHalf;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT;  MinFilter = POINT;  MipFilter = POINT; };
 sampler sCoCSmall { Texture = TexCoCSmall; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sDilate  { Texture = TexDilate;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
+sampler sDilateTile { Texture = TexDilate; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
 sampler sGatherCoC { Texture = TexGatherCoC; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sFar  { Texture = TexFar;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sNear { Texture = TexNear; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
@@ -648,6 +653,27 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
     // quarter of sCoCSmall - the foreground CoC of three quarters of the frame was never read.
     const float stepGather = 8.0 / (float)GATHER_DIV;
 
+    // The cell's own bounds, over the gather texels it owns. Feeding these to the gather is what lets a tile
+    // whose every pixel is in focus skip the whole spiral - and the composite skip its twelve-fetch upsample.
+    float tileNear = 0.0;
+    float tileFar  = 0.0;
+    const int2 baseG = p * TILE_STEP;
+
+    [unroll]
+    for (int ty = 0; ty < TILE_STEP; ++ty)
+    {
+        [unroll]
+        for (int tx = 0; tx < TILE_STEP; ++tx)
+        {
+            int2   g   = clamp(baseG + int2(tx, ty), int2(0, 0), int2(GATHER_W - 1, GATHER_H - 1));
+            float2 guv = (float2(g) + 0.5) * rcp;
+            float  c   = tex2Dlod(sColor, float4(guv, 0.0, 0.0)).a;      // signed dominant CoC
+
+            tileFar  = max(tileFar,  c);
+            tileNear = max(tileNear, max(-c, tex2Dlod(sCoCSmall, float4(guv, 0.0, 0.0)).r));
+        }
+    }
+
     float m = 0.0;
     [unroll]
     for (int dy = -3; dy <= 3; ++dy)
@@ -672,7 +698,9 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    tex2Dstore(stDilate, p, float4(max(m, 0.0), 0.0, 0.0, 0.0));
+    // The dilated value is a max over the neighbourhood, so the tile the gather tests includes any halo that
+    // reaches into it - a tile next to a big foreground blur is not skipped.
+    tex2Dstore(stDilate, p, float4(max(m, 0.0), tileNear, tileFar, 0.0));
 }
 
 [shader("compute")]
@@ -706,8 +734,16 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float gatherFull = max(max(max(cocCenter.x, cocCenter.y), nearSmall), nearDilated);
     float radiusPx   = gatherFull / (float)GATHER_DIV;
 
+    // A tile whose every pixel is in focus costs nothing: the test is the tile's max of the same three values
+    // the per-pixel test below uses, so this skips exactly the pixels that test would have skipped, and the
+    // dilated term already includes any halo reaching in from a neighbour.
+    int2   tile    = min(int2(tid.xy) / TILE_STEP, int2(DIL_W - 1, DIL_H - 1));
+    float4 bounds  = tex2Dlod(sDilateTile, float4((float2(tile) + 0.5) * float2(1.0 / (float)DIL_W,
+                                                1.0 / (float)DIL_H), 0.0, 0.0));
+    float  tileMax = max(bounds.r, max(bounds.g, bounds.b));
+
     // Below this CoC the layers would contribute nothing, so skip the gather.
-    if (gatherFull < 1.5)
+    if (gatherFull < 1.5 || tileMax < 1.5)
     {
         // Zero coverage: the composite falls through to the sharp frame.
         tex2Dstore(stFar,       int2(tid.xy), float4(0.0, 0.0, 0.0, 0.0));
@@ -784,7 +820,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float occl = saturate((srad - rr) * 0.5 + 0.5);
 
         // How much of the pupil lets this direction through, including the cat's-eye clip.
-        float  ap = PupilShape(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
+        // The gather's own pupil read: once per tap, from the downsampled field.
+        float  ap = PupilShapeGather(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
 
         // Spherical aberration: a real pupil does not weight its area evenly. Positive concentrates the
         // energy at the rim of a background disc - under-corrected SA, the bright ring the note calls for -
@@ -1097,8 +1134,14 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
 
     float  ownCoc = max(coc.x, coc.y);
 
-    float4 farT, nearT;
-    UpSampleLayers(uv, ownCoc, farT, nearT);
+    // The layers are empty all over a sharp tile (the gather wrote zeros there), so the upsample would return
+    // zeros twelve fetches later. The sub-pixel bridge below still runs: it works on the sharp frame.
+    int2   tile   = min(int2(vpos.xy) >> 3, int2(DIL_W - 1, DIL_H - 1));
+    float4 bounds = tex2Dlod(sDilateTile, float4((float2(tile) + 0.5) * float2(1.0 / (float)DIL_W,
+                                                 1.0 / (float)DIL_H), 0.0, 0.0));
+    float4 farT   = 0.0, nearT = 0.0;
+    if (max(bounds.r, max(bounds.g, bounds.b)) >= 1.5)
+        UpSampleLayers(uv, ownCoc, farT, nearT);
 
     if (DebugView == 6)
         return float4(tex2Dlod(sColor, float4(uv, 0.0, 0.0)).rgb, 1.0);
