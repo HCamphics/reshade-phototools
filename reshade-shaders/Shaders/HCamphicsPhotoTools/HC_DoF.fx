@@ -686,12 +686,18 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    // One cell of padding, and a window sized from the cap. `near >= dist` leaves the first cell outside a halo
+    // empty, and sDilate is read bilinearly - so across that boundary the reach interpolates to a value *below*
+    // the distance it has to span, the spiral comes out short and the outer part of the halo is never sampled.
+    // The fixed three-cell window also capped the reach at 24 px whatever Max Blur Near said.
+    const int rad = clamp((int)ceil(MaxBlurNear * 0.125) + 1, 1, 9);
+
     float m = 0.0;
-    [unroll]
-    for (int dy = -3; dy <= 3; ++dy)
+    [loop]
+    for (int dy = -rad; dy <= rad; ++dy)
     {
-        [unroll]
-        for (int dx = -3; dx <= 3; ++dx)
+        [loop]
+        for (int dx = -rad; dx <= rad; ++dx)
         {
             // The centre of the block of gather texels this cell owns.
             float2 c = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) * stepGather
@@ -709,10 +715,10 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
             // A cell farther away than the CoC cap cannot hold a value that reaches, so it need not be
             // fetched: with MaxBlurNear at 12 that is 9 cells of the 49.
             float  dist = length(float2((float)dx, (float)dy)) * 8.0;
-            if (dist <= MaxBlurNear)
+            if (dist <= MaxBlurNear + 8.0)
             {
                 float near = tex2Dlod(sCoCSmall, float4(c, 0.0, 0.0)).x;
-                m = max(m, near >= dist ? near : 0.0);
+                m = max(m, near >= max(dist - 8.0, 0.0) ? near : 0.0);
             }
         }
     }
@@ -957,10 +963,12 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float3 nearValid = saturate(nearW * 4.0);
 
     // Both layers leave premultiplied by their own coverage, so the composite can simply add them.
-    // Geometric, and already in [0,1] by construction, so the area-weighted validity gate does not belong on top
-    // of it - multiplying by it was what turned the ramp into a step. It still gates `rests` below, where it
-    // exists to keep an empty layer from painting black.
-    float3 aNear = saturate(nearWCov / max(wAllNear, 1e-6));
+    // Geometric, and in [0,1] by construction - but it still has to ramp in over the same 1.5-4 px the far side
+    // does, or it steps from nothing to two thirds of a pixel across the gather's cutoff. The gate reads the
+    // dilated reach, so a background pixel under a wide halo keeps its full coverage while a surface receding
+    // through the band fades in.
+    float  nearGate = saturate((nearReach - 1.5) / 2.5);
+    float3 aNear    = saturate(nearWCov / max(wAllNear, 1e-6)) * nearGate;
     float3 aFar  = (1.0 - aNear) * farSide * farValid;
 
     // Scaled by `own`, so an in-focus pixel keeps its sharp frame and nothing is invented for it.
@@ -1246,6 +1254,7 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
         // property that makes the handover invisible: whichever of the two owns the pixel, the reach is the same.
         // A fixed one-texel box was a faint smear next to a four-pixel gather, and half the CoC left a dip.
         float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
+        const float ownSigned = coc.y - coc.x;
         float3 b  = 0.0;
         float  bw = 0.0;
 
@@ -1257,7 +1266,9 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
             {
                 float2 suv = uv + float2((float)i, (float)j) * t;
                 float2 nc  = tex2Dlod(sCoC, float4(suv, 0.0, 0.0)).xy;
-                float  dc  = abs(max(nc.x, nc.y) - ownCoc);
+                // Signed: a near-blurred pixel and a far-blurred one of the same magnitude have the same
+                // max, so comparing magnitudes let them donate to each other straight through the focus plane.
+                float  dc  = abs((nc.y - nc.x) - ownSigned);
                 float  wt  = exp2(-dc * dc * 0.5);   // half weight about 1.2 px of defocus apart
                 b  += SampleSharp(suv) * wt;
                 bw += wt;
