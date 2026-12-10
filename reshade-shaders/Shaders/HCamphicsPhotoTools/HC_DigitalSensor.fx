@@ -947,9 +947,6 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     //     passed through leaves a share on all of them, not on the rows near the light. This is the part that
     //     reads as a smear on a CCD and the part a centroid could not produce.
     //
-    // SMEAR_TRANSFER is the charge transfer inefficiency per row - 2 % of the column's overflow deposited in each
-    // pixel as it goes by, which is the right order for a good CCD and the reason a bright light streaks a whole
-    // column a few percent deep while the light itself is not dimmed by it.
     if (CcdSmear > 0.0)
     {
         // Charge transfer inefficiency, per frame height of overflow: a highlight covering 1 % of the height
