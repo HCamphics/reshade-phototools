@@ -838,9 +838,14 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         // of switching on at a threshold.
         float occl = saturate((srad - rr) * 0.5 + 0.5);
 
+        // Which side of focus this tap is on, and therefore which way the pupil is imaged. Light from a point in
+        // front of the focus plane passes through the aperture and lands inverted, so the cat's-eye clip and the
+        // dust lean the other way on a foreground disc - which is what `sgn` does to the pupil coordinate.
+        float  sgn = (scoc.y >= scoc.x) ? 1.0 : -1.0;
+
         // How much of the pupil lets this direction through, including the cat's-eye clip.
         // The gather's own pupil read: once per tap, from the downsampled field.
-        float  ap = PupilShapeGather(off * rcpR * pupilScale, cat.x, cat.y, pixSoft, pupil);
+        float  ap = PupilShapeGather(off * rcpR * pupilScale * sgn, cat.x, cat.y, pixSoft, pupil);
 
         // Spherical aberration: a real pupil does not weight its area evenly. Positive concentrates the
         // energy at the rim of a background disc - under-corrected SA, the bright ring the note calls for -
@@ -864,7 +869,6 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         // together and the middle channel is the sharp one - which is what puts magenta on one side of the focus plane
         // and green on the other. Shifting red and blue in *opposite* directions, as this did, is lateral CA: a
         // rainbow rim with no green/magenta at all.
-        float  sgn = (scoc.y >= scoc.x) ? 1.0 : -1.0;
         float  dlt = LoCA * 0.18 * sgn * radiusPx;
         float3 lc  = (LoCA > 0.0)
                    ? saturate((radiusPx + dlt * float3(-1.0, 1.0, -1.0) - rr) * 3.0 + 0.5)
@@ -1101,7 +1105,7 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
     float2 hi = float2(GATHER_W - 1, GATHER_H - 1);
 
     float4 fs = 0.0, ns = 0.0;
-    float  ws = 0.0;
+    float  wsF = 0.0, wsN = 0.0;
 
     [unroll]
     for (int dy = 0; dy <= 1; ++dy)
@@ -1121,16 +1125,26 @@ void UpSampleLayers(float2 uv, float cocPx, out float4 farOut, out float4 nearOu
             // color into a blurred edge. Comparing for equality rejected both.
             float2 bw = float2((dx == 0) ? (1.0 - f.x) : f.x, (dy == 0) ? (1.0 - f.y) : f.y);
             float  sharper = min(max(cocPx - tc, 0.0), 40.0);   // clamped so the weight cannot underflow
-            float  w  = bw.x * bw.y * exp2(-sharper * sharper * 0.02);
+            float  bwxy   = bw.x * bw.y;
 
-            fs += ft * w;
-            ns += nt * w;
-            ws += w;
+            // The near layer keeps the one-sided rule: a foreground blur legitimately spills onto pixels that are
+            // sharper than it, which is what its halo is.
+            float  wNear  = bwxy * exp2(-sharper * sharper * 0.02);
+
+            // The far layer does not: it sits behind the geometry that carries it, so it may only reach a pixel
+            // that is itself about as blurred. Weighted by the ratio of the two blurs, a texel eighteen pixels out
+            // of focus arrives at a fifth of its weight on a half-pixel pixel instead of at all of it.
+            float  wFar   = bwxy * saturate(sqrt(cocPx / max(tc, 1.0)));
+
+            fs  += ft * wFar;
+            ns  += nt * wNear;
+            wsF += wFar;
+            wsN += wNear;
         }
     }
 
-    farOut  = fs / max(ws, 1e-30);
-    nearOut = ns / max(ws, 1e-30);
+    farOut  = fs / max(wsF, 1e-30);
+    nearOut = ns / max(wsN, 1e-30);
 }
 
 float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
