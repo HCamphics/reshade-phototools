@@ -516,10 +516,11 @@ void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float  l   = max(dot(lin, AeLuma()), 1e-6);
 
         // The pattern's weight in 1/256ths, as an integer count rather than a stochastic accept/reject against a
-        // hash. The hash kept the histogram integral and paid for it twice: Spot mode threw away 94 % of the taps it
-        // sampled - about 550 of 9,216 - and every pattern carried sampling noise on its own weights. 9,216 taps at
-        // 256 each is 2,359,296, inside the 32-bit counter and inside float's exact-integer range, and a uniform
-        // scale cancels out of every percentile and ratio below, so nothing else has to know.
+        // hash. The hash was unbiased and kept the histogram integral, and it put sampling noise on every weight
+        // below one - which is centre weighting, the pattern the pack ships. Counting the weight costs one atomic
+        // more per tap and no variance at all: 9,216 taps at 256 each is 2,359,296, inside the 32-bit counter and
+        // inside float's exact-integer range, and a uniform scale cancels out of every percentile and ratio below.
+        // (The hash did not cost Spot any samples: the ones it rejected were outside the pattern, at weight zero.)
         uint uw = (uint)(AeTapWeight(uv, mode) * 256.0 + 0.5);
 
         if (uw > 0u)
