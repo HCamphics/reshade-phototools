@@ -699,6 +699,13 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
 
             // Disc-limited: a foreground's blur reaches its own CoC past its silhouette, so a neighbor
             // only counts while the distance to it is within that CoC.
+            //
+            // What is stored is the CoC itself, not what is left of it after `dist`: a pixel d past a silhouette
+            // needs a spiral of radius d to touch it, and d grows while the CoC does not, so a remaining-reach
+            // value would fall below d for everything past half the radius and the outer half of every halo would
+            // stop being sampled. Over-reaching only costs taps; `occl` already drops the ones that cannot land.
+            // The plateau this leaves is harmless for coverage, because the fraction of the disc that lands goes to
+            // zero at the same radius the plateau ends at.
             // A cell farther away than the CoC cap cannot hold a value that reaches, so it need not be
             // fetched: with MaxBlurNear at 12 that is 9 cells of the 49.
             float  dist = length(float2((float)dx, (float)dy)) * 8.0;
@@ -922,7 +929,11 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // side owns the pixel, so only an in-focus pixel is left uncovered.
     // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
     // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
-    float  nearEff   = nearReach;
+    // Ownership is the pixel's own near CoC, deliberately not the dilated reach. The dilated value answers how wide a
+    // spiral to cast to sample a foreground silhouette nearby; letting it answer whether this pixel is foreground as
+    // well made every background pixel inside the halo claim full coverage through `rests`, and that claim ends on
+    // the dilate pass's tile grid. `nearReach` stays in `nearRMax`, where it only sets the disc coverage is measured.
+    float  nearEff   = max(cocCenter.x, nearSmall);
     // The ramp starts exactly where this pass early-outs. Below 1.5 px the layers are empty, so an ownership share
     // that had already begun at 0.5 px would jump from its value to zero across a single pixel - which is a contour
     // drawn along any surface receding through it. The full-res bridge covers everything under 1.5, and its share
