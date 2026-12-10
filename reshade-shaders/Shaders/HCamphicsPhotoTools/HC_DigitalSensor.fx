@@ -175,8 +175,8 @@ uniform float Demosaic <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Demosaic Blotch";
-    ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel.";
-> = 0.7;
+    ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel; 0.35 is what an ISO 400 frame shows, 0.7 is a 3200-and-up frame.";
+> = 0.35;
 
 uniform float Banding <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;

@@ -350,7 +350,7 @@ uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Aperture";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Artistic. Lifts the diffraction rays out of the black. 2 puts them near 0.5 percent of the core; 3 and up turns the tail to gray haze.";
+    ui_tooltip = "Lifts the diffraction rays out of the black. Scaled by how far the lens is stopped down: nothing at f/4, full by f/16, because they do not exist wide open.";
 > = 2.0;
 #endif
 
@@ -731,13 +731,27 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil, out float maskGe
 ==============================================================================*/
 
 
+// Beam Emphasis, scaled by how far the lens is actually stopped down. The diffraction rays are physically present
+// at every aperture, but at f/2.8 they sit three to four orders under the core - bake_model.py measures the PSF
+// mean at 0.03 against a peak of 48 - which is why no photograph at f/2.8 has a starburst. They arrive around f/8
+// and are obvious by f/16. Applying the slider flat put a star on every shot, which is the one thing in the panel
+// a camera cannot do at its default aperture. The ramp is 0 at f/4 and 1 at f/16: the Airy disk passes the
+// 5.95 um pitch of a 24 MP full-frame sensor just above f/4.5, the spikes are visible at f/8-f/11 and obvious
+// by f/16, so that is the window the slider rides.
+float ApertureRayGain()
+{
+    float stopped = saturate((HCCam_FNumber() - 4.0) / 12.0);
+    return 1.0 + (max(ApertureBeamGain, 1.0) - 1.0) * stopped;
+}
+
 float BakeSignature()
 {
     // Bump this whenever the bake maths changes. The cache is keyed on parameters alone, so without a salt a
     // fixed kernel would keep being reused until a slider moved - which is how a corrected bake can look broken.
     // 3.0: the veiling wing became a share of the PSF's mean instead of an absolute level, and the dust
     // statistic reads the geometric mask rather than dividing it back out of the attenuated one.
-    #define BAKE_SIGNATURE_VERSION 3.0
+    // 3.1: the diffraction-ray lift is scaled by how far the lens is stopped down.
+    #define BAKE_SIGNATURE_VERSION 3.1
 
     // The pupil's own controls are hashed by the link, which bakes them into HC_PupilField once; reading that
     // hash means this re-bakes exactly when the pupil or the dust changed, without repeating the list. The
@@ -749,6 +763,7 @@ float BakeSignature()
     s = HashStep(s, (ApertureCatEyeAngle + 180.0) / 360.0);
     s = HashStep(s, ApertureDispersion / 0.5);
     s = HashStep(s, ApertureBeamGain / 8.0);
+    s = HashStep(s, HCCam_FNumber() / 32.0);   // the ray gain is scaled by it, so the bake follows the iris
 
     s = HashStep(s, LensDirtScatter);
     s = HashStep(s, (float)BAKE_DISP_STEPS / 64.0);
@@ -1559,7 +1574,7 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     // the kernel came out of the bake with twice the green energy and tinted the bloom.
     acc /= max(wSum, 1e-6);
 
-    float3 psf = pow(max(acc, 0.0), 1.0 / max(ApertureBeamGain, 1.0));
+    float3 psf = pow(max(acc, 0.0), 1.0 / ApertureRayGain());
 
     // The dust-scatter wing is not added here: it is a share of the mean of what this pass just wrote,
     // and no texel can see the others. WingSumCS reduces the grid and BakeWingCS adds the wing.
@@ -2045,7 +2060,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
             float3 ks5  = tex2Dlod(sApertureKernelPoint, float4(kuv5, 0.0, 0.0)).rgb;
             float3 kc5  = tex2Dlod(sApertureKernelPoint, float4(0.5, 0.5, 0.0, 0.0)).rgb;
             float  kp5  = max(max(kc5.r, max(kc5.g, kc5.b)), 1e-12);
-            float3 kv5  = pow(saturate(ks5 / kp5), max(ApertureBeamGain, 1.0));
+            float3 kv5  = pow(saturate(ks5 / kp5), ApertureRayGain());
             outc = pow(saturate(kv5), 1.0 / 2.2);
 #else
             outc = pow(saturate(max(SampleKernel(l), 0.0)), 1.0 / 2.2);

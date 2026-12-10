@@ -69,8 +69,8 @@ uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak";
-    ui_tooltip = "The horizontal anamorphic band. 0 is off.";
-> = 0.30;
+    ui_tooltip = "The horizontal anamorphic band. 0 is off, and 0 is the default: the streak is a signature of anamorphic optics, so a 50 mm at f/2.8 shows none. Raise it to put the lens on an anamorphic body.";
+> = 0.0;
 
 uniform float StreakLength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -104,8 +104,8 @@ uniform float Ghosts <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghosts";
-    ui_tooltip = "The mirrored aperture shapes. 0 is off.";
-> = 0.30;
+    ui_tooltip = "The mirrored aperture shapes. Real reflections sit at a fraction of a percent of a bare light source, which is what 0.15 is; 0 is off.";
+> = 0.15;
 
 uniform int GhostCount <
     ui_type = "drag"; ui_min = 1; ui_max = GHOST_COUNT_MAX; ui_step = 1;

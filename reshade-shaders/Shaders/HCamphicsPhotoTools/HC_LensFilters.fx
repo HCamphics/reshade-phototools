@@ -92,8 +92,8 @@ uniform int DiffMode <
     ui_items = "Off\0Pro-Mist\0Black Pro-Mist\0Glimmerglass\0Black Diffusion FX\0";
     ui_category = "Diffusion";
     ui_label = "Mode";
-    ui_tooltip = "Which diffusion filter to model: Pro-Mist, Black Pro-Mist, Glimmerglass or Black Diffusion FX. Named after Tiffen's glass; not affiliated.";
-> = 1;
+    ui_tooltip = "Which diffusion filter to model: Pro-Mist, Black Pro-Mist, Glimmerglass or Black Diffusion FX. Named after Tiffen's glass; not affiliated. Off by default - the bloom already glows.";
+> = 0;
 
 uniform int DiffGrade <
     ui_type = "combo";
@@ -245,15 +245,16 @@ static const float4 DIFF_TRAIT[DIFF_MODES] =
     float4(0.85, 0.99, 0.85, 0.0)       // Black Diffusion FX: all but the softening is gone
 };
 
-// 1/8, 1/4, 1/2, 1, 2 - as a fraction of the frame replaced by the scattered field. At 1/4 about 12% of
-// the light leaves its own pixel, which is the order of magnitude a real diffusion filter scatters. The grades
-// moved up with the wider pyramid: the same number now buys a halo that reaches 40 px, so the old table would have
-// been far too strong. There is no Off row: DiffMode owns Off, so the combo index *is* the array index. The table
-// used to carry a leading zero for an Off that lived somewhere else, which made 1/8 the off switch and put 2 out of
+// 1/8, 1/4, 1/2, 1, 2 - as a fraction of each pixel's energy that leaves for the halo. A real 1/4 Pro-Mist
+// scatters 3-6%, which is the 0.050 row here, and a 1/2 about 10%. The table read 0.060..0.480, so every grade
+// behaved like the one above it - a preset asking for 1/4 got a 1/2. The grades still move up with the wider
+// pyramid (the same fraction of light buys a halo that now reaches 40 px), which is why they are not the filter's
+// own MTF. There is no Off row: DiffMode owns Off, so the combo index *is* the array index. The table used to
+// carry a leading zero for an Off that lived somewhere else, which made 1/8 the off switch and put 2 out of
 // reach - the exact shape of an off-by-one, hidden behind a padded float4.
 static const float DIFF_GRADE[DIFF_GRADES] =
 {
-    0.060, 0.120, 0.200, 0.320, 0.480
+    0.030, 0.050, 0.100, 0.200, 0.350
 };
 
 /*==============================================================================
