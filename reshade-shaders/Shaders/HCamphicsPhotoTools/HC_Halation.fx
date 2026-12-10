@@ -45,7 +45,7 @@ uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Amount";
-    ui_tooltip = "How strong the red glow is. 1 is film-like; above 1 is artistic.";
+    ui_tooltip = "How strong the red glow is. A remjet stock like Vision3 500T shows almost none; CineStill 800T, which strikes the film base, throws a tight rim plus a wide spill.";
 > = 0.15;
 
 uniform float Threshold <
@@ -199,7 +199,19 @@ void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
 float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
-    float3 halo  = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
+    float3 tight = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
+
+    // Two lobes, not one. A stock that strikes the film base (800T, remjet stripped) throws a tight saturated rim
+    // and a much wider, fainter spill from the pressure plate; one Gaussian cannot be both, and four taps of the
+    // resolved halo cost less than a second blur pair. Vision3 500T keeps its carbon backing and shows the tight
+    // lobe almost alone, which is what Amount leaves you with.
+    float2 wuv = float2(RCP_HALO_W, RCP_HALO_H) * Radius * 3.2;
+    float3 spill = (tex2Dlod(sHaloA, float4(uv + float2(wuv.x, 0.0), 0.0, 0.0)).rgb
+                  + tex2Dlod(sHaloA, float4(uv - float2(wuv.x, 0.0), 0.0, 0.0)).rgb
+                  + tex2Dlod(sHaloA, float4(uv + float2(0.0, wuv.y), 0.0, 0.0)).rgb
+                  + tex2Dlod(sHaloA, float4(uv - float2(0.0, wuv.y), 0.0, 0.0)).rgb) * 0.25;
+
+    float3 halo = tight + spill * 0.28;
 
     if (DebugView == 1)
         return float4(HCColor_LinearToSRGB(halo * Amount), 1.0);

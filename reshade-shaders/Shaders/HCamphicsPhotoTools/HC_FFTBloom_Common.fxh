@@ -346,6 +346,13 @@ uniform float ApertureDispersion <
     ui_tooltip = "Splits the pupil by color so rays fan into a rainbow. 0 is none; 0.1 to 0.2 is visible.";
 > = 0.12;
 
+uniform float DustSize <
+    ui_type = "drag"; ui_min = 2.0; ui_max = 100.0; ui_step = 1.0;
+    ui_category = "Lens Dirt";
+    ui_label = "Dust Size";
+    ui_tooltip = "Typical particle diameter in microns. The scattered light is a diffraction lobe, so coarse dust scatters into a tighter angle: 20 um spreads over about 2 degrees, 50 um under 1.";
+> = 30.0;
+
 uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Aperture";
@@ -751,7 +758,8 @@ float BakeSignature()
     // 3.0: the veiling wing became a share of the PSF's mean instead of an absolute level, and the dust
     // statistic reads the geometric mask rather than dividing it back out of the attenuated one.
     // 3.1: the diffraction-ray lift is scaled by how far the lens is stopped down.
-    #define BAKE_SIGNATURE_VERSION 3.1
+    // 3.2: the dust wing is the Fraunhofer lobe of the dust size, normalised to carry half the blocked light.
+    #define BAKE_SIGNATURE_VERSION 3.2
 
     // The pupil's own controls are hashed by the link, which bakes them into HC_PupilField once; reading that
     // hash means this re-bakes exactly when the pupil or the dust changed, without repeating the list. The
@@ -766,6 +774,7 @@ float BakeSignature()
     s = HashStep(s, HCCam_FNumber() / 32.0);   // the ray gain is scaled by it, so the bake follows the iris
 
     s = HashStep(s, LensDirtScatter);
+    s = HashStep(s, DustSize / 100.0);
     s = HashStep(s, (float)BAKE_DISP_STEPS / 64.0);
 
     // Offset away from zero: a freshly created (zeroed) state texture must always read as changed.
@@ -1442,20 +1451,14 @@ void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     }
 }
 
-// The reference mean the wing's level was tuned against: bake_model.py measures mean(psf) 0.0295 at
-// ApertureSize 0.35 and Beam Emphasis 2, the middle of the range.
-#define WING_REF_MEAN_PSF 0.0295
+// The dust wing, as a diffraction lobe rather than a tuned skirt. Particles far larger than the wavelength extinguish
+// twice their geometric area (Q_ext = 2): half is absorbed or back-scattered and half is diffracted into a forward
+// lobe whose first zero sits at sin(theta) = 1.22 lambda / D. Two independent research passes agree on the share that
+// lands inside a given angle, e.g. 37.5 % of the extinguished light inside +/-0.5 deg for 50 um dust and ~49 % inside
+// +/-10 deg for anything coarser than 5 um. The PSF grid spans the frame - +/-20 deg at 50 mm - so the whole forward
+// lobe is inside it and the wing carries half the blocked light. The shape is a Gaussian of sigma = 0.53 r1, which
+// puts 84 % of its energy inside the Airy core's first ring, and its normalisation is exact rather than tuned.
 
-// Dust scatter: particles scatter the light they block rather than absorbing it (Willson et al.,
-// iSAIRAS 2005), over the whole pupil, so the wing is a power-law skirt plus a flat pedestal.
-//
-// The level is 1.3e-5 of the kernel's own mean, not 1.3e-5 absolute. Absolute, it shrank as the
-// pupil opened, because the kernel's mean value grows with it - bake_model.py measures the wing's
-// share of the kernel drifting 2.42x across the aperture range. That is also why the comment used to
-// claim a quarter of the blocked light: as a share of the blocked light the shipped constant is
-// 1.3e-4, not 0.25. The tuned level is kept (the ratio below is exactly 1 at the reference
-// aperture) and only its aperture dependence is removed here.
-[shader("compute")]
 void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BakeNeeded() || LensDirtScatter <= 0.0 || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
@@ -1468,13 +1471,23 @@ void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     float  blocked = saturate(stat.x);
     float  meanPsf = max(stat.z, 1e-8);
 
-    float r2   = dot(dC, dC) * 4.0;                        // 0 center, 1 mid-edge, 2 corner
-    float wing = 1.0 / (1.0 + 18.0 * r2) + 0.15;
+    // First zero of the lobe, as a fraction of the frame: sin(theta1) = 1.22 lambda / D, the image displacement is
+    // f * theta1, and the gate is 36 mm wide. Resolution drops out of it, because the grid and the radius both
+    // scale with the buffer. 30 um behind a 50 mm lands at 0.031 of a frame, i.e. 60 px at 1080p.
+    float theta1 = 1.22 * 0.00055 / (max(DustSize, 2.0) * 0.001);
+    float r1     = max(HCCam_FocalMm() * theta1 / 36.0, 2.0 * RCP_BAKE_SIZE);
 
-    float level = LensDirtScatter * blocked * 1.3e-5 * (meanPsf / WING_REF_MEAN_PSF);
+    // sigma = 0.53 r1 puts 84 % of a Gaussian's energy inside that first ring, which is what the Airy core holds.
+    // The amplitude is exact rather than tuned: the 2D sum of exp(-r^2 / 2 sigma^2) over the grid is
+    // 2 pi sigma^2 / step^2, and the target is half the blocked light in kernel-energy units.
+    float sigma = max(0.53 * r1, 1.5 * RCP_BAKE_SIZE);
+    float amp   = 0.5 * blocked * meanPsf / (6.2831853 * sigma * sigma);
+
+    float r2   = dot(dC, dC);
+    float wing = amp * exp(-r2 / (2.0 * sigma * sigma));
 
     float4 psf = tex2Dfetch(stAperture, o);
-    psf.rgb += level * wing;
+    psf.rgb += LensDirtScatter * wing;
     tex2Dstore(stAperture, o, psf);
 }
 

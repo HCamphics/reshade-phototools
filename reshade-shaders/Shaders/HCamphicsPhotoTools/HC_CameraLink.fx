@@ -175,8 +175,8 @@ uniform float LensDirtStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Lens Dirt";
-    ui_tooltip = "How much lens dirt dims the pupil. Raise Dust Scatter in the bloom to turn the blocked light into glare. 0 is clean glass.";
-> = 0.25;
+    ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks. Raise Dust Scatter to turn the blocked light into glare.";
+> = 0.10;
 
 uniform float LensDirtGain <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.05;
@@ -426,9 +426,16 @@ float BakeDirt(float2 d, float pupilSize)
 
     float dust = tex2Dlod(sHC_DirtField, float4(duv, 0.0, 0.0)).x;
 
+    // How much of the map's own depth the pupil sees. At gain 1 the map blocks 34 % of the pupil, which is a lens
+    // nobody has ever cleaned: 0.04 % opaque coverage extinguishes 0.08 % (Q_ext = 2 for particles far larger than
+    // the wavelength), a clean-ish lens with visible specks sits at 0.05-0.5 %, and the filthiest real glass at
+    // about 5 %. 0.146 puts full strength on that 5 %, so the slider spans clean to filthy instead of running
+    // three orders past anything a camera can see.
+    #define DIRT_PUPIL_DEPTH 0.146
+
     // The map is a transmission now, so gain pushes the defects deeper instead of washing them out: 1 is the bake as
     // generated, and everything above starts from a clean field and drives only the dirty texels toward black.
-    float dirty = saturate(1.0 - (1.0 - dust) * LensDirtGain);
+    float dirty = saturate(1.0 - (1.0 - dust) * LensDirtGain * DIRT_PUPIL_DEPTH);
 
     return lerp(1.0, dirty, saturate(LensDirtStrength));
 }
