@@ -776,9 +776,17 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float  fN         = max(HCCam_FNumber(), 1.0);
     float  saStrength = abs(SphericalAberration) * min((2.8 / fN) * (2.8 / fN), 1.0);
 
+    // How much of the foreground's own disc reached this pixel. It has to be measured against the taps inside
+    // the near radius and *without* the area weight: a sharp tap carries areaW = 1 whatever its radius, so a
+    // background tap that cannot reach anywhere outvoted the near taps that did, and the halo vanished a few
+    // texels outside every foreground edge. Numerator and denominator are counted over the same taps, or the
+    // ratio can exceed 1 and starve the far layer.
+    float  nearRMax = max(cocCenter.x, nearSmall) / (float)GATHER_DIV;
+    float3 wAllNear = 0.0;                    // the near disc's total
+    float3 nearWCov = 0.0;                    // the share of it that landed here
+
     float3 farSum = 0.0, nearSum = 0.0;
     float3 farW   = 0.0, nearW   = 0.0;
-    float3 wAll   = 0.0;                      // every tap's weight, landed or not
 
     // Rotate the spiral per pixel: a fixed spiral puts its rings in the same place in every pixel, which reads as
     // concentric banding on small bright sources.
@@ -857,9 +865,13 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         // less light than a tap from a tighter one; without this a slightly soft midground outweighs a
         // heavily blurred background in the same average. It cancels exactly in a region where every sample
         // has the same radius, which is why the layers cannot darken.
+        float3 wNoArea = ap * hl * lc;
+        bool   inNear  = (rr <= nearRMax);
+        if (inNear)
+            wAllNear += wNoArea;
+
         float  areaW = rcp(max(srad * srad, 1.0));
-        float3 wBase = ap * hl * lc * areaW;
-        wAll += wBase;
+        float3 wBase = wNoArea * areaW;
 
         float3 wc = wBase * occl;
         if (wc.r + wc.g + wc.b <= 0.0)
@@ -874,6 +886,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         {
             nearSum += sc * wc;
             nearW   += wc;
+            if (inNear)
+                nearWCov += wNoArea * occl;
         }
     }
 
@@ -885,10 +899,6 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // distance its own blur spreads to, so the halo no longer needs a cap or a gate to end at the right
     // place. It replaces the per-pixel blend gate the composite used to apply.
 
-
-    float3 wUsed  = farW + nearW;
-    float3 v      = saturate(wUsed / max(wAll, 1e-6));
-    float3 aNearC = saturate(nearW / max(wUsed, 1e-6));
 
     // Which side of focus this pixel is on: the far layer may only take the remainder on the far side, or a
     // near pixel gets 1 - aNear of an empty layer, which is black. What neither layer claims goes to whichever
@@ -914,7 +924,10 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float3 nearValid = saturate(nearW * 4.0);
 
     // Both layers leave premultiplied by their own coverage, so the composite can simply add them.
-    float3 aNear = v * aNearC * nearValid;
+    // Geometric, and already in [0,1] by construction, so the area-weighted validity gate does not belong on top
+    // of it - multiplying by it was what turned the ramp into a step. It still gates `rests` below, where it
+    // exists to keep an empty layer from painting black.
+    float3 aNear = saturate(nearWCov / max(wAllNear, 1e-6));
     float3 aFar  = (1.0 - aNear) * farSide * farValid;
 
     // Scaled by `own`, so an in-focus pixel keeps its sharp frame and nothing is invented for it.

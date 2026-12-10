@@ -37,6 +37,27 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Depth of field: foreground blur now reaches as far as its own radius.** A defocused foreground's halo faded out
+  a few pixels past its edge instead of spreading over its whole blur radius, and its own interior was only about
+  3 % covered - so a foreground object looked cut out rather than blurred. Measured with
+  `_dev/tools/dof_coverage.py`, which ports the coverage maths and prints it against distance from a half-plane
+  edge: the shipped form gives 0.028 inside the foreground and 0.000 by 6 px out, the corrected form 0.785 and
+  0.000 at 12 px, which is its blur radius. The cause was the area weight: a sharp tap carries `areaW = 1` whatever
+  its radius, so background taps that cannot reach anywhere outvoted the foreground taps that did. Coverage is
+  counted against the foreground's own disc and without that weight now, numerator and denominator over the same
+  taps.
+- **Depth of field: one fetch per tap.** The colour carries its own defocus in alpha as a signed CoC, so a gather
+  tap reads colour and defocus in one load instead of two, and a separate CoC texture is gone. On a fetch-bound
+  gather this is the largest single win available: 1.896 ms to 1.652 ms of the 2.828 ms effect at 1080p.
+- **Depth of field: the pupil read is downsampled.** The gather evaluates the lens pupil once per tap, and 48-96
+  taps across an iris of ~360 of the baked field's texels look at 4-8 texels each - a full-resolution fetch for a
+  value it then averages itself, and a point sample that makes a thin scratch appear and vanish as the spiral
+  turns. A 128-square box copy is baked with the field and read instead; the bloom and every per-pixel caller keep
+  the full-resolution field.
+- **Depth of field: in-focus tiles cost nothing.** The dilate pass already visited every 8x8 screen cell for the
+  foreground halo, so it records that cell's defocus bounds too. A tile with nothing out of focus skips the sample
+  spiral, and the composite skips its twelve-fetch upsample there - the layers are empty, so it was fetching
+  twelve zeros.
 - **Depth of field aliasing.** The gather read half-resolution colour but classified every tap with the
   full-resolution CoC, so on a silhouette a tap could pull background colour and call it foreground - which is the
   staircase along defocused edges. Colour and defocus now come from one matched pair sampled at the same
