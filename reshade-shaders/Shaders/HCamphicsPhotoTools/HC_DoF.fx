@@ -1223,7 +1223,9 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     float3 color = sharp;
     // 0.5-4 px: the band the half-resolution gather cannot represent, matched to where it takes over above.
     float  small  = saturate((ownCoc - 0.5) / 3.0);
-    if (small > 0.01 && uncovered > 0.05)
+    // A permissive gate, because the result is already scaled by `uncovered` below: at 0.05 the bridge switched off
+    // while it was still delivering five percent of the pixel, which is a small step in its own right.
+    if (small > 0.01 && uncovered > 0.01)
     {
         // Weighted by agreement on *depth*, not on brightness. A defocused lens blurs texture - mortar lines and brick
         // grain included - and only refuses to cross a silhouette. Weighting by luminance did the opposite: it kept
