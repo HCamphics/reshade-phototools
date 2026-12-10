@@ -37,6 +37,36 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Auto Exposure: highlight-weighted metering no longer underexposes the scene by two stops.** It measured the
+  brightest part of the frame on purpose and then aimed *that* at 18 % grey, so a window or a sky covering a
+  quarter of the frame was pulled down to middle grey: on the Sony Venice row, whose window is 75-98 %, a frame
+  whose 98th percentile sat at +1 EV went to -3.47 EV and then into the 3 EV clamp. It aims the highlights at the
+  ceiling less the headroom instead - which is what Sony's and Nikon's highlight meters do, and the same
+  expression the over-brightening cap already used - so the same frame now takes -1.50 EV, 1.97 stops brighter at
+  every brightness. Average, centre and spot still aim at 18 % grey.
+- **Auto Exposure: the headroom is measured per channel.** The cap that stops the meter over-brightening read the
+  luminance histogram, and a saturated colour defeats it: a red neon at (0.85, 0.05, 0.05) is -2.5 EV of luminance
+  with its red photosite already at the ceiling, so the meter believed in two stops of headroom that did not
+  exist and spent them. A second histogram over the peak channel decides it now.
+- **Auto Exposure: the metering pattern is a circle on screen.** One unit of uv x is the frame's width and one of y
+  its height, so every pattern was an oval 1.78:1 wide on a widescreen display - and a different oval at every
+  aspect, so the same scene metered differently at 16:9 and at 21:9. Spot is a disc holding 6 % of the frame at
+  any aspect now. Consequence worth knowing: centre weighting no longer gives the left and right edges the 0.4
+  weight it did, because a circular pattern puts them outside it, so a frame whose edges are much brighter or
+  darker than its middle will meter a little differently on a wide display.
+- **Auto Exposure: the shadow chroma roll preserves luminance.** It desaturated in YCoCg, whose Y is
+  0.25R + 0.5G + 0.25B - so taking the colour out of a deep blue multiplied it by 3.46 and a deep green by 0.70,
+  and the shadows changed brightness as they went grey. Toward dot(colour, luma) the luma is exact, the weights
+  follow the buffer's gamut under HDR10, and it is a quarter of the instructions.
+- **Auto Exposure: the chase settles onto its target instead of short of it.** One threshold stopped the meter the
+  moment it was within 0.05 EV, which left every converged frame up to a twentieth of a stop off its own target
+  and stepped a slow pan through that band. It wakes at 0.06 and settles to 0.015 now.
+- **Auto Exposure: fractional metering weights are counted, not coin-tossed.** A tap below full weight was
+  included or rejected against a hash, which left sampling noise on every weight the centre-weighted pattern
+  carries. They are counted in 1/256ths instead - 9,216 taps is 2,359,296, inside both the counter and float's
+  exact-integer range, and a uniform scale cancels out of every percentile and ratio.
+- **Auto Exposure: a zero-EV frame is passed through.** The pass decoded, applied nothing, and encoded again; the
+  pair is an exact inverse, so that was six transfer evaluations and a blue-noise fetch to arrive at the same bits.
 - **Digital Sensor: the optical low-pass was shifting the image a sub-pixel up and left.** A bilinear read at a
   texel corner returns the two-by-two box around that corner, so the one blur available sat a quarter of a pixel
   away from the pixel it was blended into: at the shipped -0.35 the whole frame was dragged an eighth of a pixel

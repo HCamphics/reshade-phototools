@@ -68,7 +68,9 @@
 #define AE_MEAS_H  72
 #define AE_TAPS (AE_MEAS_W * AE_MEAS_H)
 
-texture2D AeHist { Width = AE_BINS + 2; Height = 1; Format = R32U; };
+// Two histograms of AE_BINS, then the sample count and the clip count: one over luminance, which is what the
+// metered statistic means, and one over the peak channel, which is what decides how much headroom the frame has.
+texture2D AeHist { Width = AE_BINS * 2 + 2; Height = 1; Format = R32U; };
 storage2D<uint> stAeHist { Texture = AeHist; };
 sampler2D<uint> sAeHist  { Texture = AeHist; };
 
@@ -304,8 +306,13 @@ static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
 // the price is that a genuine cut below 3 EV ramps over roughly a second, which is the gentler failure.
 #define AE_CUT_EV 3.0
 
-// stops of disagreement tolerated once converged, so the meter stops hunting
-#define AE_DEADBAND 0.05
+// Two thresholds, because one leaves a standing error. The chase used to stop the moment it was within 0.05 EV,
+// so every converged frame sat up to a twentieth of a stop from its own target - a meter with a permanent bias -
+// and a slow pan walked through that band in visible 0.05 EV steps. Waking at 0.06 and settling to 0.015 means it
+// only moves when it is a visible distance out, then glides all the way onto the target before locking. Which of
+// the two applies is one bit in the state texture.
+#define AE_WAKE_EV   0.06
+#define AE_SETTLE_EV 0.015
 
 struct AeParams
 {
@@ -389,7 +396,8 @@ AeParams ResolveAe()
 
 #define AE_GROUP 8
 
-groupshared uint g_aeBins[AE_BINS];
+groupshared uint g_aeBins[AE_BINS];   // luminance, the metered statistic
+groupshared uint g_aeCbins[AE_BINS];  // peak channel, the headroom
 groupshared uint g_aeSamples;
 groupshared uint g_aeWhite;
 // The metering pattern, resolved once for the whole group. Calling ResolveAe() per thread meant 9,216 copies
@@ -456,19 +464,25 @@ float3 AeLuma()
 #endif
 }
 
-float AeHash(float2 p)
-{
-    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
-}
+// A metering pattern is a circle on the screen, and uv is not one: one unit of x is the frame's width and one of y
+// its height, so (uv - 0.5) * 2 made every pattern an oval 1.78:1 wide on a widescreen display - and a different
+// oval on every other aspect, so the same scene metered differently at 16:9 and at 21:9. Scaling x by the aspect
+// puts the pattern in screen terms, where a spot is a disc and equal angles are equal.
+#define AE_SPOT_AREA 0.06
 
 float AeTapWeight(float2 uv, int mode)
 {
-    float2 c = (uv - 0.5) * 2.0;
-    float  r = length(c);                       // 0 centre, 1 mid-edge, ~1.41 corner
+    const float aspect = ReShade::AspectRatio;
+    float2 c = (uv - 0.5) * float2(aspect, 1.0) * 2.0;
+    float  r = length(c);                       // 0 centre, 1 half a frame height out, 1.78 mid-left at 16:9
 
     if (mode == 0) return 1.0;                  // Average: every tap counts
     if (mode == 1) return saturate(1.35 - r * 0.95);   // Center weighted: full at centre, nothing past ~1.4
-    if (mode == 2) return (r < 0.276) ? 1.0 : 0.0;     // Spot: a circle of about 6% of the area
+
+    // Spot: a disc holding AE_SPOT_AREA of the frame. For a circle of radius r in this space the share of the
+    // frame is pi * (r/2)^2 / aspect, so the radius that holds it moves with the aspect instead of the area
+    // moving with it. 0.368 at 16:9, which is where the old oval's vertical extent already was.
+    if (mode == 2) return (r < sqrt(AE_SPOT_AREA * 4.0 * aspect / 3.14159265)) ? 1.0 : 0.0;
     return 1.0;                                 // Highlight weighted: same taps, high percentile (see ResolveAe)
 }
 
@@ -479,7 +493,10 @@ void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint stride = AE_GROUP * AE_GROUP;
 
     for (uint i = lane; i < AE_BINS; i += stride)
-        g_aeBins[i] = 0u;
+    {
+        g_aeBins[i]  = 0u;
+        g_aeCbins[i] = 0u;
+    }
 
     if (lane == 0)
     {
@@ -498,22 +515,36 @@ void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float3 lin = AeDecode(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb);
         float  l   = max(dot(lin, AeLuma()), 1e-6);
 
-        float w = AeTapWeight(uv, mode);
+        // The pattern's weight in 1/256ths, as an integer count rather than a stochastic accept/reject against a
+        // hash. The hash kept the histogram integral and paid for it twice: Spot mode threw away 94 % of the taps it
+        // sampled - about 550 of 9,216 - and every pattern carried sampling noise on its own weights. 9,216 taps at
+        // 256 each is 2,359,296, inside the 32-bit counter and inside float's exact-integer range, and a uniform
+        // scale cancels out of every percentile and ratio below, so nothing else has to know.
+        uint uw = (uint)(AeTapWeight(uv, mode) * 256.0 + 0.5);
 
-        if (w > 0.0 && AeHash(float2(dtid.xy)) <= w)
+        if (uw > 0u)
         {
             float ev  = log2(l);
             float t   = saturate((ev - AE_EV_MIN) * (1.0 / (AE_EV_MAX - AE_EV_MIN)));
             uint  bin = (uint)(t * (float)(AE_BINS - 1) + 0.5);
 
-            atomicAdd(g_aeBins[bin], 1u);
-            atomicAdd(g_aeSamples, 1u);
+            // A second histogram over the peak channel, because a saturated colour defeats a luminance one: a red
+            // neon at (0.85, 0.05, 0.05) is -2.5 EV of luminance while its red photosite is already at the ceiling,
+            // so the headroom the cap below found was two stops of room that did not exist. Its top is what
+            // decides how much gain the frame can take.
+            float ch  = max(lin.r, max(lin.g, lin.b));
+            float tc  = saturate((log2(max(ch, 1e-6)) - AE_EV_MIN) * (1.0 / (AE_EV_MAX - AE_EV_MIN)));
+            uint  binc = (uint)(tc * (float)(AE_BINS - 1) + 0.5);
+
+            atomicAdd(g_aeBins[bin],   uw);
+            atomicAdd(g_aeCbins[binc], uw);
+            atomicAdd(g_aeSamples,     uw);
 
             // Per channel, not luminance: saturated red neon clips at 1.0 with a luminance of about 0.21, and a
             // luminance-only test never notices it. Real RGB histograms count clipped channels. The level is the
             // buffer's own peak: a fixed 0.98 counted every PQ value over 98 nits as clipped, which is paper white.
-            if (max(lin.r, max(lin.g, lin.b)) >= AE_CLIP_LEVEL)
-                atomicAdd(g_aeWhite, 1u);
+            if (ch >= AE_CLIP_LEVEL)
+                atomicAdd(g_aeWhite, uw);
         }
     }
 
@@ -523,12 +554,14 @@ void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     {
         if (g_aeBins[b] != 0u)
             atomicAdd(stAeHist, int2((int)b, 0), g_aeBins[b]);
+        if (g_aeCbins[b] != 0u)
+            atomicAdd(stAeHist, int2(AE_BINS + (int)b, 0), g_aeCbins[b]);
     }
 
     if (lane == 0)
     {
-        if (g_aeSamples != 0u) atomicAdd(stAeHist, int2(AE_BINS, 0), g_aeSamples);
-        if (g_aeWhite   != 0u) atomicAdd(stAeHist, int2(AE_BINS + 1, 0), g_aeWhite);
+        if (g_aeSamples != 0u) atomicAdd(stAeHist, int2(AE_BINS * 2,     0), g_aeSamples);
+        if (g_aeWhite   != 0u) atomicAdd(stAeHist, int2(AE_BINS * 2 + 1, 0), g_aeWhite);
     }
 }
 
@@ -552,8 +585,8 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
 
     AeParams p = ResolveAe();
 
-    uint total = tex2Dfetch(stAeHist, int2(AE_BINS, 0)).x;
-    uint white = tex2Dfetch(stAeHist, int2(AE_BINS + 1, 0)).x;
+    uint total = tex2Dfetch(stAeHist, int2(AE_BINS * 2,     0)).x;
+    uint white = tex2Dfetch(stAeHist, int2(AE_BINS * 2 + 1, 0)).x;
 
     float loFrac = saturate(p.lowTrim * 0.01);
     float hiFrac = saturate(p.highTrim * 0.01);
@@ -562,20 +595,26 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     float loCount = loFrac * (float)total;
     float hiCount = hiFrac * (float)total;
 
-    // Where the brightest 1.5% of the frame starts, in EV. The same walk gives it away for free, and it is the number
-    // that decides how much gain the frame can actually take.
+    // Where the brightest 1.5% of the frame starts, in EV, on both axes: the luminance one is where the metered
+    // statistic sits, and the peak-channel one is how much room the frame has left before something clips. The
+    // same walk gives both away for free.
     float p98Count = 0.985 * (float)total;
-    float p98Ev    = AE_EV_MAX;
+    float p98Ev    = AE_EV_MAX;   // luminance: the metered statistic
+    float p98Ch    = AE_EV_MAX;   // peak channel: the headroom
 
     float sum = 0.0;
     float n   = 0.0;
     uint  cum = 0u;
+    uint  cumC = 0u;
 
     for (int i = 0; i < AE_BINS; ++i)
     {
         uint  c    = tex2Dfetch(stAeHist, int2(i, 0)).x;
+        uint  cc   = tex2Dfetch(stAeHist, int2(AE_BINS + i, 0)).x;
         float here = (float)cum;
         float next = here + (float)c;
+        float hereC = (float)cumC;
+        float nextC = hereC + (float)cc;
 
         // Only the part of this bin inside the trimmed window counts. Testing the bin's *start* against the threshold
         // instead would add or drop a whole bin when a large flat region straddles it - a sky or a dark interior
@@ -594,11 +633,14 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
 
         if (here < p98Count && next >= p98Count)
             p98Ev = AE_EV_MIN + (float)i * binStep;
+        if (hereC < p98Count && nextC >= p98Count)
+            p98Ch = AE_EV_MIN + (float)i * binStep;
 
-        cum += c;
+        cum  += c;
+        cumC += cc;
     }
 
-    for (int j = 0; j < AE_BINS + 2; ++j)
+    for (int j = 0; j < AE_BINS * 2 + 2; ++j)
         tex2Dstore(stAeHist, int2(j, 0), 0u);
 
     float metered = (n > 0.0) ? (sum / n) : AE_ANCHOR_EV;
@@ -614,9 +656,18 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     // in this state is a few stops or a fraction, so the bound costs nothing.
     bool  sane    = all(abs(s0) < 1e30) && all(abs(s1) < 1e30);
     bool  init    = sane && s1.x > 0.5;
+    bool  hunt    = sane && s1.z > 0.5;      // still chasing, so the tighter threshold applies
     float applied = init ? clamp(s0.x, -p.evLimit, p.evLimit) : 0.0;
 
-    float target = AE_ANCHOR_EV - metered + p.bias;
+    // What the measurement is aimed at, and it is not one number for every pattern. Average, centre and spot
+    // measure the light the scene is made of, and 18 % grey is where that belongs. Highlight-weighted measures the
+    // brightest part on purpose, so aiming *it* at 18 % grey takes a window or a sky covering a quarter of the frame
+    // and pulls it down to middle grey: on the Venice row, whose window is 75-98 %, a frame metered at +1 EV put the
+    // whole picture 3.5 stops down and into the clamp. What that pattern exists for is holding the highlights off
+    // the ceiling, so the ceiling is what it aims them at - which is how Sony's and Nikon's highlight meters behave,
+    // and the same expression the cap below already uses for every other pattern.
+    float target = ((p.mode == 3) ? (log2(AE_PEAK) - AeHighlightHeadroom - p98Ch)
+                                 : (AE_ANCHOR_EV - metered)) + p.bias;
 
     // Clip guard: when a lot of the frame is already white the meter is being told about light it cannot use, so the
     // target eases down instead of chasing the clipped area. Bounded at three quarters of a stop on purpose.
@@ -630,8 +681,10 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
     // The headroom is what keeps a *bright but unclipped* area from being pushed onto the peak: aiming the tail at
     // exactly AE_PEAK meant the meter deliberately placed 2% of the frame at white every frame, which is the
     // "over-brightens bright areas" report. A soft shoulder in AeApply catches whatever still overshoots.
+    // The cap that follows is the same statement for the other patterns, and for highlight weighting it has already
+    // been applied as the anchor - so it is a no-op there and stays for the modes that aim at grey.
     if (target > 0.0)
-        target = min(target, max(0.0, log2(AE_PEAK) - AeHighlightHeadroom - p98Ev));
+        target = min(target, max(0.0, log2(AE_PEAK) - AeHighlightHeadroom - p98Ch));
 
     // The user's compensation rides *on top of* the automatic ceiling. Inside it, a bright sky clamped the meter to
     // 0 EV and dialling +2 EV did nothing at all - a manual override the automatic answer could veto.
@@ -659,7 +712,7 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
         {
             applied = target;
         }
-        else if (abs(delta) > AE_DEADBAND)
+        else if (abs(delta) > (hunt ? AE_SETTLE_EV : AE_WAKE_EV))
         {
             float tau = (delta > 0.0) ? p.tauUp : p.tauDown;
             applied += delta * (1.0 - exp(-dt / max(tau, 1e-3)));
@@ -668,8 +721,12 @@ void AeSolve_CS(uint3 dtid : SV_DispatchThreadID)
 
     applied = clamp(applied, -p.evLimit, p.evLimit);
 
+    // Still chasing if what is left is outside the settle threshold - which is the whole of the hysteresis: the
+    // next frame only stops because this one got within 0.015, and a frame that did not keeps the tight threshold.
+    hunt = abs(target - applied) > AE_SETTLE_EV;
+
     tex2Dstore(stAeStateNext, int2(0, 0), float4(applied, target, metered, whiteFrac));
-    tex2Dstore(stAeStateNext, int2(1, 0), float4(1.0, p.evLimit, 0.0, 0.0));
+    tex2Dstore(stAeStateNext, int2(1, 0), float4(1.0, p.evLimit, hunt ? 1.0 : 0.0, 0.0));
 }
 
 // Its own pass for the reason above: the solve reads the state it is about to replace.
@@ -737,24 +794,24 @@ float AeTriDither(float2 p)
 
 // Chroma is what amplification hurts first: channel noise that was invisible at one code is a coloured blotch at
 // eight, and a body matrix's negative lobes turn it into opposing hues. Rolling shadow chroma toward neutral hides
-// both, and deep shadow is near-neutral on a real sensor anyway. YCoCg, so the inverse is exact and a neutral pixel
-// (Co and Cg both zero) cannot move at all.
+// both, and deep shadow is near-neutral on a real sensor anyway.
+//
+// Toward *luminance*, not toward the YCoCg luma it used to use. Desaturating is supposed to take the colour out and
+// leave the light: YCoCg's Y is 0.25R + 0.5G + 0.25B, so pulling a deep blue (0, 0, 1) toward it multiplies that
+// pixel by 3.5 and a deep green by 0.7 - the shadows change brightness as they go grey, which is the one thing a
+// chroma roll must not do. lerp toward dot(lit, AeLuma()) keeps the luma exactly, is a quarter of the instructions,
+// and takes the wide-gamut weights under PQ with it.
 float3 AeShadowChroma(float3 lit, float3 base, float ev)
 {
     const float lift   = saturate(max(ev, 0.0) * 0.5);
-    const float lum    = dot(base, float3(0.2126, 0.7152, 0.0722));
+    const float lum    = dot(base, AeLuma());
     const float dark   = 1.0 - saturate(lum / max(AE_PEAK * 0.02, 1e-6));
     const float amount = AeShadowNeutral * lift * dark;
 
     if (amount <= 0.0)
         return lit;
 
-    const float y  = dot(lit, float3( 0.25,  0.5,  0.25));
-    const float co = dot(lit, float3( 0.5,   0.0, -0.5 ));
-    const float cg = dot(lit, float3(-0.25,  0.5, -0.25));
-    const float k  = 1.0 - amount;
-
-    return float3(y + co * k - cg * k, y + cg * k, y - co * k - cg * k);
+    return lerp(lit, dot(lit, AeLuma()).xxx, amount);
 }
 
 // The lift multiplies in linear light, and near black an 8-bit code is a tiny linear quantity, so every source step is
@@ -776,6 +833,13 @@ float4 AeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     const float lift = saturate(max(s0.x, 0.0));
 
     const float3 c = tex2D(ReShade::BackBuffer, uv).rgb;
+
+    // A frame the meter is not moving is the frame it was handed. The decode and the encode are exact inverses, so
+    // the round trip is six transfer evaluations and a blue-noise fetch to arrive at the same bits, and everything
+    // below is already inert at zero - the shoulder returns its own delta, the chroma roll its own colour, the
+    // dither zero codes. This takes the cost out and changes nothing; it is the one texel above, not a second.
+    if (abs(s0.x) < 1e-5)
+        return float4(c, 1.0);
 
     // The gain is a light quantity, so it is applied in linear light: an sRGB-encoded multiply would be a power curve,
     // not an exposure. No saturate - an HDR buffer legitimately exceeds 1.0 and the swapchain does its own clamping.
