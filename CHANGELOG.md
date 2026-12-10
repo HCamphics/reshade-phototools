@@ -37,6 +37,14 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Depth of field aliasing.** The gather read half-resolution colour but classified every tap with the
+  full-resolution CoC, so on a silhouette a tap could pull background colour and call it foreground - which is the
+  staircase along defocused edges. Colour and defocus now come from one matched pair sampled at the same
+  resolution with the same bilinear footprint; the sample spiral rotates on interleaved-gradient noise in pixel
+  space instead of a sine hash on normalised uv; the tap count rounds per pixel rather than per radius, so a smooth
+  CoC gradient does not step on a whole ring at once; layer coverage fades in over the first quarter of a weight
+  unit instead of switching at 1e-6; and the sub-pixel bridge weights its neighbours by luminance agreement, so it
+  can no longer average a foreground edge with the background behind it.
 - **HDR.** The buffer transfer was nine copies under five names, with two different sRGB decodes and two white
   points; `HC Mastering` treated SDR white as 80 cd/m2 where everything else used 100, so its HDR10 output sat 0.32
   stops under the rest. There is one implementation now, and `HC Lens Flare` - which had the encoding macros and
