@@ -37,6 +37,23 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Depth of field: an anamorphic lens was clipping the top and bottom off every bokeh oval.** The pupil was read
+  at the tap's screen offset, which is the ellipse the anamorphic squeezes the disc into - so the blades, the
+  cat's-eye carve and the dust lean were stretched with it as well, and at Anamorphic 2.0 the outer two thirds of
+  every vertical rim fell outside the pupil and went flat. At 0.5 the opposite: the mask never reached its rim, so
+  the disc lost its shape instead of gaining one. The pupil is read at the direction the tap came from, unstretched,
+  and the shape stretches with the ellipse the way an anamorphic actually does. Exactly unchanged at 1.0.
+- **Depth of field: the autofocus rack moves at one rate instead of two.** Everything the plane does is in dioptres
+  (1/m) now: the weighted mean, the lean toward the nearest sample and the easing. A lens's blur is linear in 1/z,
+  so easing in metres made a pull cross the far half almost instantly and then slam through the near half - 40 m to
+  2 m left 46 % of the blur after a tenth of a second, while the same pull starting at 6 m left 25 %. In dioptres
+  a tenth of a second of any pull leaves 19 % of the blur whatever the distance. No control changed, but a rack
+  feels different: it leads with the blur instead of with the distance.
+- **Depth of field: the autofocus deadband measures the error, and has hysteresis.** It asked whether the window
+  averaged under 0.6 px of defocus, which answers "is the window sharp here", not "is the plane right" - so it froze
+  a pull a whole threshold short of its own measurement and flipped on and off at the boundary. It asks how far the
+  target's CoC is from the plane now, engaging at 1 px and holding until within 0.25. The residual is the hold
+  threshold whatever the engage threshold is, so the wider band costs no accuracy and removes the chatter.
 - **Depth of field: no ownership shelf beside a silhouette.** Ownership was reading the same wide max that sets a
   halo's reach - five gather texels, ten screen pixels - so a background pixel a few pixels outside a foreground
   edge claimed foreground ownership, had its coverage filled to 1, and held it until that box ended. Ownership

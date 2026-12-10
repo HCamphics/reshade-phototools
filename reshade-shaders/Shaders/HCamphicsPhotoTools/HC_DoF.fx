@@ -490,10 +490,15 @@ void DoFCoC_CS(uint3 tid : SV_DispatchThreadID)
     needing a far-plane special case. Then lean 15% toward the nearest sample so a subject in front of a
     wall wins, which is the same intent as a foreground percentile at a fraction of the effort.
 
-    Two things are added on top of that, both from watching what a naive version does:
+    Everything after that is in dioptres, because a lens's blur is linear in 1/z and nothing else here is:
+    the mean, the lean and the easing.
 
-      * a deadband - hold the plane while the window is already sharp enough at it. Without this the
-        weighted mean of a wall drifts as the camera pans and the focus breathes continuously.
+    Two things are added on top, both from watching what a naive version does:
+
+      * a deadband - hold the plane while it is already where it should be, measured as the CoC the
+        target has at the plane rather than as the window's own sharpness. Without this the weighted mean
+        of a wall drifts as the camera pans and the focus breathes continuously. It is a Schmitt trigger:
+        engage at 1 px, hold until within 0.25.
 
       * a zero-state snap - the first frame, or the frame after switching it on, starts at the measurement
         instead of racking in from nothing.
@@ -502,8 +507,9 @@ void DoFCoC_CS(uint3 tid : SV_DispatchThreadID)
 #define AF_GRID  16
 #define AF_CELLS (AF_GRID * AF_GRID)
 
-static const float AF_DEADBAND_PX = 0.6;    // hold while the window is this sharp at the current plane
-static const float AF_MIN_BIAS    = 0.15;   // lean toward the nearest sample
+static const float AF_GO_PX      = 1.0;    // start tracking once the target is this far off the plane
+static const float AF_HOLD_PX    = 0.25;   // stop once it is this close: the residual the plane settles on
+static const float AF_MIN_BIAS   = 0.15;   // lean toward the nearest sample
 static const float AF_TAU_SLOW    = 0.35;   // seconds, easing out
 static const float AF_TAU_FAST    = 0.12;   // seconds, pulling in
 
@@ -546,11 +552,13 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     if (i != 0)
         return;
 
-    float prev  = tex2Dlod(sFocusPrev, float4(0.5, 0.5, 0.0, 0.0)).r;
+    float4 st   = tex2Dlod(sFocusPrev, float4(0.5, 0.5, 0.0, 0.0));
+    float  prev = st.r;
+    float  track = st.w;      // hysteresis state: 1 while it is following the target, 0 while it holds
     float plane = (AutoFocus == 1) ? max(prev, 1e-3) : max(FocusDistance, 1e-3);
     float slope = LensCoCSlopeK(plane, HCCam_FocalMm(), HCCam_FNumber());
 
-    float sumW = 0.0, sumZ = 0.0, minZ = 1e9, sumC = 0.0;
+    float sumW = 0.0, sumD = 0.0, minZ = 1e9;
 
     [loop]
     for (int k = 0; k < AF_CELLS; ++k)
@@ -560,9 +568,8 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
         {
             float zk = gAfDepth[k];
             sumW += wk;
-            sumZ += wk * zk;
+            sumD += wk / zk;      // dioptres, because the blur is linear in them
             minZ  = min(minZ, zk);
-            sumC += abs(LensSignedCoCPixels(zk, slope, plane)) * wk;
         }
     }
 
@@ -573,31 +580,59 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     {
         float keep = (prev > 1e-4) ? prev : max(FocusDistance, 1e-3);
 
-        tex2Dstore(stFocus,     int2(0, 0), float4(keep, 0.0, 0.0, 1.0));
-        tex2Dstore(stFocusPrev, int2(0, 0), float4(keep, 0.0, 0.0, 1.0));
+        tex2Dstore(stFocus,     int2(0, 0), float4(keep, 0.0, 0.0, track));
+        tex2Dstore(stFocusPrev, int2(0, 0), float4(keep, 0.0, 0.0, track));
         return;
     }
 
-    float target = lerp(sumZ / sumW, minZ, AF_MIN_BIAS);
+    // Dioptres, not metres, for the mean, the bias and the easing alike. The blur is linear in 1/z -
+    // LensSignedCoCPixels is k*S1*(1/depth - 1/focus) - so a plane that eases in metres crosses the far part of a
+    // rack almost instantly and then slams through the near part: measured on a 40 m to 2 m pull at tau 0.12 s,
+    // easing in metres leaves 77 % of the blur still to go after a tenth of a second and spends the rest of the
+    // time in the last two metres, while easing in dioptres takes it down at one rate throughout. The weighted mean
+    // in dioptres is also the focus that minimises the window's rms blur, which is the quantity this is trying to
+    // find, and the 15 % lean toward the nearest sample is then a lean in blur rather than in distance.
+    float dMean   = sumD / sumW;
+    float dMin    = 1.0 / max(minZ, 1e-3);
+    float dTarget = lerp(dMean, dMin, AF_MIN_BIAS);
+    float dPlane  = 1.0 / plane;
 
-    // Hold the plane while the window is sharp enough at it. This is what stops it breathing on a wall.
-    if (AutoFocus == 1 && sumC / sumW < AF_DEADBAND_PX)
-        target = plane;
+    // Is the plane where it should be? Measured as the CoC the *target* has at the plane, not as the window's
+    // average sharpness. The average answers a different question - how sharp is the window here - and it decides
+    // the same way for a subject against a busy background as for a flat wall, so it freezes the pull a whole
+    // threshold short of the measurement and flips on and off at the boundary. The error to the target is the
+    // quantity a focus servo actually regulates, and it is the only one that goes to zero when the plane is right.
+    //
+    // Schmitt, not a single threshold: engage at AF_GO_PX, hold until within AF_HOLD_PX. The residual is
+    // AF_HOLD_PX whatever the engage threshold is - GO only decides when it is worth moving - so a wide engage
+    // band costs no accuracy and removes the chatter a single threshold has at its own edge.
+    float errPx = abs(LensSignedCoCPixels(1.0 / max(dTarget, 1e-6), slope, plane));
+    if (AutoFocus == 1)
+        track = (errPx > ((track > 0.5) ? AF_HOLD_PX : AF_GO_PX)) ? 1.0 : 0.0;
+    else
+        track = 0.0;
 
     float speed = saturate(AutoFocusSpeed);
     float tau   = lerp(AF_TAU_SLOW, AF_TAU_FAST, speed * speed);
-    if (target < plane)
+    if (dTarget > dPlane)
         tau *= 0.5;                                   // pulling in is quicker than easing out
 
     float dt    = max(FrameTime * 0.001, 0.0);
     float blend = (speed <= 0.0) ? 0.0 : 1.0 - exp(-dt / max(tau, 1e-4));
-    float planeOut = (prev <= 1e-4) ? target : lerp(plane, target, saturate(blend));
+    float dOut  = lerp(dPlane, dTarget, saturate(blend));
+
+    if (track < 0.5)
+        dOut = dPlane;                                // holding: the target is close enough to leave it
+    if (prev <= 1e-4)
+        dOut = dTarget;                               // first frame: start at the measurement
+
+    float planeOut = 1.0 / max(dOut, 1e-6);
 
     if (AutoFocus != 1)
         planeOut = FocusDistance;                     // keep the state warm while it is off
 
-    tex2Dstore(stFocus,     int2(0, 0), float4(planeOut, 0.0, 0.0, 1.0));
-    tex2Dstore(stFocusPrev, int2(0, 0), float4(planeOut, 0.0, 0.0, 1.0));
+    tex2Dstore(stFocus,     int2(0, 0), float4(planeOut, 0.0, 0.0, track));
+    tex2Dstore(stFocusPrev, int2(0, 0), float4(planeOut, 0.0, 0.0, track));
 }
 
 // CoC at gather resolution: the max of the 2x2 full-resolution texels each covers, so a silhouette's
@@ -840,9 +875,10 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     {
         float  t   = ((float)i + 0.5) / taps;
         float  rr  = sqrt(t) * radiusPx;
-        float2 off = dir * float2(1.0, Anamorphic) * rr;
-        dir = float2(dir.x * COS_GA - dir.y * SIN_GA,
-                     dir.x * SIN_GA + dir.y * COS_GA);
+        float2 d0  = dir;
+        float2 off = d0 * float2(1.0, Anamorphic) * rr;
+        dir = float2(d0.x * COS_GA - d0.y * SIN_GA,
+                     d0.x * SIN_GA + d0.y * COS_GA);
 
         // Clamped, not skipped. A dropped tap contributes no weight, so coverage falls away at the
         // frame border and a blurred object at the edge of the screen loses part of its halo; repeating
@@ -869,8 +905,13 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float  sgn = (scoc.y >= scoc.x) ? 1.0 : -1.0;
 
         // How much of the pupil lets this direction through, including the cat's-eye clip.
-        // The gather's own pupil read: once per tap, from the downsampled field.
-        float  ap = PupilShapeGather(off * rcpR * pupilScale * sgn, cat.x, cat.y, pixSoft, pupil);
+        // The pupil is read at the direction the tap came from, unstretched. `off` is the ellipse the
+        // anamorphic squeezes the disc into, and handing that to the blades stretched the pupil coordinate by
+        // Anamorphic along y as well: at 2.0 the top and bottom of every disc fell outside the pupil and were
+        // clipped flat, at 0.5 the mask never reached its rim. Blades, cat's-eye and the dust lean stretch with
+        // the ellipse - that is what an anamorphic does to them - and that is what this does, by keeping the
+        // direction and dropping the stretch. At Anamorphic = 1.0 it is the same expression it always was.
+        float  ap = PupilShapeGather(d0 * sqrt(t) * pupilScale * sgn, cat.x, cat.y, pixSoft, pupil);
 
         // Spherical aberration: a real pupil does not weight its area evenly. Positive concentrates the
         // energy at the rim of a background disc - under-corrected SA, the bright ring the note calls for -
