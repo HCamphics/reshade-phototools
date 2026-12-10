@@ -12,7 +12,7 @@
     cat's-eye clip come from HC_Aperture.fxh and are evaluated per tap, so the clip can rotate with the
     pixel's field angle - which a single baked kernel cannot do.
 
-    Pipeline, 10 passes, half resolution unless DOF_FULLRES=1
+    Pipeline, 9 passes, half resolution unless DOF_FULLRES=1
 
         DoFFocus      one      autofocus: measures a window, smooths and holds the plane
         DoFCoC        full     depth -> signed near and far CoC, in pixels
@@ -252,14 +252,6 @@ texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
 // background colour and classify it with a foreground CoC. This is the same 2x2 average the colour pass already
 // makes, weighted identically, so one fetch describes both.
 texture TexCoCMatch { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };
-
-// Quarter resolution, for taps whose spacing has outgrown what one gather texel stands for. Bilinear on the
-// gather pair is exactly a 2x2 average of it, so each of these is one fetch away and covers four gather texels.
-#define QUARTER_W ((GATHER_W + 1) / 2)
-#define QUARTER_H ((GATHER_H + 1) / 2)
-
-texture TexColorQ { Width = QUARTER_W; Height = QUARTER_H; Format = RGBA16F; };
-texture TexCoCQ   { Width = QUARTER_W; Height = QUARTER_H; Format = RG16F; };
 texture TexCoCSmall { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
 texture TexDilate  { Width = DIL_W;    Height = DIL_H;    Format = R16F; };
 // The gather radius each texel used. The layers' alpha carries coverage now, so the denoise and the
@@ -306,8 +298,6 @@ sampler sColor { Texture = TexColor; AddressU = CLAMP; AddressV = CLAMP; MagFilt
 sampler sCoC  { Texture = TexCoC;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
 sampler sCoCHalf  { Texture = TexCoCHalf;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT;  MinFilter = POINT;  MipFilter = POINT; };
 sampler sCoCMatch { Texture = TexCoCMatch; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
-sampler sColorQ   { Texture = TexColorQ;   AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
-sampler sCoCQ     { Texture = TexCoCQ;     AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sCoCSmall { Texture = TexCoCSmall; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sDilate  { Texture = TexDilate;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
 sampler sGatherCoC { Texture = TexGatherCoC; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
@@ -321,8 +311,6 @@ storage2D stColor { Texture = TexColor; };
 storage2D stCoC  { Texture = TexCoC; };
 storage2D stCoCHalf  { Texture = TexCoCHalf; };
 storage2D stCoCMatch { Texture = TexCoCMatch; };
-storage2D stColorQ { Texture = TexColorQ; };
-storage2D stCoCQ   { Texture = TexCoCQ; };
 storage2D stCoCSmall { Texture = TexCoCSmall; };
 storage2D stDilate  { Texture = TexDilate; };
 storage2D stGatherCoC { Texture = TexGatherCoC; };
@@ -463,26 +451,6 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
 
     // The layer buffers are not seeded here: the gather writes every texel of them, including the ones
     // it skips, so seeding them was a dead store of two half-resolution targets every frame.
-}
-
-[shader("compute")]
-// The two fetches below are bilinear over the gather-resolution pair, which is exactly the 2x2 average a quarter
-// texel stands for - so the prefilter costs one pass at a quarter of the gather's pixels and no extra loads.
-void DoFColorQ_CS(uint3 tid : SV_DispatchThreadID)
-{
-    if (!DofActive())
-        return;
-
-    if (tid.x >= QUARTER_W || tid.y >= QUARTER_H)
-        return;
-
-    float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)QUARTER_W, 1.0 / (float)QUARTER_H);
-
-    float3 c   = tex2Dlod(sColor,    float4(uv, 0.0, 0.0)).rgb;
-    float2 coc = tex2Dlod(sCoCMatch, float4(uv, 0.0, 0.0)).xy;
-
-    tex2Dstore(stColorQ, int2(tid.xy), float4(c, 1.0));
-    tex2Dstore(stCoCQ,   int2(tid.xy), float4(coc, 0.0, 0.0));
 }
 
 [shader("compute")]
@@ -766,13 +734,6 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // that cannot be resolved and aliases the disc edge.
     float  pixSoft    = 0.6 * rsqrt(tapsExact);
 
-    // A bilinear tap on the gather pair already averages four screen pixels; when the spiral's spacing grows past
-    // that, the outer taps of a big disc stand for more area than they sample and thin bright detail breaks up.
-    // Those pixels read the quarter-resolution pair, whose bilinear tap is four gather texels wide. The threshold
-    // is dithered, because a fixed one puts a visible ring where it flips.
-    float  spacingG = radiusPx * rsqrt(max(taps, 1.0));
-    bool   coarse   = (spacingG + ign) > 2.0;
-
     float3 farSum = 0.0, nearSum = 0.0;
     float3 farW   = 0.0, nearW   = 0.0;
     float3 wAll   = 0.0;                      // every tap's weight, landed or not
@@ -803,15 +764,10 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float2 suv = saturate(uv + off * float2(RCP_GATHER_W, RCP_GATHER_H));
 
         // Bilinear, not point: a tap stands for the 2x2 gather texels around it, and point-sampling one of them is
-        // what made thin bright lines break into granular aliasing at a large radius. The CoC always comes from the
-        // same level and the same weights, so a tap still classifies the footprint it pulled colour from.
-        float3 sc;
-        if (coarse)
-            sc = tex2Dlod(sColorQ, float4(suv, 0.0, 0.0)).rgb;
-        else
-            sc = tex2Dlod(sColor,  float4(suv, 0.0, 0.0)).rgb;
-        float2 scoc  = coarse ? tex2Dlod(sCoCQ,     float4(suv, 0.0, 0.0)).xy
-                            : tex2Dlod(sCoCMatch, float4(suv, 0.0, 0.0)).xy;
+        // what made thin bright lines break into granular aliasing at a large radius. The CoC below uses the same
+        // filter, so a tap still classifies the footprint it actually pulled colour from.
+        float3 sc    = tex2Dlod(sColor, float4(suv, 0.0, 0.0)).rgb;
+        float2 scoc  = tex2Dlod(sCoCMatch, float4(suv, 0.0, 0.0)).xy;
         float  srad  = max(scoc.x, scoc.y) / (float)GATHER_DIV;
 
         // A sample only contributes if its own disc reaches this pixel, which is what stops a sharp
@@ -1221,7 +1177,6 @@ technique HC_DoF <
     pass DoFFocus     { ComputeShader = DoFFocus_CS<16, 16, 1>;  DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
     pass DoFCoC       { ComputeShader = DoFCoC_CS<16, 16, 1>;   DispatchSizeX = (BUFFER_WIDTH + 15) / 16;  DispatchSizeY = (BUFFER_HEIGHT + 15) / 16; DispatchSizeZ = 1; }
     pass DoFColor    { ComputeShader = DoFColor_CS<16, 16, 1>; DispatchSizeX = (GATHER_W + 15) / 16;     DispatchSizeY = (GATHER_H + 15) / 16;     DispatchSizeZ = 1; }
-    pass DoFColorQ     { ComputeShader = DoFColorQ_CS<8, 8, 1>; DispatchSizeX = (QUARTER_W + 7) / 8; DispatchSizeY = (QUARTER_H + 7) / 8; DispatchSizeZ = 1; }
     pass DoFCoCSmall  { ComputeShader = DoFCoCSmall_CS<8, 8, 1>;  DispatchSizeX = (GATHER_W + 7) / 8;      DispatchSizeY = (GATHER_H + 7) / 8;      DispatchSizeZ = 1; }
     pass DoFDilate    { ComputeShader = DoFDilate_CS<8, 8, 1>;  DispatchSizeX = (DIL_W + 7) / 8;         DispatchSizeY = (DIL_H + 7) / 8;         DispatchSizeZ = 1; }
     pass DoFGather    { ComputeShader = DoFGather_CS<8, 8, 1>;  DispatchSizeX = (GATHER_W + 7) / 8;        DispatchSizeY = (GATHER_H + 7) / 8;        DispatchSizeZ = 1; }

@@ -37,11 +37,6 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
-- **Depth of field: prefiltered taps.** The outer taps of a large disc now read a quarter-resolution colour and
-  CoC pair instead of one gather texel, so thin bright detail (fences, railings, specular edges) stops breaking
-  into grain where the blur is widest. It is one extra pass at a sixteenth of the frame, switched by how far the
-  sample spiral has outgrown a tap's footprint, with a dithered threshold so there is no visible ring where it
-  changes over.
 - **Depth of field aliasing.** The gather read half-resolution colour but classified every tap with the
   full-resolution CoC, so on a silhouette a tap could pull background colour and call it foreground - which is the
   staircase along defocused edges. Colour and defocus now come from one matched pair sampled at the same
