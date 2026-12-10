@@ -1264,8 +1264,8 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     float  aFar      = saturate(farT.a);
     float  uncovered = saturate(1.0 - aNear - aFar);
 
-    // A half-resolution gather cannot represent a disc under about 2 px, so cover that band with a
-    // full-resolution 3x3. Only where the layers do not already own the pixel: the result is scaled by
+    // A half-resolution gather cannot represent a disc under about 2 px, so cover that band at full
+    // resolution. Only where the layers do not already own the pixel: the result is scaled by
     // `uncovered`, so inside a blurred region the fetches would be discarded.
     float3 color = sharp;
     // 0.5-4 px: the band the half-resolution gather cannot represent, matched to where it takes over above.
