@@ -104,7 +104,7 @@ uniform float Ghosts <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Ghosts";
-    ui_tooltip = "The mirrored aperture shapes. 0.15 is about 10,000x the internal-reflection physics (R^2 = 1e-5 of the source); it reads because an SDR frame clips that source.";
+    ui_tooltip = "The mirrored aperture shapes. A real reflection is a millionth of the light that made it, and a game frame has already clipped that away, so this is scaled up until it reads.";
 > = 0.15;
 
 uniform int GhostCount <
@@ -246,11 +246,9 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     // Direction slides the sampled window: 0.5 is symmetric, the ends are one-sided.
     float bias = (StreakDirection - 0.5) * L;
 
-    // A fixed stair of 48 px taps cannot sample a kernel that is 120-480 px wide: at the shipped default every
-    // tap sat inside the first half sigma, so the streak was the bright core of a Gaussian whose wings the loop
-    // never reached, and it read as a stub at every setting. The stride follows the kernel now - 2.5 sigma either
-    // side, so 25 taps cover the whole thing - and never goes below the old value, so a short streak looks and
-    // costs exactly what it did. Same tap count either way; only where they sit changed.
+    // The taps have to cover the kernel: 2.5 sigma either side, never below the pixel stride, so a short streak
+    // looks and costs what it did and a long one is actually long. A fixed 48 px stair put every tap inside the
+    // first 0.8 sigma of a 60 px kernel, which read as a stub at every setting.
     float  stride = max(2.5 * L / (float)STREAK_TAPS, STREAK_STEP * STREAK_RES);
 
     float3 sum  = 0.0;

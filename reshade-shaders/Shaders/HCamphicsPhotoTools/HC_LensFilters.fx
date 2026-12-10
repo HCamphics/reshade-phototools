@@ -420,12 +420,10 @@ float CrossFactor(float2 uv, float stops)
     const float sin2ref = 0.1577;
     float widen = min(sin2c / sin2ref, 3.0);
 
-    // The pattern is a quadrupole about the nominal density, not a one-way darkening: crossing two polarisers
-    // makes the two quadrants on the +/-45 diagonals denser than the filter's rating and the other two thinner,
-    // which is why a real VND shows bright lobes either side of the dark X. Measured at 6 stops on a 50 mm: -0.63
-    // EV on the dark diagonal, +0.51 EV on the bright one, so the zero crossing sits at lobe^2 = 0.55 and one unit
-    // of Cross Intensity moves the corners by 1.9 EV. A one-way 1 - x term could not produce the bright lobes at
-    // all, and it read as plain corner vignetting instead of an X.
+    // A quadrupole about the nominal density, not a one-way darkening: crossing two polarisers makes the +/-45
+    // diagonals denser than the filter's rating and the other two thinner, which is why a real VND shows bright
+    // lobes either side of the dark X. Measured at 6 stops on a 50 mm: -0.63 EV dark, +0.51 EV bright, so the zero
+    // crossing sits at lobe^2 = 0.55 and one unit of Cross Intensity moves the corners 1.9 EV.
     float ev = (VndIntensity * gate) * (lobe * lobe - 0.55) * 1.9 * off * widen;
     return exp2(ev);
 }

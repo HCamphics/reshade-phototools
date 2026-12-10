@@ -168,13 +168,11 @@ uniform float ChromaNoise <
     ui_type = "drag"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Chroma Noise";
-    ui_tooltip = "How much noisier red and blue are than green. They collect a third of the photons and are white-balanced up, so a raw file carries 1.7-2.1x; 1.0 is a chroma-denoised JPEG.";
+    ui_tooltip = "How much noisier red and blue are than green. They catch a third of green's light and are brightened to match, so a raw file carries twice the color noise; 1 is a smoothed JPEG.";
 > = 1.80;
 
-// Multi-frame capture: phones and any camera in a night mode read this many frames and average them. The noise
-// falls by the square root of the count, which is the whole point of the mode - a 12-frame stack turns a grain
-// that the sensor could not avoid into a clean frame. Statistically identical to reading N frames and averaging
-// them, because a photo is a static scene; it costs one multiplication rather than N draws.
+// Frames averaged by a multi-frame mode. Noise falls as the square root of the count, and averaging N draws of a
+// static scene is one multiplication rather than N draws. 1 is a single exposure.
 uniform int StackFrames <
     ui_type = "drag"; ui_min = 1; ui_max = 32; ui_step = 1;
     ui_category = "Noise";
@@ -207,7 +205,7 @@ uniform float OpticalLowPass <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Micro Contrast";
-    ui_tooltip = "Anti-alias filter strength: the fraction of contrast it removes at Nyquist. A 24 MP body splits the beam 0.5-0.7 px, which is 29-57 percent; 0 is a filterless body.";
+    ui_tooltip = "How much fine detail the sensor stack softens on purpose, to stop aliasing. 0.35 is a typical 24-megapixel body; 0 is a camera with no filter at all.";
 > = -0.35;
 
 uniform float Crosstalk <
@@ -354,8 +352,7 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // What the back buffer holds, per ReShade: 0 unknown, 1 sRGB-encoded, 2 scRGB (already linear), 3 HDR10 (ST.2084
 // code values in Rec.2020). This file used to run the sRGB curves unconditionally and saturate at the end, which
 // on an HDR buffer both bends the transfer curve and clamps away the highlight headroom the whole effect models.
-// The transfer itself lives in HC_Color.fxh: this effect, the bloom, the scatter filter, the vignette and the
-// grade all need the same three buffer encodings, and each one used to carry its own copy.
+// The transfer lives in HC_Color.fxh - the same three cases, one copy for the pack.
 float3 SRGBToLinear(float3 c)
 {
     return HCColor_BufferToLinear(c);
@@ -413,10 +410,9 @@ float2 Gauss2(float2 u)
 }
 
 // Unit-variance Gaussians, correlated across a demosaic cell. The four corner *Gaussians* are drawn first and then
-// interpolated; the old form interpolated the uniforms that feed Box-Muller, and blending uniforms gives a triangular
-// distribution, so the noise's variance shrank towards the cell centre and its phase drifted - a faint grid in smooth
-// areas, and why Demosaic changed the character of the grain rather than just its shape. The weights are renormalised
-// by their L2 norm so the variance is 1 at every point, including the centre where all four contribute equally.
+// interpolated: blending the uniforms that feed Box-Muller instead gives a triangular distribution, so variance sinks
+// toward the cell centre and a faint grid appears in smooth areas. The weights are renormalised by their L2 norm, so
+// the variance is 1 everywhere, including the centre where all four contribute equally.
 float2 ValueGauss2(int2 p, float block, uint seed)
 {
     if (block <= 1.5)

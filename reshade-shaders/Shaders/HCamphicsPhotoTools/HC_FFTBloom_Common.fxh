@@ -278,7 +278,7 @@ uniform float VeilingGlare <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Veiling Glare";
-    ui_tooltip = "Scattered light from the whole scene, as a fraction of it. ISO 9358 spans 1-10 percent; a modern multicoated prime charts at 0.4-0.5, a vintage single-coated one at 3-5.";
+    ui_tooltip = "Haze from light scattering inside the lens, as a fraction of the scene. A modern multicoated prime loses 0.4-0.5 percent this way; a vintage single-coated lens 3-5.";
 > = 0.012;
 
 uniform float3 GlareTint <
@@ -350,7 +350,7 @@ uniform float DustSize <
     ui_type = "drag"; ui_min = 2.0; ui_max = 100.0; ui_step = 1.0;
     ui_category = "Lens Dirt";
     ui_label = "Dust Size";
-    ui_tooltip = "Typical particle diameter in microns. The scattered light is a diffraction lobe, so coarse dust scatters into a tighter angle: 20 um spreads over about 2 degrees, 50 um under 1.";
+    ui_tooltip = "How big the dust grains are, in microns. Coarse grit throws a tight bright ring; fine dust spreads a wide faint haze. 30 suits normal lens dust.";
 > = 30.0;
 
 uniform float ApertureBeamGain <
@@ -738,13 +738,9 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil, out float maskGe
 ==============================================================================*/
 
 
-// Beam Emphasis, scaled by how far the lens is actually stopped down. The diffraction rays are physically present
-// at every aperture, but at f/2.8 they sit three to four orders under the core - bake_model.py measures the PSF
-// mean at 0.03 against a peak of 48 - which is why no photograph at f/2.8 has a starburst. They arrive around f/8
-// and are obvious by f/16. Applying the slider flat put a star on every shot, which is the one thing in the panel
-// a camera cannot do at its default aperture. The ramp is 0 at f/4 and 1 at f/16: the Airy disk passes the
-// 5.95 um pitch of a 24 MP full-frame sensor just above f/4.5, the spikes are visible at f/8-f/11 and obvious
-// by f/16, so that is the window the slider rides.
+// Beam Emphasis, scaled by how far the lens is stopped down. The rays exist at every aperture but sit three to four
+// orders under the core at f/2.8, so a star wide open is something no camera does. 0 at f/4, full at f/16, where
+// the Airy disk has passed the 5.95 um pitch of a 24 MP sensor.
 float ApertureRayGain()
 {
     float stopped = saturate((HCCam_FNumber() - 4.0) / 12.0);
@@ -1451,13 +1447,10 @@ void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     }
 }
 
-// The dust wing, as a diffraction lobe rather than a tuned skirt. Particles far larger than the wavelength extinguish
-// twice their geometric area (Q_ext = 2): half is absorbed or back-scattered and half is diffracted into a forward
-// lobe whose first zero sits at sin(theta) = 1.22 lambda / D. Two independent research passes agree on the share that
-// lands inside a given angle, e.g. 37.5 % of the extinguished light inside +/-0.5 deg for 50 um dust and ~49 % inside
-// +/-10 deg for anything coarser than 5 um. The PSF grid spans the frame - +/-20 deg at 50 mm - so the whole forward
-// lobe is inside it and the wing carries half the blocked light. The shape is a Gaussian of sigma = 0.53 r1, which
-// puts 84 % of its energy inside the Airy core's first ring, and its normalisation is exact rather than tuned.
+// The dust wing, as a diffraction lobe. Particles far larger than the wavelength extinguish twice their geometric area
+// (Q_ext = 2): half absorbed, half diffracted into a forward lobe whose first zero is at sin(theta) = 1.22 lambda / D.
+// The PSF grid spans the frame, so the whole lobe is inside it and the wing carries half the blocked light. A
+// Gaussian of sigma = 0.53 r1 puts 84 % of its energy inside the Airy core, and its normalisation is exact.
 
 void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {

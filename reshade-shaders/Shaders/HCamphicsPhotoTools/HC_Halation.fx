@@ -173,8 +173,7 @@ void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_HALO_W, RCP_HALO_H);
-    // The weights are a Gaussian over tap *index*, so sigma belongs in index units and only the spacing scales with
-    // Radius. Scaling both collapsed the halo to its centre tap at Radius 0.2 and flattened it into a box at 4.0.
+    // Same weights and reasoning as the horizontal pass: sigma is in tap indices, Radius scales the spacing.
     float  sigma = 1.6;
     float  sum = 0.0;
     float3 acc = 0.0;
@@ -201,10 +200,9 @@ float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
     float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
     float3 tight = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
 
-    // Two lobes, not one. A stock that strikes the film base (800T, remjet stripped) throws a tight saturated rim
-    // and a much wider, fainter spill from the pressure plate; one Gaussian cannot be both, and four taps of the
-    // resolved halo cost less than a second blur pair. Vision3 500T keeps its carbon backing and shows the tight
-    // lobe almost alone, which is what Amount leaves you with.
+    // Two lobes, because a stock that strikes the film base throws a tight rim and a wide spill from the pressure
+    // plate, and one Gaussian cannot be both. Four taps of the resolved halo cost less than a second blur pair;
+    // Vision3 500T keeps its carbon backing and shows the tight one alone.
     float2 wuv = float2(RCP_HALO_W, RCP_HALO_H) * Radius * 3.2;
     float3 spill = (tex2Dlod(sHaloA, float4(uv + float2(wuv.x, 0.0), 0.0, 0.0)).rgb
                   + tex2Dlod(sHaloA, float4(uv - float2(wuv.x, 0.0), 0.0, 0.0)).rgb

@@ -99,6 +99,29 @@ measured spectral curve, and two samples of one model differ.
 | lilium, `lilium__blue_noise_dithering.fx` | the case for blue noise, and that dither strength should vary with code value. Its mask was the missing piece for a while; the pack now generates its own (below) rather than shipping someone else's |
 | Ulichney, *The void-and-cluster method for dither array generation* (1993); FFmpeg's `vf_latticepal` | the rank-ordered void-and-cluster construction behind `Textures/BlueNoiseHC512.png` - sigma 1.5 over a radius of 7 on a torus, then the three ranking phases that make the histogram exactly uniform. The mask is generated rather than taken from another pack; the generator stays in the development tree, and what ships is the mask, whose statistics the harness measures |
 
+## Optics calibration - the defaults
+
+Where each shipped default's number comes from. Two independent literature passes over the same questions were used to
+cross-check these; where they agreed the number is treated as settled, and where they disagreed it is recorded in the
+development notes rather than averaged.
+
+| reference | what it gave |
+|---|---|
+| ISO 9358:1994, *Veiling glare of image forming systems* | the definition of veiling glare and its index, and the 1-10 % band a real lens spans. `Veiling Glare` sits at the low end of it |
+| Imatest's VG19 / ISO 18844 flare charts | the measured figure for a modern multicoated zoom: 0.39-0.45 % of the scene, 0.56 % with a single-coated UV filter. That range is the default |
+| Hullin et al., *A Framework for the Analysis of Multiple Scattering in Participating Media* / ghost transport, SIGGRAPH 2011 | ghost irradiance as `R1 R2 * (A_img / A_ghost)`: why the aperture average supplies the defocus term and the control has to carry `R^2` |
+| Fresnel reflectance per air-glass surface | 0.2-0.5 % per surface modern, ~1.3 % single MgF2, ~4 % bare glass - the ghost amplitudes the `Ghosts` tooltip compares against |
+| Babinet's principle and Mie extinction, after Bohren & Huffman | `Q_ext = 2` for particles far larger than the wavelength: half absorbed, half diffracted forward, with the first zero at `1.22 lambda / D`. The whole dust wing follows from it |
+| Lensrentals' contaminated-lens tests (Roger Cicala) | that ordinary front-element dust costs no measurable transmission or contrast, which is why the lens is clean by default |
+| ISO 12232 (SOS) and the Sony IMX410 datasheet | the exposure headroom and the 24.63 MP / 5.94 um figures the grain calibration is computed against |
+| EMVA 1288 | the dark-current convention, and the only primary sensor measurement found (0.13 e-/s at 20 C on a machine-vision part) |
+| Jim Kasson's OLPF measurements | a 24 MP stack splits the beam 0.5-0.71 px, i.e. 29-57 % of the contrast at Nyquist. The `Anti-alias` default is 0.35 |
+| Dr Hubert Nasse (Zeiss) on bokeh and spherical aberration | the sign convention and the edge-to-centre behaviour of a bokeh disc, and that the shape factor falls as `1/N^2` with aperture |
+| ITU-R BT.2408 | graphics white at 203 cd/m2 - considered and declined, because seven of the effect's eight call sites already meant 100 and moving them would shift every preset |
+| Kodak Vision3 5219 and CineStill 800T documentation | the remjet backing and what stripping it does: a tight red rim plus a wide spill, which is the two-lobe halation |
+| Panavision C-Series and Cooke Anamorphic /i SF notes | that the horizontal streak is a front-anamorphot signature, which is why `Streak` defaults to zero on a prime |
+| Malus's law through crossed polarisers | the signed quadrupole a variable ND shows, and its growth with the angle of incidence - corners measured at -0.63 / +0.51 EV for a 50 mm at 6 stops |
+
 ## Tooling and environment
 
 | reference | what it gave |

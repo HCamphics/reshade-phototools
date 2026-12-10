@@ -95,8 +95,7 @@ float3 HCColor_Cbrt3(float3 x)
 
 float3 HCColor_SRGBToLinear(float3 c)
 {
-    // Clamped first, like every copy this replaced did: below zero the linear segment would mirror the input
-    // through the curve instead of pinning it at black.
+    // Clamped first: below zero the linear segment would mirror the input through the curve instead of pinning it.
     c = max(c, 0.0);
     float3 lo = c / 12.92;
     float3 hi = pow(max(c + 0.055, 0.0) / 1.055, 2.4);

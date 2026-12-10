@@ -6,6 +6,9 @@ emulation suite underneath them.
 
 This is also pretty much a full digital camera emulation stack now.
 
+**Updating?** Read [CHANGELOG.md](CHANGELOG.md) first - defaults move between versions, and a saved preset
+will look different even when no control was renamed.
+
 ## Disclaimer
 
 This is made with AI - vibecoded, slop, whatever you want to call it. I am not a graphics programmer. I have only experience programming in Python, and as such I don't have the expertise required to make this myself. AI is not a
@@ -35,8 +38,9 @@ kindest of regards to them.
 
 ## Planned
 
-- **HDR.** The colour maths now reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB or HDR10 buffer is each
-  handled in its own encoding. What is missing is tuning on an actual HDR display, which needs the hardware first.
+- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB or HDR10 buffer is each
+  handled in its own encoding. Two gaps remain: Rec.2020 primaries are still fed through Rec.709 matrices under
+  PQ, and there is no HLG path. Both want tuning on an actual HDR display, which needs the hardware first.
 - **A finished add-on helper.** `addon/` exists and drives a set of lens controls; user-made lens presets are still
   to do.
 
@@ -62,6 +66,10 @@ kindest of regards to them.
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
 
 Everything is driven by `HC_CameraLink.fx`.
+
+Two controls are worth knowing about because they are off until you ask: `Dust Scatter` in the bloom turns the
+light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dust is), and `Stack Frames` in
+the sensor averages exposures the way a phone's night mode does.
 
 ## HC Camera Link - read this first
 
