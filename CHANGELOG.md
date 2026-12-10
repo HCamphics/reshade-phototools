@@ -37,6 +37,15 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Depth of field: the 0.5-4 px band is continuous.** Three things met in that band and each one drew an edge. The
+  half-resolution gather took ownership at a 2 px CoC, where its radius is under two half-resolution texels -
+  too little to render a disc - while the full-resolution bridge had already shut off, so the blur was handed to
+  something that could not deliver it. The bridge also spread its taps by half the CoC, and the small-CoC dilation
+  ran a 5x5 max over every pixel, which lifts a continuous foreground's CoC into a plateau with a step at the
+  window edge. Ownership now changes at 4 px, the bridge's taps spread by the CoC itself so both paths deliver
+  the same reach (dof_coverage.py prints the curve - it is flat against the CoC from 0.5 to 8 px), the 5x5 max
+  only applies where there is background behind the pixel, and the focus helper's contour fades over a pixel
+  instead of switching at it.
 - **Depth of field: foreground blur now reaches as far as its own radius.** A defocused foreground's halo faded out
   a few pixels past its edge instead of spreading over its whole blur radius, and its own interior was only about
   3 % covered - so a foreground object looked cut out rather than blurred. Measured with

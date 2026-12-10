@@ -246,7 +246,7 @@ uniform int DebugView <
 
 texture TexColor { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F; };
 texture TexCoC  { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
-texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = R16F; };
+texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };   // max near, max far
 
 // The colour carries its own defocus in alpha, as a signed CoC: positive behind the focus plane, negative in front,
 // magnitude the dominant one of the pair. A gather tap then costs one fetch instead of two, and because the alpha is
@@ -423,6 +423,7 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
     float2 cocSum = 0.0;
     float  wsum = 0.0;
     float  maxNear = 0.0;
+    float  maxFar  = 0.0;
     [unroll]
     for (int dy = -1; dy <= 1; dy += 2)
     {
@@ -439,6 +440,7 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
             // These four CoC fetches are the 2x2 the CoC reduction used to make in its own pass, so
             // the reduction is written from here and that pass is gone.
             maxNear = max(maxNear, coc.x);
+            maxFar  = max(maxFar,  coc.y);
         }
     }
     c      = (wsum > 1e-5) ? c / wsum : SampleSharp(uv);
@@ -451,7 +453,7 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
     // the gather needs from it - and alpha was carrying a constant 1.0.
     float  dom = (cocSum.y >= cocSum.x) ? cocSum.y : -cocSum.x;
     tex2Dstore(stColor,  int2(tid.xy), float4(c, dom));
-    tex2Dstore(stCoCHalf,  int2(tid.xy), float4(maxNear, 0.0, 0.0, 0.0));
+    tex2Dstore(stCoCHalf,  int2(tid.xy), float4(maxNear, maxFar, 0.0, 0.0));
 
     // The layer buffers are not seeded here: the gather writes every texel of them, including the ones
     // it skips, so seeding them was a dead store of two half-resolution targets every frame.
@@ -617,6 +619,9 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
     int2   hi  = int2(GATHER_W - 1, GATHER_H - 1);
     float2 rcp = float2(RCP_GATHER_W, RCP_GATHER_H);
 
+    float2 c0 = (float2(p) + 0.5) * rcp;
+    float2 o0 = tex2Dlod(sCoCHalf, float4(c0, 0.0, 0.0)).rg;   // this texel: max near, max far
+
     float m = 0.0;
     [unroll]
     for (int dy = -2; dy <= 2; ++dy)
@@ -629,7 +634,13 @@ void DoFCoCSmall_CS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    tex2Dstore(stCoCSmall, p, float4(m, 0.0, 0.0, 0.0));
+    // Only where there is background behind the pixel. The max is what keeps a one-pixel silhouette's own blur from
+    // being divided away, but on a continuous foreground it lifts the CoC into a plateau five texels wide with a
+    // step at the edge of the window - a hard contour drawn through the middle of the near ramp. Testing the far
+    // bound tells the two apart: a silhouette over background has one, a solid foreground does not.
+    float nearOut = (o0.y > 0.5) ? m : o0.x;
+
+    tex2Dstore(stCoCSmall, p, float4(nearOut, 0.0, 0.0, 0.0));
 }
 
 // Dilation of the near CoC, which is what lets a blurred foreground's halo reach pixels whose own CoC is
@@ -906,8 +917,11 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
     // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
     float  nearEff   = max(cocCenter.x, nearSmall);
-    float  nearSide  = saturate((nearEff - 0.5) / 1.5);
-    float  farSide   = saturate((cocCenter.y - 0.5) / 1.5);
+    // Handover at 4 px, not 2: at 2 px the gather's radius is under two half-res texels, so its whole spiral lands
+    // in the same texel or two and the layer it takes over is barely blurred - a dead band between the full-res
+    // bridge and the gather. At 4 px the radius covers four, which is the smallest a half-res gather can render.
+    float  nearSide  = saturate((nearEff - 1.5) / 2.5);
+    float  farSide   = saturate((cocCenter.y - 1.5) / 2.5);
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
 
@@ -1176,12 +1190,16 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
     // full-resolution 3x3. Only where the layers do not already own the pixel: the result is scaled by
     // `uncovered`, so inside a blurred region the fetches would be discarded.
     float3 color = sharp;
-    float  small  = saturate((ownCoc - 0.5) / 1.5);
+    // 0.5-4 px: the band the half-resolution gather cannot represent, matched to where it takes over above.
+    float  small  = saturate((ownCoc - 0.5) / 3.0);
     if (small > 0.01 && uncovered > 0.05)
     {
         // Weighted by luminance agreement, not a plain box: inside a pixel of a silhouette a blind 3x3 averages the
         // foreground with the background behind it, which is the last place colour bleeds across an edge.
-        float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+        // The taps spread by the CoC itself, so what this delivers is the blur the CoC asks for - which is the
+        // property that makes the handover invisible: whichever of the two owns the pixel, the reach is the same.
+        // A fixed one-texel box was a faint smear next to a four-pixel gather, and half the CoC left a dip.
+        float2 t  = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
         float  l0 = dot(sharp, HC_LUMA);
         float3 b  = 0.0;
         float  bw = 0.0;
@@ -1213,8 +1231,9 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
 
     // Focus helper: peaking, white where the pixel is sharp enough to see and nothing elsewhere, over the
     // final image only. A fixed half, so what is behind the highlight stays readable.
-    if (DebugView == 0 && FocusHelper && max(coc.x, coc.y) < 1.0)
-        color = lerp(color, 1.0, 0.5);
+    // Feathered: a hard cutoff at one pixel draws a contour exactly where the near ramp is weakest.
+    if (DebugView == 0 && FocusHelper && max(coc.x, coc.y) < 1.2)
+        color = lerp(color, 1.0, 0.5 * smoothstep(1.2, 0.3, max(coc.x, coc.y)));
 
     return float4(color, 1.0);
 }
