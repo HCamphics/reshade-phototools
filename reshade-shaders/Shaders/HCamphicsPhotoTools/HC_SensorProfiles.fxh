@@ -4,9 +4,10 @@
 
     Do not edit by hand: edit the database and run the script. Each 3x3 maps body-linear RGB to
     display-linear Rec.709, derived from the primary chromaticities the manufacturer publishes, so the hue
-    twist the sensor emulation applies is the real one rather than a taste dial. Gate dimensions and pixel
-    pitches are manufacturer specification. Tone, CFA behaviour, read noise, full well, fixed pattern and the
-    dark/thermal figures are class-typical or inferred - the database records which, per parameter.
+    twist the sensor emulation applies is the real one rather than a taste dial. Gate dimensions, pixel
+    pitches and delivered photosite counts are manufacturer specification. Tone, CFA behaviour, read noise,
+    full well, fixed pattern and the dark/thermal figures are class-typical or inferred - the database
+    records which, per parameter.
 
 ==============================================================================*/
 
@@ -184,6 +185,25 @@ static const float4 HC_CAM_GATE[14] =
     float4(  4.80,   3.60,  6.70,  0.04),   // Sony VX1000
     float4(  9.79,   7.37,  1.20,  0.05),   // Google Pixel 9
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
+};
+
+// Delivered photosites, in megapixels
+static const float HC_CAM_MP[14] =
+{
+     24.00,   // Neutral
+      7.50,   // ARRI
+      8.80,   // Canon C300
+     24.40,   // Sony Venice
+     24.20,   // Panasonic
+     19.90,   // RED
+     79.60,   // BMD 12K
+    101.90,   // Hasselblad
+     26.10,   // Fuji X-H2S
+     14.70,   // Sigma Foveon
+      2.36,   // Bolex D16
+      0.41,   // Sony VX1000
+     50.10,   // Google Pixel 9
+     12.10,   // Sony FX3
 };
 
 // column fixed pattern, row fixed pattern, spare, spare

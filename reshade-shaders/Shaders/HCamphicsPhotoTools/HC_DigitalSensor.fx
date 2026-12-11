@@ -17,6 +17,13 @@
       lifted, and is per channel with red and blue worse than green. The wells then clip per channel, which
       converges hues at saturation instead of clipping to white.
 
+      Resolution. The photosite is the unit of everything here, not the frame pixel. A body with more photosites than
+      the frame has pixels averages them into one, so its noise at 1080p is not one photosite's; a body with fewer
+      cannot invent detail it never resolved, so the frame is sampled on the photosite grid and stretched back out,
+      with the grain, the fixed pattern and the ISP's sharpening all at that pitch. Which of the two a body is comes
+      from HC_CAM_MP, one number per body - a 1995 camcorder and a medium-format back differ by two orders of
+      magnitude, and no amount of smoothing stands in for that.
+
     The order below is the order a sensor actually works in, taken from the ISET end-to-end model (Farrell,
     Catrysse and Wandell, 2012): scene light -> sensor-native RGB -> electrons -> static defects -> shot and read
     noise -> well -> quantisation -> back to display RGB. Three consequences of taking that seriously:
@@ -134,6 +141,16 @@ uniform float Saturation <
     ui_label = "Saturation";
     ui_tooltip = "Color intensity after the camera's color rendering. 1 is the body's own, 0 is monochrome.";
 > = 1.0;
+
+// The count the frame's pixel grid is built from. 0 is the body's own row: HC_CAM_MP holds the photosites each body
+// delivers. The grid then takes *this frame's* aspect rather than the gate's, because the frame is what is being
+// sampled - 0.41 MP at 16:9 is 854 x 480, which is the DV frame a VX1000 wrote.
+uniform float SensorMegapixels <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 120.0; ui_step = 0.1;
+    ui_category = "Sensor";
+    ui_label = "Sensor Megapixels";
+    ui_tooltip = "Below the frame's own pixel count each photosite integrates an area and stretches over several pixels, so 0.4 MP reads like DV and 100 MP like medium format. 0 takes the body's own count.";
+> = 0.0;
 
 uniform float PhotoResponse <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -525,6 +542,8 @@ struct SensorBody
     int   bits;      // delivered bit depth, 0 = off
     float sharpen;   // ISP edge enhancement
     float olpf;      // optical low-pass, 0 to 1
+    float2 cell;     // back-buffer pixels per photosite, never below 1. Above 1 the sensor is coarser than the
+                     // buffer, so the photosite has to be integrated and stretched rather than point-sampled
     float sub;       // noise averaging from the sensor's photosites down to the back buffer
                    // (1.0 when the buffer is at least as big as the sensor)
 };
@@ -574,23 +593,33 @@ SensorBody GetSensorBody()
     if (b.block < 1.0)
         b.block = 1.0;
 
-    // Resolution. The wells are per photosite and the buffer is not the sensor: a 24 MP body packs eleven
-    // photosites into one 1080p pixel, so the noise at that output is 3.4x smaller than one photosite's -
-    // which is why a phone at ISO 400 reads grainier than a full frame at the same print size. The count is
-    // already in the file: the gate and the pitch are per body, and the photosites are what divides out of
-    // them. Binning needs no separate term - a 4-in-1 readout and a downscale are both just averaging more
+    // Resolution, in both directions.
+    //
+    // Downwards - a body with more photosites than the frame has pixels, which is every modern one. A 24 MP body
+    // packs eleven photosites into one 1080p pixel, so the noise at that output is 3.4x smaller than one
+    // photosite's, which is why a phone at ISO 400 reads grainier than a full frame at the same print size. That
+    // is b.sub, and binning needs no separate term - a 4-in-1 readout and a downscale are both just averaging more
     // sensor area into the same output pixel.
-    // The gate is the link's, not this row's. It is the rectangle the lens maths, the CoC and the falloff are all
-    // computed against, and a sensor that averages its noise into a different rectangle from the one the picture
-    // was taken on is the last place two gates can disagree - which they did the moment Sensor Gate stopped being
-    // From Sensor Body. Unlinked, the body's own row is the fallback, and that is what this always used.
-    float2 gate  = HCCam_Linked() ? float2(HCCam_GateW(), HCCam_GateH())
-                                  : ((b.profile >= 0) ? HC_CAM_GATE[b.profile].xy : float2(36.0, 24.0));
-    float  pitch = HCCam_Linked() ? HCCam_PitchUm()
-                                  : ((b.profile >= 0) ? HC_CAM_GATE[b.profile].z : 6.0);
-    float  sensorPx = (gate.x * 1000.0 / pitch) * (gate.y * 1000.0 / pitch);
+    //
+    // Upwards - a body with fewer, which is the 1990s and the D16. Such a sensor cannot invent detail it never
+    // resolved, so the frame is sampled *at the photosite grid* and stretched back out: cell is how many output
+    // pixels one photosite covers, and above 1 nothing finer than a photosite may appear.
+    //
+    // The count comes from its own table, not from gate / pitch. Those are the rectangle the lens covers and the
+    // die's own pitch, which is a different number wherever a body reads a window of its die (the D16) or bins its
+    // output (the phone), and deriving the count in two places is how two figures drift apart. The grid then takes
+    // this *frame's* aspect rather than the gate's: the frame is what is being sampled, and a grid of another shape
+    // would need a crop that nothing else here models.
+    float  mp       = (SensorMegapixels > 0.0) ? SensorMegapixels
+                                               : ((b.profile >= 0) ? HC_CAM_MP[b.profile] : 24.0);
+    float  sensorPx = max(mp, 0.05) * 1e6;
     float  bufferPx = (float)BUFFER_WIDTH * (float)BUFFER_HEIGHT;
     b.sub = (sensorPx > bufferPx) ? rsqrt(sensorPx / bufferPx) : 1.0;
+
+    float  frameAspect = (float)BUFFER_WIDTH / max((float)BUFFER_HEIGHT, 1.0);
+    float  sensorH     = sqrt(sensorPx / max(frameAspect, 1e-3));
+    float2 sensorDim   = max(float2(sensorH * frameAspect, sensorH), float2(1.0, 1.0));
+    b.cell = max(float2((float)BUFFER_WIDTH, (float)BUFFER_HEIGHT) / sensorDim, float2(1.0, 1.0));
 
     // ...and the multi-frame mode divides it again, because averaging N exposures is averaging N samples of the
     // same scene: the variance falls by N and the sigma by its root.
@@ -619,6 +648,16 @@ SensorBody GetSensorBody()
     b.prnu       = (b.profile >= 0) ? dark.w : PhotoResponse;
 
     return b;
+}
+
+// The photosite this output pixel belongs to. When the sensor is coarser than the buffer, several pixels share one
+// photosite, and every per-photosite draw has to be indexed by it: grain, PRNU and the column and row offsets are all
+// properties of a photosite, so drawing frame-fine noise over a 480-line image is the one thing that gives a
+// resolution drop away as a filter rather than as a sensor. cell is never below 1, so at 1:1 this is the pixel it
+// was handed.
+int2 PhotositeCoord(int2 p, SensorBody b)
+{
+    return int2(float2(p) / b.cell);
 }
 
 // The two matrix directions, each blended toward identity by matMix. Blending an inverse toward identity is the
@@ -685,10 +724,57 @@ float3 ToDisplay(float3 v, SensorBody b)
 // 45 degrees keeps its aliasing in one direction. All four corners give 1/16 2/16 1/16 both ways, which is the
 // isotropy the filter exists for. Two more fetches, only when the low-pass is on, and the centre weight is
 // identical (1 - 3w/4), so the strength does not move.
-float3 SampleClean(float2 uv, float2 texel, float olpf)
+// One box average over a photosite's footprint: an m x m grid of bilinear reads across the cell, equally weighted.
+// Each read is a 2 x 2 average, so m taps per axis cover about 2m pixels between them - which is why the tap count
+// has to follow the cell instead of being fixed. Four taps spread over an 8 px cell land on alternate pixels and
+// leave a hole in the middle of the kernel, and a hole is a ring: a double edge on every highlight rather than
+// blur. Measured in one dimension, four taps are uniform to a 5 px cell and six to a 9, which is where the two
+// counts below come from.
+float3 CellBox(float2 uv, float2 texel, float2 cell, int m)
 {
+    float2 step = texel * cell / (float)m;
+    float3 sum  = 0.0;
+
+    for (int iy = 0; iy < m; ++iy)
+    {
+        for (int ix = 0; ix < m; ++ix)
+        {
+            float2 o = step * (float2((float)ix, (float)iy) - (float)m * 0.5 + 0.5);
+
+            sum += SRGBToLinear(tex2Dlod(sBack, float4(uv + o, 0.0, 0.0)).rgb);
+        }
+    }
+
+    return sum / (float)(m * m);
+}
+
+float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf)
+{
+    float gain = exp2(Exposure);
+
+    // The sensor is coarser than the frame, so integrate the photosite's footprint instead of point-sampling it.
+    // That is the physically right operation as well as the one that looks right: a photodiode is an area
+    // integrator with a 70-100 % fill factor, and point-sampling a 6 x 6 cell drops 35 of every 36 buffer pixels -
+    // a mosaic of dropped pixels whose thin lines shimmer as they cross cells. The grid slides with the pixel
+    // rather than snapping to the photosite, so the result is a low-pass of one photosite's width and not a mosaic
+    // of flat squares.
+    //
+    // The optical low-pass rides along as a slightly wider box rather than a second filter: a blur finer than one
+    // photosite has nowhere to show inside it, and this way the control still does something at every resolution.
+    if (cell.x > 1.0)
+    {
+        // A VX1000 covers 2.25 px at 1080p, 4.5 at 4K and 9 at 8K: four taps for the first two, six for the third.
+        // The span is capped at 9 because the grid is what keeps the kernel contiguous, and under-integrating a
+        // photosite wider than that is not worth the twenty-five reads it would cost.
+        float span = min(cell.x + olpf * 2.0, 9.0);
+
+        if (span > 5.0)
+            return CellBox(uv, texel, span.xx, 6) * gain;
+
+        return CellBox(uv, texel, span.xx, 4) * gain;
+    }
+
     float3 c = SRGBToLinear(tex2Dlod(sBack, float4(uv, 0.0, 0.0)).rgb);
-    float  gain = exp2(Exposure);
 
     if (olpf <= 0.0)
         return c * gain;
@@ -717,6 +803,11 @@ bool NeedsNoisyImage(SensorBody b)
 // path and the two-pass path the same picture.
 float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noiseMag)
 {
+    // Every draw below is per photosite rather than per frame pixel. At 1:1 that is the same integer; below the
+    // frame's resolution several pixels share a photosite and therefore have to share its grain, its gain and its
+    // column offset, or the image is a clean 4K picture wearing 4K noise.
+    const int2 sp = PhotositeCoord(p, b);
+
     // 1. Into the space the wells live in. With the matrix off this is identity, and the whole stage is the
     //    plain RGB model it started as.
     float3 s = ToSensor(max(lin, 0.0), b);
@@ -747,10 +838,12 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 
     // 2. Electrons at this ISO, then the sensor's own gain pattern. Both static maps are fetched once: photo
     //    response scales the signal, dark current offsets it later.
-    float3 fpnTex = (b.prnu > 0.0 || b.blackLevel > 0.0) ? FpnTexel(p) : float3(0.5, 0.5, 0.5);
+    float3 fpnTex = (b.prnu > 0.0 || b.blackLevel > 0.0) ? FpnTexel(sp) : float3(0.5, 0.5, 0.5);
     float3 e      = max(s, 0.0) * b.gain;
 
-    if (PhotoResponse > 0.0)
+    // Against the body's own figure, not the Manual slider: PhotoResponse is the Manual body's, and it is 0 by
+    // default - so reading it here meant no preset body's photo-response ever applied at all.
+    if (b.prnu > 0.0)
         e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
 
     // 2b. Dark current and amp glow, in electrons, before the noise and before the well. Both are thermal charge
@@ -774,8 +867,8 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
         // multiplied by zero.
         float3 sigmaE = sqrt(max(e + darkE, 0.0) + b.readE * b.readE);
         const uint seed = FrameSeed();
-        const float2 rg = ValueGauss2(p, b.block, seed);
-        const float2 bb = ValueGauss2(p + int2(19, 7), b.block, seed + 1u);
+        const float2 rg = ValueGauss2(sp, b.block, seed);
+        const float2 bb = ValueGauss2(sp + int2(19, 7), b.block, seed + 1u);
 
         // Divided by the photosite averaging: the variance adds over those photosites and the signal sums, so
         // the ratio falls by its square root.
@@ -793,8 +886,8 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     // memory traffic at all.
     if (b.colFpn > 0.0 || b.rowFpn > 0.0)
     {
-        float3 colStrip = StripTexel(p.x, 0);
-        float3 rowStrip = StripTexel(p.y, 1);
+        float3 colStrip = StripTexel(sp.x, 0);
+        float3 rowStrip = StripTexel(sp.y, 1);
         float  fpn      = (colStrip.r - 0.5) * 2.0 * b.colFpn + (colStrip.b - 0.5) * b.colFpn
                         + (rowStrip.r - 0.5) * 2.0 * b.rowFpn + (rowStrip.b - 0.5) * b.rowFpn;
         noisy += fpn * b.readE * 8.0;
@@ -869,7 +962,7 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
     float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
     float  noiseMag;
-    float3 lin = SensorSample(SampleClean(uv, texel, b.olpf), uv, p, b, noiseMag);
+    float3 lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf), uv, p, b, noiseMag);
 
     // Alpha carries the noise that was added, so the debug view can show it on its own.
     tex2Dstore(stSensor, p, float4(lin, noiseMag));
@@ -1006,7 +1099,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
     else
     {
-        lin = SensorSample(SampleClean(uv, texel, b.olpf), uv, p, b, noiseMag);
+        lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf), uv, p, b, noiseMag);
     }
 
     if (DebugView == 1)
@@ -1016,12 +1109,13 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     {
         // The static defects on their own, centred on mid-gray: red the photo-response map, green the column
         // strip, blue the row strip. The only view here that is the same every frame, which is how you tell a
-        // fixed pattern from grain.
-        float3 fpn = FpnTexel(p).rgb;
+        // fixed pattern from grain. At photosite coordinates, since that is what the pattern belongs to.
+        const int2 sp = PhotositeCoord(p, b);
+        float3 fpn = FpnTexel(sp).rgb;
 
         return float4(saturate(0.5 + float3(fpn.r - 0.5,
-                                            StripTexel(p.x, 0).r - 0.5,
-                                            StripTexel(p.y, 1).r - 0.5) * 2.0), 1.0);
+                                            StripTexel(sp.x, 0).r - 0.5,
+                                            StripTexel(sp.y, 1).r - 0.5) * 2.0), 1.0);
     }
 
     // CCD vertical smear: charge overflowing a clipped photosite is dragged out along the column by the shift
@@ -1051,13 +1145,16 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
 
     // Edge enhancement: the sharpening a consumer body bakes in, and the thing the VX1000 is recognised by. It is
-    // also the reason this pass reads the noisy image at all - a halo has to carry the grain around it.
+    // also the reason this pass reads the noisy image at all - a halo has to carry the grain around it. One step is
+    // one *photosite*, not one frame pixel: the enhancement belongs to the ISP, which works on the grid the sensor
+    // read out, and that is why a coarse body's edges glow a photosite wide instead of merely being soft.
     if (b.sharpen > 0.0)
     {
-        float3 blur = (tex2Dlod(sSensor, float4(uv + float2(texel.x, 0.0), 0.0, 0.0)).rgb
-                     + tex2Dlod(sSensor, float4(uv - float2(texel.x, 0.0), 0.0, 0.0)).rgb
-                     + tex2Dlod(sSensor, float4(uv + float2(0.0, texel.y), 0.0, 0.0)).rgb
-                     + tex2Dlod(sSensor, float4(uv - float2(0.0, texel.y), 0.0, 0.0)).rgb) * 0.25;
+        float2 step = texel * b.cell;
+        float3 blur = (tex2Dlod(sSensor, float4(uv + float2(step.x, 0.0), 0.0, 0.0)).rgb
+                     + tex2Dlod(sSensor, float4(uv - float2(step.x, 0.0), 0.0, 0.0)).rgb
+                     + tex2Dlod(sSensor, float4(uv + float2(0.0, step.y), 0.0, 0.0)).rgb
+                     + tex2Dlod(sSensor, float4(uv - float2(0.0, step.y), 0.0, 0.0)).rgb) * 0.25;
 
         // Bounded, and symmetric in relative terms. The plain linear delta is asymmetric on a high-contrast edge:
         // the dark side falls through zero - a 0.1 against 4.0 clips to black, which is a dark halo where a camera

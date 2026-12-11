@@ -58,7 +58,7 @@ kindest of regards to them.
 | `HC_LensVignette.fx` | corner falloff: the cosine law, the barrel cutting light wide open, and cat's-eye clipping | compute shaders |
 | `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
 | `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
-| `HC_DigitalSensor.fx` | a camera body: grain, fixed-pattern noise, clipping, color and tone | compute shaders |
+| `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
 | `HC_Halation.fx` | the warm glow of light bouncing back through the film base (not digital camera) | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
@@ -70,6 +70,11 @@ Everything is driven by `HC_CameraLink.fx`.
 Two controls are worth knowing about because they are off until you ask: `Dust Scatter` in the bloom turns the
 light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dust is), and `Stack Frames` in
 the sensor averages exposures the way a phone's night mode does.
+
+The sensor also renders at its own resolution rather than the frame's. Each body carries its photosite count, so
+1080p behind a VX1000 holds 854 x 480 of detail rebuilt to the frame - coarse grain, coarse column streaks, and
+edge halos one photosite wide - while 1080p behind a Hasselblad throws nothing away. `Sensor Megapixels` overrides
+the count if you want to try a sensor the list does not have.
 
 ## HC Camera Link - read this first
 
@@ -89,8 +94,8 @@ other effects no longer have those controls.
   model owns the body - that combo is what a suite with no `HC Camera Link` renders as.
 - **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes
   from the body the camera model selects, so a Super35 camera crops and falls off like one without you matching two
-  controls by hand. Pick one of the fixed sizes to override it, and the sensor's noise averaging follows the same
-  rectangle - there is one gate, not two.
+  controls by hand. Pick one of the fixed sizes to override it. The sensor itself takes nothing from that rectangle -
+  it counts photosites from the body's own `HC_CAM_MP` row - so the lens geometry and the pixel grid cannot disagree.
 - **The panel carries the recommended order.**
 
 Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about

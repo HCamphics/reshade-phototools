@@ -27,13 +27,14 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | Sony FX3 gamut | same | **the real S-Gamut3.Cine** | same table row |
 | HC Digital Sensor | Hasselblad gamut | a second copy of the Rec.2020 stand-in | **its own measured space** | the row was byte-identical to the Fuji one, so choosing Hasselblad changed the tone and nothing else. Now the Phocus-measured gamut, which encloses Adobe RGB (1998) |
 | HC Digital Sensor | Sony VX1000 gamut | identity (no twist, clips in Rec.709) | **SMPTE-C, the 525-line gamut it recorded in** | a 1995 NTSC camcorder does not clip where an HD one does: SMPTE-C is smaller and more orange in the red |
-| HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** |
+| HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
 | HC Digital Sensor | dark pedestal, amp glow, clip knee, PRNU | one global value each | **per body, all estimates** | no manufacturer publishes these, so the table is inferred from the sensor class and says `[ESTIMATE]` on every row: a BSI phone gets a tenth of the pedestal a 1995 CCD gets, cinema Log keeps 5.5-6.5 stops above grey while a linear clip keeps 3.5-4.2. Swapping a body now changes how the shadows behave, not only how they are coloured |
 | HC Digital Sensor | `Micro Contrast` on a real body | -0.35 everywhere | **per body**: none on the bodies known to have no anti-aliasing filter | the Hasselblad 33x44 sensors and every X-Trans sensor have none, so the pack now stops softening its two sharpest bodies like a 24 MP DSLR. Presence is sourced; strength is not, so a body known to have a filter keeps -0.35 |
 | HC Digital Sensor | `Bit Depth` on a real body | 0 (off) | **per body: 8 to 16** | the depth you *see*, i.e. the delivered format: 8 for DV and for the C300's internal MPEG-2 (the 8-bit Canon Log complaint), 12 for CinemaDNG and ARRIRAW and BRAW, 14 for X-H2S readout, 16 for X-OCN and REDCODE and 3FR |
 | HC Digital Sensor | `Column FPN` on a real body | 0.2 for every body | **per body, 0 to 0.35** | the slider was global, so a Pixel 9 wore a 1995 camcorder's streaks. Column fixed pattern is cancelled by correlated double sampling on any CMOS sensor and removed by a phone's ISP; it is real on a CCD. The slider is now the Manual body's figure |
 | HC Camera Link | `Camera Model` / `Lens Preset` -> *From Camera* | item 1 | **item 1, right after Manual** - both follow items moved from the end of their lists to the top, which is where a user looks. Nothing had been saved against either while they sat at the end |
-| HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
+| HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens |
+| HC Digital Sensor | resolution on a low-megapixel body | every body rendered at the frame's resolution | **the body's own photosite count** | a 0.41 MP camcorder was exactly as sharp as a 102 MP medium-format back, which no amount of correct colour and noise could hide. A body coarser than the frame now integrates each photosite over its footprint, draws its grain, photo-response and column offsets at that pitch, and runs its ISP sharpening at it, so 1080p behind a VX1000 is 854 x 480 of detail rebuilt to the frame - the VX1000, and the D16 from 1440p up. Nothing at or above the frame's own count moves at all |
 
 If you liked the old look, the values in the "was" column are what to type back in.
 
@@ -47,10 +48,22 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
 | HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
 | HC Camera Link | `Lens Preset` -> *Phone 7.1*, *Camcorder 5.9*, *Cine 32* | - | three lenses the fixed-lens bodies needed, and two are measured rather than chosen: the Pixel's own 7.1 mm f/1.68 (no iris, so a round pupil at every stop) and the VX1000's 10x 5.9-59 mm f/1.6. Plus an Ultra Prime-class cine prime for the cinema bodies |
+| HC Digital Sensor | `Sensor Megapixels` | 0 (the body's own) | the photosite count the frame's pixel grid is built from. Lower it to see what a smaller sensor does to the same lens: 0.4 MP leaves 480 lines of detail in a 1080p frame. 0 reads the body's own count, which is what every preset uses |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
 ### Fixed
+
+- **No body's photo-response was ever applied.** The PRNU term was gated on the *Manual slider* rather than on the
+  body's own figure, and that slider is 0 by default - so the per-body PRNU that the last batch added was dead code
+  for all fourteen preset bodies. It reads `b.prnu` now, which is what makes a CCD's ±1.6 % gain unevenness visible
+  and a BSI phone's nearly invisible, and it is the one line of that batch that changed nothing at all while looking
+  as though it had.
+- **A low-megapixel body could not be coarser than the frame.** Every body rendered at the frame's resolution, so a
+  0.41 MP camcorder and a 102 MP medium-format back produced the same amount of detail - the count only ever lowered
+  the *noise*. It is now in `HC_CAM_MP` per body, and it decides both directions: above the frame's own count the
+  photosites average into a pixel as before, below it the frame is sampled on the photosite grid. `Sensor Megapixels`
+  overrides it for a Manual body, 0 meaning the body's own.
 
 - **Six more figures are per body, and the four that no manufacturer publishes are labelled estimates.** The black
   pedestal, amp glow, clip knee, PRNU, optical low-pass and bit depth were global sliders, so all fourteen bodies
