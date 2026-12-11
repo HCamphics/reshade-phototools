@@ -28,6 +28,8 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | Hasselblad gamut | a second copy of the Rec.2020 stand-in | **its own measured space** | the row was byte-identical to the Fuji one, so choosing Hasselblad changed the tone and nothing else. Now the Phocus-measured gamut, which encloses Adobe RGB (1998) |
 | HC Digital Sensor | Sony VX1000 gamut | identity (no twist, clips in Rec.709) | **SMPTE-C, the 525-line gamut it recorded in** | a 1995 NTSC camcorder does not clip where an HD one does: SMPTE-C is smaller and more orange in the red |
 | HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** |
+| HC Digital Sensor | `Column FPN` on a real body | 0.2 for every body | **per body, 0 to 0.35** | the slider was global, so a Pixel 9 wore a 1995 camcorder's streaks. Column fixed pattern is cancelled by correlated double sampling on any CMOS sensor and removed by a phone's ISP; it is real on a CCD. The slider is now the Manual body's figure |
+| HC Camera Link | `Camera Model` / `Lens Preset` -> *From Camera* | item 1 | **item 1, right after Manual** - both follow items moved from the end of their lists to the top, which is where a user looks. Nothing had been saved against either while they sat at the end |
 | HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
 
 If you liked the old look, the values in the "was" column are what to type back in.
@@ -47,6 +49,16 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Every body was using the wrong gate when `Sensor Gate` was on From Sensor Body.** The sensor publishes an index
+  for the meter to follow, and it published its *combo item* while both readers treat that value as a table *row* -
+  so a Neutral body read ARRI's 28.25 x 18.17 open gate, and every millimetre figure in the lens maths was computed
+  for the wrong sensor. It publishes the resolved row now, `ProfileIndex()`, which is what the name always said.
+- **Column and row fixed pattern are per body.** They were two global sliders, so all fourteen bodies carried the
+  same 0.2 of column streaks - including a 2024 phone. A CCD reads its column charge through one amplifier per
+  column with no cancellation; every CMOS sensor since the late 1990s subtracts a per-column reset level, and the
+  second capacitor in that circuit exists to cancel exactly that offset (US6248991), while a phone's ISP removes the
+  residual. The table carries the figure per body now: 0.00 for the Pixel, 0.01-0.03 for the modern CMOS bodies,
+  0.06 for the Foveon, 0.10 for the D16's CCD and 0.35 for the VX1000's three. The sliders are the Manual body's.
 - **Changing `Camera Model` now always changes the camera.** The first cut only followed the link when HC Digital
   Sensor's own combo happened to be on *From Camera Link*, so a preset saved with an explicit body kept rendering
   that body and the control appeared to do nothing. The link is authoritative now: the sensor asks it first, Manual

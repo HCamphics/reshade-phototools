@@ -57,13 +57,15 @@
     UI uniforms
 ==============================================================================*/
 
-// Appended, like every other item added to a saved combo: index 15 keeps Manual at 0 and the fourteen bodies at
-// 1..14, so a preset written before this existed still selects the body it selected then.
-#define HC_BODY_FROM_LINK 15
+// Item 1, right after Manual: it is the control a user reaches for most, and nothing had been saved against the
+// item while it sat at the end of the list. The bodies follow it, so their item is two more than their row.
+#define HC_BODY_FROM_LINK   1
+// Body row for a combo item: 0 is Manual (no body), 1 is the link, 2..15 are rows 0..13.
+#define HC_BODY_ROW_FROM_ITEM(i) ((i) - 2)
 
 uniform int CameraPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0From Camera Link\0";
+    ui_items = "Manual\0From Camera Link\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
     ui_tooltip = "From Camera Link takes the body from HC Camera Link, so one control owns the whole camera. Anything but Manual ignores the Color controls.";
@@ -477,7 +479,7 @@ int ProfileIndex()
     if (CameraPreset == HC_BODY_FROM_LINK)
         return fromLink;
 
-    return min(CameraPreset - 1, HC_CAM_PROFILE_COUNT - 1);
+    return clamp(HC_BODY_ROW_FROM_ITEM(CameraPreset), 0, HC_CAM_PROFILE_COUNT - 1);
 }
 
 
@@ -513,6 +515,9 @@ struct SensorBody
     float bleed;     // chroma noise penalty
     float block;     // CFA noise cell, px
     float xtalk;     // colour crosstalk
+    float colFpn;    // column fixed pattern, per body: a CCD reads each column with no cancellation, a
+                     // CMOS sensor cancels it in its correlated double sampling
+    float rowFpn;    // the same, per row
     float sharpen;   // ISP edge enhancement
     float olpf;      // optical low-pass, 0 to 1
     float sub;       // noise averaging from the sensor's photosites down to the back buffer
@@ -537,6 +542,15 @@ SensorBody GetSensorBody()
     b.bleed = (b.profile >= 0) ? HC_CAM_CFA[b.profile].y : ChromaNoise;
     b.block = (b.profile >= 0) ? HC_CAM_CFA[b.profile].z : lerp(1.0, 2.0, saturate(Demosaic));
     b.xtalk = (b.profile >= 0) ? HC_CAM_GATE[b.profile].w : Crosstalk;
+
+    // Column and row fixed pattern, which is the one sensor figure that differs between eras by orders of
+    // magnitude rather than by tens of percent. A CCD has no way to cancel a column amplifier's offset; every CMOS
+    // sensor since the late 1990s samples the reset level and subtracts it per column, and the second capacitor in
+    // that circuit exists to cancel exactly this (US6248991). A phone's ISP then removes the residual - so the
+    // sliders are what a Manual body uses, and a real body carries its own figure. Giving all fourteen bodies the
+    // old 0.2 meant a 2024 phone wore a 1995 camcorder's streaks.
+    b.colFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].x : ColumnFpn;
+    b.rowFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].y : Banding;
 
     // Dual gain: past the switch the read path is quieter, which is the whole point of the design.
     if (switchIso > 0.0 && (float)ISO >= switchIso)
@@ -757,12 +771,12 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //    for all three channels, because it is one amplifier's offset.
     // Two fetches, and both controls are off in most presets: a uniform branch costs one comparison and no
     // memory traffic at all.
-    if (ColumnFpn > 0.0 || Banding > 0.0)
+    if (b.colFpn > 0.0 || b.rowFpn > 0.0)
     {
         float3 colStrip = StripTexel(p.x, 0);
         float3 rowStrip = StripTexel(p.y, 1);
-        float  fpn      = (colStrip.r - 0.5) * 2.0 * ColumnFpn + (colStrip.b - 0.5) * ColumnFpn
-                        + (rowStrip.r - 0.5) * 2.0 * Banding  + (rowStrip.b - 0.5) * Banding;
+        float  fpn      = (colStrip.r - 0.5) * 2.0 * b.colFpn + (colStrip.b - 0.5) * b.colFpn
+                        + (rowStrip.r - 0.5) * 2.0 * b.rowFpn + (rowStrip.b - 0.5) * b.rowFpn;
         noisy += fpn * b.readE * 8.0;
     }
 
@@ -810,8 +824,15 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
     // The body and its stamp. A <1,1,1> dispatch for two numbers would cost a pipeline barrier every frame, so
     // it rides the first thread of a pass that is dispatched anyway.
     if (all(tid.xy == 0u))
+    {
+        // The resolved body *row*, not the combo item. Two consumers read this: HC Auto Exposure, which
+        // indexes its own one-row-per-body table with it, and HC Camera Link, which takes the gate from it when
+        // Sensor Gate is From Sensor Body. Both want a row - -1 for no body - and publishing the item meant the
+        // gate was read one row along, so a Neutral body used ARRI's 28.25 x 18.17 open gate for every millimetre
+        // figure in the lens maths.
         tex2Dstore(stHC_SensorBody, int2(0, 0),
-                   float4(CameraPreset, (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
+                   float4((float)ProfileIndex(), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
+    }
 
     // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so on the ten presets that do not need
     // the intermediate most threads are padding, and they should not resolve a body on their way out.

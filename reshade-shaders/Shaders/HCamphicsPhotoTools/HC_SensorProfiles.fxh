@@ -185,6 +185,25 @@ static const float4 HC_CAM_GATE[14] =
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
 };
 
+// column fixed pattern, row fixed pattern, spare, spare - see FPN above
+static const float4 HC_CAM_FPN[14] =
+{
+    float4( 0.01,  0.00, 0.0, 0.0),          // Neutral
+    float4( 0.01,  0.00, 0.0, 0.0),          // ARRI
+    float4( 0.02,  0.00, 0.0, 0.0),          // Canon C300
+    float4( 0.01,  0.00, 0.0, 0.0),          // Sony Venice
+    float4( 0.02,  0.00, 0.0, 0.0),          // Panasonic
+    float4( 0.02,  0.00, 0.0, 0.0),          // RED
+    float4( 0.03,  0.01, 0.0, 0.0),          // BMD 12K
+    float4( 0.01,  0.00, 0.0, 0.0),          // Hasselblad
+    float4( 0.02,  0.00, 0.0, 0.0),          // Fuji X-H2S
+    float4( 0.06,  0.03, 0.0, 0.0),          // Sigma Foveon
+    float4( 0.10,  0.05, 0.0, 0.0),          // Bolex D16
+    float4( 0.35,  0.12, 0.0, 0.0),          // Sony VX1000
+    float4( 0.00,  0.00, 0.0, 0.0),          // Google Pixel 9
+    float4( 0.01,  0.00, 0.0, 0.0),          // Sony FX3
+};
+
 // The CFA types, so the shader reads a name rather than a number.
 #define HC_CFA_BAYER    0
 #define HC_CFA_XTRANS   1

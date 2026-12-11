@@ -49,10 +49,12 @@
 // table is indexed by the body for the bundled-glass mapping below.
 #include "HC_SensorProfiles.fxh"
 
-// Lens Preset's last item, one past the last lens row: it resolves through HC_BODY_LENS to the glass the selected
-// body is sold with. Everything is appended, so every index already saved in a preset still means what it meant -
-// the three fixed-lens and cine entries went in at 9, 10 and 11 and pushed this one along.
-#define HC_LENS_FROM_CAMERA 12
+// Lens Preset's second item, right after Manual: it resolves through HC_BODY_LENS to the glass the selected body is
+// sold with. Sitting there means every lens row below it is one more than its table row, which is what
+// HC_LENS_ROW_FROM_ITEM takes care of.
+#define HC_LENS_FROM_CAMERA 1
+// Lens row for a combo item: 0 is Manual (row 0, the sliders), 1 is From Camera, 2..12 are rows 1..11.
+#define HC_LENS_ROW_FROM_ITEM(i) ((i) - 1)
 
 /*==============================================================================
     UI uniforms
@@ -74,10 +76,10 @@ uniform int CameraModel <
 
 uniform int LensPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 7.1\0Camcorder 5.9\0Cine 32\0From Camera\0";
+    ui_items = "Manual\0From Camera\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 7.1\0Camcorder 5.9\0Cine 32\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
-    ui_tooltip = "From Camera is the glass the selected body is sold with. Picking one of the others puts that lens on this body, which is what an interchangeable-lens camera is.";
+    ui_tooltip = "From Camera is the glass the selected body is sold with. Picking any other puts that lens on this body, which is what an interchangeable-lens camera is.";
 > = HC_LENS_FROM_CAMERA;
 
 // The gate is the sensor the lens is drawn on. Everything downstream that measures in millimetres - the CoC, the
@@ -414,9 +416,11 @@ storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 // here, so the published values and the baked field cannot disagree about which lens is on the camera.
 int ResolvedLens()
 {
-    int p = clamp(LensPreset, 0, HC_LENS_FROM_CAMERA);
+    // 0 Manual, 1 From Camera, then one item per lens row - so thirteen items for twelve rows.
+    int item = clamp(LensPreset, 0, HC_PROFILE_ROWS);
+    int p    = (item == 0) ? 0 : HC_LENS_ROW_FROM_ITEM(item);
 
-    if (p == HC_LENS_FROM_CAMERA)
+    if (item == HC_LENS_FROM_CAMERA)
     {
         // Manual leaves the camera with no body, so it resolves to the manual lens rather than to nothing.
         int body = CameraModel - 1;

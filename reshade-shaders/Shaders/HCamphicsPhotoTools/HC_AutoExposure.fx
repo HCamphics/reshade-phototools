@@ -348,8 +348,11 @@ AeParams ResolveAe()
 
     if (AeFollowBody)
     {
+        // The sensor publishes its body row (-1 for no body), and the table below is one row per body in the same
+        // order, so the two are the same number. It used to publish its combo *item* and this subtracted one to
+        // compensate, which broke the moment an item was added in front of the bodies.
         int body = (int)(HC_SensorBodyIndex() + 0.5);
-        i = (body <= 0) ? -1 : min(body - 1, AE_PRESET_COUNT - 1);
+        i = (body < 0) ? -1 : min(body, AE_PRESET_COUNT - 1);
     }
 
     if (i < 0)
