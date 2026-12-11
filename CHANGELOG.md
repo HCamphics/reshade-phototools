@@ -27,7 +27,8 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | Sony FX3 gamut | same | **the real S-Gamut3.Cine** | same table row |
 | HC Digital Sensor | Hasselblad gamut | a second copy of the Rec.2020 stand-in | **its own measured space** | the row was byte-identical to the Fuji one, so choosing Hasselblad changed the tone and nothing else. Now the Phocus-measured gamut, which encloses Adobe RGB (1998) |
 | HC Digital Sensor | Sony VX1000 gamut | identity (no twist, clips in Rec.709) | **SMPTE-C, the 525-line gamut it recorded in** | a 1995 NTSC camcorder does not clip where an HD one does: SMPTE-C is smaller and more orange in the red |
-| HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
+| HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** |
+| HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
 
 If you liked the old look, the values in the "was" column are what to type back in.
 
@@ -39,12 +40,17 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Digital Sensor | `Stack Frames` | 1 | averages N exposures the way a phone's night mode does, cutting noise by the square root. 1 is a single shot |
 | HC Camera Link | `Camera Model` | Neutral | emulates a whole camera: colour, tone, sensor figures and the glass that body is sold with. One control, and HC Digital Sensor follows it |
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
-| HC Digital Sensor | `Camera Preset` -> *From Camera Link* | From Camera Link | takes the body from the camera model, so there are no longer two combos to keep in step. The fourteen body items still select one outright |
+| HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
+| HC Camera Link | `Lens Preset` -> *Phone 6.9*, *Camcorder 4.4*, *Cine 32* | - | three lenses the fixed-lens bodies needed: a phone optic on its own gate, a 1995 video zoom, and a cine prime with eleven rounded blades |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
 ### Fixed
 
+- **Changing `Camera Model` now always changes the camera.** The first cut only followed the link when HC Digital
+  Sensor's own combo happened to be on *From Camera Link*, so a preset saved with an explicit body kept rendering
+  that body and the control appeared to do nothing. The link is authoritative now: the sensor asks it first, Manual
+  still means no body at all, and the combo is the fallback for a suite with no link.
 - **One camera, one selector, and one gate.** The body and the glass were two independent combos - a body in HC
   Digital Sensor, a lens in HC Camera Link - so a preset could describe a camera that never existed, and nothing kept
   the two in step. `Camera Model` owns both now: it publishes the body as a table row and the sensor resolves its

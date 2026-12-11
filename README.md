@@ -82,6 +82,10 @@ other effects no longer have those controls.
   Manual leaves everything to the sliders below it.
 - **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
   glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
+  The twelve lenses include the fixed ones the bodies are bolted to: `Phone 6.9` for the Pixel, `Camcorder 4.4`
+  for the VX1000, and `Cine 32` for the cinema bodies, so a phone is not wearing a full-frame prime.
+- **`Camera Preset` in HC Digital Sensor is the fallback, not the override.** With a link running, the camera
+  model owns the body - that combo is what a suite with no `HC Camera Link` renders as.
 - **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes
   from the body the camera model selects, so a Super35 camera crops and falls off like one without you matching two
   controls by hand. Pick one of the fixed sizes to override it, and the sensor's noise averaging follows the same

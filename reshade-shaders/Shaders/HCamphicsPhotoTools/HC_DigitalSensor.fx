@@ -460,13 +460,24 @@ float2 ValueGauss2(int2 p, float block, uint seed)
 // CameraPreset 1..n maps to table row 0..n-1; Manual is -1 and uses the sliders.
 int ProfileIndex()
 {
-    // From Camera Link reads the body HC Camera Link publishes, which is what makes one combo own the whole
-    // camera. An unlinked suite resolves to Neutral (HC_CAM_DEF_BODY), which is the body this effect defaulted to
-    // before the link existed - so a missing link degrades to the old default rather than to no colour.
-    if (CameraPreset == HC_BODY_FROM_LINK)
-        return (int)(HCCam_BodyIndex() + 0.5);
+    // -1 for the link's Manual, 0..13 for a body, and 0 (Neutral) when there is no link at all.
+    const int fromLink = min((int)(HCCam_BodyIndex() + 0.5), HC_CAM_PROFILE_COUNT - 1);
 
-    return (CameraPreset <= 0) ? -1 : min(CameraPreset - 1, HC_CAM_PROFILE_COUNT - 1);
+    // Manual means no body: no matrix, no sensor curve, the Color controls alone.
+    if (CameraPreset == 0)
+        return -1;
+
+    // The camera model owns the body, so this combo is the fallback for a suite with no link. That ordering is the
+    // whole point: while it was the other way round, a preset saved with an explicit body kept rendering that body
+    // and changing Camera Model appeared to do nothing at all.
+    if (HCCam_Linked() && HCCam_BodyIndex() >= 0.0)
+        return fromLink;
+
+    // From Camera Link with no link resolves to Neutral (HC_CAM_DEF_BODY), not to the last body in the table.
+    if (CameraPreset == HC_BODY_FROM_LINK)
+        return fromLink;
+
+    return min(CameraPreset - 1, HC_CAM_PROFILE_COUNT - 1);
 }
 
 

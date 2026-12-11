@@ -49,9 +49,10 @@
 // table is indexed by the body for the bundled-glass mapping below.
 #include "HC_SensorProfiles.fxh"
 
-// Lens Preset's last item. Appended after the nine lens rows so every index already saved in a preset still means
-// what it meant; it resolves through HC_BODY_LENS to the glass the selected body is sold with.
-#define HC_LENS_FROM_CAMERA 9
+// Lens Preset's last item, one past the last lens row: it resolves through HC_BODY_LENS to the glass the selected
+// body is sold with. Everything is appended, so every index already saved in a preset still means what it meant -
+// the three fixed-lens and cine entries went in at 9, 10 and 11 and pushed this one along.
+#define HC_LENS_FROM_CAMERA 12
 
 /*==============================================================================
     UI uniforms
@@ -73,7 +74,7 @@ uniform int CameraModel <
 
 uniform int LensPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0From Camera\0";
+    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 6.9\0Camcorder 4.4\0Cine 32\0From Camera\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
     ui_tooltip = "From Camera is the glass the selected body is sold with. Picking one of the others puts that lens on this body, which is what an interchangeable-lens camera is.";
@@ -253,7 +254,7 @@ uniform int RecommendedOrder <
 // mechanical datasheet, and the cat-eye amounts are the ones fitted to the traced corners earlier: 0.62 is a
 // Helios 44-2 at f/2 and 0.85 an RF 85/1.2, which is cat eye 0.73 and 1.0 here because the clip scales with the
 // square of the pupil. Row 0 is Manual and is never read.
-static const int HC_PROFILE_ROWS = 9;
+static const int HC_PROFILE_ROWS = 12;
 
 // width, height, pixel pitch, spare. [SPEC] - manufacturer gate dimensions.
 #define HC_GATE_COUNT 6
@@ -285,7 +286,10 @@ static const float4 HC_PROFILE_D[HC_PROFILE_ROWS] =
     float4(-0.020, 0.002, 0.0, 0.0), // RF 50/1.2L
     float4( 0.010, 0.002, 0.0, 0.0), // RF 85/1.2, a touch of pincushion
     float4(-0.060, 0.012, 0.0, 0.0), // Cooke Triplet, simple and weakest corrected
-    float4(-0.140, 0.055, 0.0, 0.0)  // Wide zoom 18, the mustache case
+    float4(-0.140, 0.055, 0.0, 0.0), // Wide zoom 18, the mustache case
+    float4(-0.050, 0.020, 0.0, 0.0), // phone: after the ISP's own correction, what is left
+    float4(-0.100, 0.030, 0.0, 0.0), // camcorder: a cheap wide zoom barrels
+    float4(-0.005, 0.000, 0.0, 0.0)  // cine prime: near-rectilinear
 };
 
 // coating era (1 uncoated, 2 single MgF2, 3 early multi, 4 modern nano), lateral CA in pixels at the corner,
@@ -301,7 +305,10 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
     float4(4.0, 0.15, 0.30, 1.00), // RF 50/1.2L       nano, both small
     float4(4.0, 0.10, 0.25, 1.00), // RF 85/1.2        nano, smallest of the set
     float4(1.0, 1.20, 0.60, 1.00), // Cooke Triplet    uncoated, no ED glass, worst of everything
-    float4(3.0, 0.60, 0.20, 1.00)  // Wide zoom 18     multi, lateral grows at the wide end
+    float4(3.0, 0.60, 0.20, 1.00), // Wide zoom 18     multi, lateral grows at the wide end
+    float4(4.0, 0.10, 0.05, 1.00), // phone: nano multicoat, and the ISP has already pulled the fringes in
+    float4(2.0, 0.90, 0.40, 1.00), // camcorder: single-coated 1995 glass, CA everywhere
+    float4(4.0, 0.10, 0.08, 1.00)  // cine prime: modern multicoat, well corrected
 };
 
 // The lens each body is sold with, as a HC_PROFILE row. A fixed-lens body gets its own glass - a 1995 camcorder's
@@ -312,20 +319,20 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
 // existed - the reference body should not smuggle in a lens.
 static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
 {
-    0,   // Neutral      the manual sliders; the reference body must stay inert
-    5,   // ARRI         RF 50/1.2L: modern, well corrected, a Master-Prime stand-in
-    5,   // Canon C300   RF 50/1.2L: Canon's own modern glass
-    3,   // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
-    4,   // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
-    6,   // RED          RF 85/1.2: corrected, pupil held well out
-    7,   // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
-    4,   // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
-    6,   // Fuji X-H2S   RF 85/1.2: modern multicoat
-    7,   // Sigma Foveon Triplet 40/3.5: uncoated character, which is the Foveon look
-    7,   // Bolex D16    Triplet 40/3.5: a Bolex wears a Cooke
-    8,   // Sony VX1000  Wide Zoom 18: a camcorder's fixed zoom, heavy barrel included
-    8,   // Pixel 9      Wide Zoom 18: a phone's wide lens, and the barrel it corrects in software
-    2    // Sony FX3     Summilux 35/1.4: the run-and-gun fast prime
+    0,    // Neutral      the manual sliders; the reference body must stay inert
+    11,   // ARRI         Cine 32/1.9: a cine body wants a cine prime, not a stills Planar
+    11,   // Canon C300   Cine 32/1.9
+    3,    // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
+    4,    // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
+    11,   // RED          Cine 32/1.9
+    7,    // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
+    4,    // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
+    6,    // Fuji X-H2S   RF 85/1.2: modern multicoat
+    7,    // Sigma Foveon Triplet 40/3.5: uncoated character, which is the Foveon look
+    7,    // Bolex D16    Triplet 40/3.5: a Bolex wears a Cooke
+    10,   // Sony VX1000  Camcorder 4.4/1.6: the zoom it is bolted to, not a full-frame wide
+    9,    // Pixel 9      Phone 6.9/1.7: its own optic, on its own gate
+    2     // Sony FX3     Summilux 35/1.4: the run-and-gun fast prime
 };
 
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
@@ -338,7 +345,13 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
     float4(50.0, 1.2, 1.2, 0.80),   // RF 50/1.2L            eight to ten curved blades
     float4(85.0, 1.2, 1.2, 1.00),   // RF 85/1.2             the other traced corner
     float4(40.0, 3.5, 3.5, 0.45),   // Cooke Triplet 40/3.5  three elements, strong field curvature
-    float4(18.0, 3.5, 3.5, 0.40)    // Wide zoom, short end
+    float4(18.0, 3.5, 3.5, 0.40),   // Wide zoom, short end
+    // Three lenses the fixed-lens bodies need. A 24 mm-equivalent phone optic on a 9.79 x 7.37 gate is 6.9 mm,
+    // not a 35 mm prime squeezed onto it; a 1995 camcorder's zoom starts at 4.4 mm; and a cine body wants a cine
+    // prime, not a stills Planar. Figures are class-typical [EMPIRICAL], like every other row here.
+    float4( 6.9, 1.7, 1.7, 0.70),   // Phone 6.9/1.7      no iris, so it is always wide open: heavy cat's eye
+    float4( 4.4, 1.6, 1.6, 0.55),   // Camcorder 4.4/1.6  a 12x video zoom at its wide end, 3-CCD era
+    float4(32.0, 1.9, 1.9, 0.55)    // Cine prime 32/1.9  Ultra-Prime class: 11 rounded blades, well corrected
 };
 
 static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
@@ -351,7 +364,10 @@ static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
     float4(0.30, 10.0, 0.60, 0.35), // ten, well rounded
     float4(0.30,  9.0, 0.55, 0.35), // nine rounded
     float4(0.50,  5.0, 0.00, 0.35), // three to five blades, late clip
-    float4(0.50,  7.0, 0.30, 0.35)  // seven, partly rounded
+    float4(0.50,  7.0, 0.30, 0.35), // seven, partly rounded
+    float4(0.25,  7.0, 0.60, 0.26), // phone: seven moulded, always wide open, small pupil
+    float4(0.35,  6.0, 0.00, 0.36), // camcorder: six straight, a video lens stops to a hexagon
+    float4(0.30, 11.0, 0.60, 0.34)  // cine prime: eleven rounded, near-circular at every stop
 };
 
 // exit pupil factor, soap-bubble rim, hot center, ring. The exit pupil is what sets the natural cos^4 falloff:
@@ -368,7 +384,10 @@ static const float4 HC_PROFILE_C[HC_PROFILE_ROWS] =
     float4(1.05, 0.05, 0.00, 0.10), // RF 50/1.2L       corrected, ring from the molded asphere
     float4(1.10, 0.05, 0.00, 0.00), // RF 85/1.2        corrected, pupil held well out
     float4(0.80, 0.20, 0.15, 0.00), // Cooke Triplet    compact, close pupil, steep falloff
-    float4(1.15, 0.10, 0.00, 0.00)  // Wide zoom 18     retrofocus, flattest falloff here
+    float4(1.15, 0.10, 0.00, 0.00), // Wide zoom 18     retrofocus, flattest falloff here
+    float4(1.20, 0.00, 0.05, 0.00), // phone: short and retrofocus, flattest falloff in the table
+    float4(1.15, 0.00, 0.10, 0.00), // camcorder: simple zoom, a little hot centre
+    float4(1.00, 0.05, 0.00, 0.00)  // cine prime: near-symmetric, slight rim
 };
 
 /*==============================================================================
@@ -391,7 +410,7 @@ storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 // here, so the published values and the baked field cannot disagree about which lens is on the camera.
 int ResolvedLens()
 {
-    int p = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
+    int p = clamp(LensPreset, 0, HC_LENS_FROM_CAMERA);
 
     if (p == HC_LENS_FROM_CAMERA)
     {
