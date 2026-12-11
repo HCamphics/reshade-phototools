@@ -41,7 +41,7 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Camera Link | `Camera Model` | Neutral | emulates a whole camera: colour, tone, sensor figures and the glass that body is sold with. One control, and HC Digital Sensor follows it |
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
 | HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
-| HC Camera Link | `Lens Preset` -> *Phone 6.9*, *Camcorder 4.4*, *Cine 32* | - | three lenses the fixed-lens bodies needed: a phone optic on its own gate, a 1995 video zoom, and a cine prime with eleven rounded blades |
+| HC Camera Link | `Lens Preset` -> *Phone 7.1*, *Camcorder 5.9*, *Cine 32* | - | three lenses the fixed-lens bodies needed, and two are measured rather than chosen: the Pixel's own 7.1 mm f/1.68 (no iris, so a round pupil at every stop) and the VX1000's 10x 5.9-59 mm f/1.6. Plus an Ultra Prime-class cine prime for the cinema bodies |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 

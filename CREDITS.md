@@ -68,6 +68,13 @@ measured spectral curve, and two samples of one model differ.
 | reference | what it gave |
 |---|---|
 | manufacturer colour-science documentation | published primaries for ARRI Wide Gamut 3, Canon Cinema Gamut, Sony S-Gamut3.Cine, Panasonic V-Gamut, RED Wide Gamut RGB, Blackmagic Wide Gamut Gen 5, Fujifilm F-Gamut. Matrices are derived from them, not dialled by taste; tone and saturation are class-typical, not measured |
+| published lens specifications | focal length, maximum aperture and iris blade count for every lens row: Google's
+  Pixel 9 camera page (f/1.68, 82 degrees on a 1/1.31 inch sensor - 7.05 mm, and 25 mm equivalent confirms it),
+  Sony's DCR-VX1000 sheet (10x 5.9-59 mm f/1.6; the 4.1 in that document is zoom speed in seconds, not focal
+  length), ARRI's Ultra Prime technical data (32 mm T1.9, Distagon, T22) and FD Times' ZEISS book (nine iris
+  blades on the Ultra Primes, rounded), Canon's RF lens pages (10 circular blades on the 50/1.2L, 9 on the
+  85/1.2L). The Helios 44-2's eight blades are why it is nicknamed the eight-blade monster. Values that no source
+  states - distortion, exit pupil, apodisation, the aberration weights - remain [EMPIRICAL] |
 | SMPTE 170M / Rec.601 | SMPTE-C, the 525-line broadcast gamut the VX1000 recorded in. Smaller than Rec.709 and more orange in the red, so its matrix has sub-unit diagonals - which is the point: an SD camcorder clips in a different place from an HD one |
 | HasselbladRGB.icc, as decoded from Phocus and measured | Hasselblad's own space, which it does not publish as primaries. D50 XYZ columns, Bradford-adapted to D65; it encloses Adobe RGB (1998) on every primary. Before this the row was a second copy of the Fuji one |
 | Display P3 and the Samsung ISOCELL GNK | the phone body: DCI-P3 primaries against D65, 1/1.31", 1.20 um, Smart-ISO Pro. Read noise and full well are estimated |

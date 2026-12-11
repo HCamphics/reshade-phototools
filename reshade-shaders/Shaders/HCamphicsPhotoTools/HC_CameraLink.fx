@@ -74,7 +74,7 @@ uniform int CameraModel <
 
 uniform int LensPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 6.9\0Camcorder 4.4\0Cine 32\0From Camera\0";
+    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 7.1\0Camcorder 5.9\0Cine 32\0From Camera\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
     ui_tooltip = "From Camera is the glass the selected body is sold with. Picking one of the others puts that lens on this body, which is what an interchangeable-lens camera is.";
@@ -311,16 +311,18 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
     float4(4.0, 0.10, 0.08, 1.00)  // cine prime: modern multicoat, well corrected
 };
 
-// The lens each body is sold with, as a HC_PROFILE row. A fixed-lens body gets its own glass - a 1995 camcorder's
-// zoom, a phone's wide - and an interchangeable one gets the glass it is usually reviewed on. Which row a body
-// gets is a judgement call: the *numbers* are the existing rows, nothing new was invented for this column.
+// The lens each body brings, as a HC_PROFILE row. Two of these are facts rather than choices: the Pixel's main
+// camera is a fixed 7.1 mm f/1.68 (Google publish f/1.68 and an 82 degree field on a 1/1.31in sensor, which is
+// 7.05 mm, and 25 mm equivalent confirms it), and the VX1000 is bolted to a 10x 5.9-59 mm f/1.6 zoom. The rest
+// are interchangeable-mount bodies, so their row is *a likely pairing* - the glass such a camera is usually
+// reviewed on - and swapping it in Lens Preset is the expected thing to do.
 //
 // Neutral gets Manual on purpose, so a fresh install renders the sliders exactly as it did before this table
 // existed - the reference body should not smuggle in a lens.
 static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
 {
     0,    // Neutral      the manual sliders; the reference body must stay inert
-    11,   // ARRI         Cine 32/1.9: a cine body wants a cine prime, not a stills Planar
+    11,   // ARRI         Cine 32/1.9: PL mount, so this is a pairing - a cine body on a cine prime
     11,   // Canon C300   Cine 32/1.9
     3,    // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
     4,    // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
@@ -328,8 +330,9 @@ static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
     7,    // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
     4,    // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
     6,    // Fuji X-H2S   RF 85/1.2: modern multicoat
-    7,    // Sigma Foveon Triplet 40/3.5: uncoated character, which is the Foveon look
-    7,    // Bolex D16    Triplet 40/3.5: a Bolex wears a Cooke
+    7,    // Sigma Foveon Triplet 40/3.5: uncoated character for the look, a pairing rather than a fact
+    7,    // Bolex D16    Triplet 40/3.5: the D16 is C-mount standard (PL and EF are separate mounts), so its
+          //              glass is C-mount-era 16 mm, which is exactly the Cooke-Triplet era
     10,   // Sony VX1000  Camcorder 4.4/1.6: the zoom it is bolted to, not a full-frame wide
     9,    // Pixel 9      Phone 6.9/1.7: its own optic, on its own gate
     2     // Sony FX3     Summilux 35/1.4: the run-and-gun fast prime
@@ -349,8 +352,8 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
     // Three lenses the fixed-lens bodies need. A 24 mm-equivalent phone optic on a 9.79 x 7.37 gate is 6.9 mm,
     // not a 35 mm prime squeezed onto it; a 1995 camcorder's zoom starts at 4.4 mm; and a cine body wants a cine
     // prime, not a stills Planar. Figures are class-typical [EMPIRICAL], like every other row here.
-    float4( 6.9, 1.7, 1.7, 0.70),   // Phone 6.9/1.7      no iris, so it is always wide open: heavy cat's eye
-    float4( 4.4, 1.6, 1.6, 0.55),   // Camcorder 4.4/1.6  a 12x video zoom at its wide end, 3-CCD era
+    float4( 7.1, 1.68, 1.68, 0.70), // Phone 7.1/1.68     no iris, so it is always wide open: heavy cat's eye
+    float4( 5.9, 1.6, 1.6, 0.55),   // Camcorder 5.9/1.6  a 10x video zoom at its wide end, 3-CCD era
     float4(32.0, 1.9, 1.9, 0.55)    // Cine prime 32/1.9  Ultra-Prime class: 11 rounded blades, well corrected
 };
 
@@ -365,9 +368,10 @@ static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
     float4(0.30,  9.0, 0.55, 0.35), // nine rounded
     float4(0.50,  5.0, 0.00, 0.35), // three to five blades, late clip
     float4(0.50,  7.0, 0.30, 0.35), // seven, partly rounded
-    float4(0.25,  7.0, 0.60, 0.26), // phone: seven moulded, always wide open, small pupil
+    float4(0.25, 12.0, 1.00, 0.26), // phone: curvature 1 is a perfect circle, which is what a fixed
+                                    //        aperture with no iris looks like at every stop
     float4(0.35,  6.0, 0.00, 0.36), // camcorder: six straight, a video lens stops to a hexagon
-    float4(0.30, 11.0, 0.60, 0.34)  // cine prime: eleven rounded, near-circular at every stop
+    float4(0.30,  9.0, 0.60, 0.34)  // cine prime: nine blades, rounded - FD Times on the Ultra Primes
 };
 
 // exit pupil factor, soap-bubble rim, hot center, ring. The exit pupil is what sets the natural cos^4 falloff:
@@ -387,7 +391,7 @@ static const float4 HC_PROFILE_C[HC_PROFILE_ROWS] =
     float4(1.15, 0.10, 0.00, 0.00), // Wide zoom 18     retrofocus, flattest falloff here
     float4(1.20, 0.00, 0.05, 0.00), // phone: short and retrofocus, flattest falloff in the table
     float4(1.15, 0.00, 0.10, 0.00), // camcorder: simple zoom, a little hot centre
-    float4(1.00, 0.05, 0.00, 0.00)  // cine prime: near-symmetric, slight rim
+    float4(1.10, 0.05, 0.00, 0.00)  // cine prime: a Distagon, so retrofocus and the pupil sits well out
 };
 
 /*==============================================================================
