@@ -153,13 +153,51 @@ float HCColor_PQDecode(float n)
 #define HC_PQ_PEAK_NITS  10000.0     // ST.2084's own normalization
 
 #define HC_BUFFER_PQ      (BUFFER_COLOR_SPACE == 3)
+#define HC_BUFFER_HLG     (BUFFER_COLOR_SPACE == 4)
 #define HC_BUFFER_ENCODED (BUFFER_COLOR_SPACE == 0 || BUFFER_COLOR_SPACE == 1)
+
+// BT.2100 HLG. ReShade reports an HLG swapchain as BUFFER_COLOR_SPACE 4, and without this branch it fell through
+// to "already linear": every effect in the pack then treated a compressed signal as light, which is the same
+// class of error as reading sRGB codes as linear.
+//
+// The OETF's input is normalised to the *peak*, not to diffuse white - HLG puts nominal white at signal 0.75 and
+// the top of its nominal range at 1.0. The pack's linear unit is one diffuse white (100 nits, the same unit PQ
+// uses), so the decode divides by the OETF's own scene value at 0.75 and the encode multiplies by it.
+#define HC_HLG_A     0.17883277
+#define HC_HLG_B     0.28466892
+#define HC_HLG_C     0.55991073
+#define HC_HLG_WHITE 0.264962560    // (exp((0.75 - C) / A) + B) / 12, the OETF at signal 0.75 = diffuse white
+
+float HCColor_HLGToLinear(float e)
+{
+    e = saturate(e);
+
+    // The OETF's two pieces inverted: a square root below signal 0.5, a log above it. Continuous at the seam,
+    // which is why the test is 0.5 and not 1/12 - the seam is in the OETF's own domain, one step removed.
+    float x = (e <= 0.5) ? (e * e / 3.0)
+                         : (exp((e - HC_HLG_C) / HC_HLG_A) + HC_HLG_B) * (1.0 / 12.0);
+
+    return x / HC_HLG_WHITE;
+}
+
+float HCColor_LinearToHLG(float x)
+{
+    float e = saturate(x * HC_HLG_WHITE);
+
+    return (e <= 1.0 / 12.0) ? sqrt(3.0 * e)
+                            : HC_HLG_A * log(max(12.0 * e - HC_HLG_B, 1e-6)) + HC_HLG_C;
+}
+
+float3 HCColor_HLGToLinear3(float3 c) { return float3(HCColor_HLGToLinear(c.r), HCColor_HLGToLinear(c.g), HCColor_HLGToLinear(c.b)); }
+float3 HCColor_LinearToHLG3(float3 c) { return float3(HCColor_LinearToHLG(c.r), HCColor_LinearToHLG(c.g), HCColor_LinearToHLG(c.b)); }
 
 float3 HCColor_BufferToLinear(float3 c)
 {
 #if HC_BUFFER_PQ
     return float3(HCColor_PQDecode(c.r), HCColor_PQDecode(c.g), HCColor_PQDecode(c.b))
          * (HC_PQ_PEAK_NITS / HC_PQ_WHITE_NITS);
+#elif HC_BUFFER_HLG
+    return HCColor_HLGToLinear3(max(c, 0.0));
 #elif HC_BUFFER_ENCODED
     return HCColor_SRGBToLinear(max(c, 0.0));
 #else
@@ -174,6 +212,10 @@ float3 HCColor_LinearToBuffer(float3 c)
 #if HC_BUFFER_PQ
     float3 y = max(c, 0.0) * (HC_PQ_WHITE_NITS / HC_PQ_PEAK_NITS);
     return float3(HCColor_PQEncode(y.r), HCColor_PQEncode(y.g), HCColor_PQEncode(y.b));
+#elif HC_BUFFER_HLG
+    // HLG's signal is bounded to [0, 1] by definition - unlike PQ, which is defined to 10,000 nits - so the
+    // clamp is on this side, in the encode, exactly as it is for an sRGB buffer.
+    return HCColor_LinearToHLG3(max(c, 0.0));
 #elif HC_BUFFER_ENCODED
     // The clamp belongs on this side only: an sRGB encode of a value above 1 leaves the range, while PQ is
     // defined to 10,000 nits and is exactly where an HDR highlight is supposed to go.

@@ -23,6 +23,11 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | `Anti-alias` | -0.25 | **-0.35** | a typical 24 MP stack removes 29-57 % of the contrast at the resolution limit |
 | HC Camera Link | `Lens Dirt` | 0.25 | **0.10** | 0.25 blocked 8.5 % of the pupil; a clean lens with visible specks blocks about 0.5 % |
 | HC DoF | `Spherical Aberration` | flat | **fades as you stop down** | a lens keeps its wide-open bokeh rim at no aperture. Unchanged at f/2.8 |
+| HC Digital Sensor | Sony Venice gamut | S-Gamut3.Cine with the blue primary's sign flipped | **the real S-Gamut3.Cine** | the blue primary sits outside the spectral locus, so its y is negative. Positive, the derivation still summed to 1.0 and still looked plausible, but the green row carried a +0.1543 blue off-diagonal - a different gamut, not a rounding; so a Venice preset's colour twist changes |
+| HC Digital Sensor | Sony FX3 gamut | same | **the real S-Gamut3.Cine** | same table row |
+| HC Digital Sensor | Hasselblad gamut | a second copy of the Rec.2020 stand-in | **its own measured space** | the row was byte-identical to the Fuji one, so choosing Hasselblad changed the tone and nothing else. Now the Phocus-measured gamut, which encloses Adobe RGB (1998) |
+| HC Digital Sensor | Sony VX1000 gamut | identity (no twist, clips in Rec.709) | **SMPTE-C, the 525-line gamut it recorded in** | a 1995 NTSC camcorder does not clip where an HD one does: SMPTE-C is smaller and more orange in the red |
+| HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
 
 If you liked the old look, the values in the "was" column are what to type back in.
 
@@ -35,8 +40,16 @@ If you liked the old look, the values in the "was" column are what to type back 
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
-### Fixed
-
+- **HC Digital Sensor: HDR10 HLG buffers were being read as linear light.** ReShade reports an HLG swapchain as
+  colour space 4 and the pack had no branch for it, so it fell through to "already linear" - every effect then
+  treated a compressed signal as light. The BT.2100 OETF is inverted on the way in and applied on the way out,
+  normalised so the code value HLG puts diffuse white at (0.75) is 1.0 in the pack's unit, and the pair is an
+  exact inverse (2e-15 over the range). All fourteen effects now compile at every buffer colour space.
+- **HC Digital Sensor: the smear streak is the colour of the light that made it.** It was tinted by a constant,
+  which put a blue streak down the column of a red neon. The reduction carries the colour at the peak out in a
+  second row of the column texture, normalised to its own peak so the streak's brightness still comes from the
+  overflow. The reduction also fetches by integer coordinate now - that loop is a hundred and thirty iterations
+  deep per column.
 - **Digital Sensor: CCD Smear drew only its local halo, never the column streak.** The column texture was declared
   two channels while the pass wrote three and the draw read the third, so the full-column charge streak was dropped
   on write and read back as zero. It is four channels now.

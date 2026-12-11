@@ -26,9 +26,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.923861, -0.798761, -0.125101),   // Canon C300   row 1
     float3(-0.204311,  1.495899, -0.291588),   // Canon C300   row 2
     float3(-0.023685, -0.420127,  1.443812),   // Canon C300   row 3
-    float3( 1.750903, -0.395321, -0.355582),   // Sony Venice  row 1
-    float3(-0.192116,  1.037775,  0.154342),   // Sony Venice  row 2
-    float3(-0.047822, -0.143392,  1.191213),   // Sony Venice  row 3
+    float3( 1.626947, -0.540139, -0.086809),   // Sony Venice  row 1
+    float3(-0.178516,  1.417941, -0.239425),   // Sony Venice  row 2
+    float3(-0.044436, -0.195920,  1.240356),   // Sony Venice  row 3
     float3( 1.831365, -0.602318, -0.229047),   // Panasonic    row 1
     float3(-0.172424,  1.130665,  0.041759),   // Panasonic    row 2
     float3(-0.025552, -0.133735,  1.159287),   // Panasonic    row 3
@@ -38,9 +38,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.568550, -0.522836, -0.045714),   // BMD 12K      row 1
     float3(-0.086379,  1.344918, -0.258539),   // BMD 12K      row 2
     float3(-0.052010, -0.249116,  1.301127),   // BMD 12K      row 3
-    float3( 1.660491, -0.587641, -0.072850),   // Hasselblad   row 1
-    float3(-0.124550,  1.132900, -0.008349),   // Hasselblad   row 2
-    float3(-0.018151, -0.100579,  1.118730),   // Hasselblad   row 3
+    float3( 1.548803, -0.493223, -0.055580),   // Hasselblad   row 1
+    float3(-0.062521,  1.076630, -0.014109),   // Hasselblad   row 2
+    float3(-0.015210, -0.076499,  1.091709),   // Hasselblad   row 3
     float3( 1.660491, -0.587641, -0.072850),   // Fuji X-H2S   row 1
     float3(-0.124550,  1.132900, -0.008349),   // Fuji X-H2S   row 2
     float3(-0.018151, -0.100579,  1.118730),   // Fuji X-H2S   row 3
@@ -50,15 +50,15 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.000000,  0.000000, -0.000000),   // Bolex D16    row 1
     float3( 0.000000,  1.000000,  0.000000),   // Bolex D16    row 2
     float3( 0.000000, -0.000000,  1.000000),   // Bolex D16    row 3
-    float3( 1.000000,  0.000000, -0.000000),   // Sony VX1000  row 1
-    float3( 0.000000,  1.000000,  0.000000),   // Sony VX1000  row 2
-    float3( 0.000000, -0.000000,  1.000000),   // Sony VX1000  row 3
+    float3( 0.939542,  0.050181,  0.010277),   // Sony VX1000  row 1
+    float3( 0.017772,  0.965793,  0.016435),   // Sony VX1000  row 2
+    float3(-0.001622, -0.004370,  1.005991),   // Sony VX1000  row 3
     float3( 1.224940, -0.224940, -0.000000),   // Google Pixel 9 row 1
     float3(-0.042057,  1.042057,  0.000000),   // Google Pixel 9 row 2
     float3(-0.019638, -0.078636,  1.098274),   // Google Pixel 9 row 3
-    float3( 1.750903, -0.395321, -0.355582),   // Sony FX3     row 1
-    float3(-0.192116,  1.037775,  0.154342),   // Sony FX3     row 2
-    float3(-0.047822, -0.143392,  1.191213),   // Sony FX3     row 3
+    float3( 1.626947, -0.540139, -0.086809),   // Sony FX3     row 1
+    float3(-0.178516,  1.417941, -0.239425),   // Sony FX3     row 2
+    float3(-0.044436, -0.195920,  1.240356),   // Sony FX3     row 3
 };
 
 // The same bodies inverted: display-linear Rec.709 -> body-linear RGB. The sensor pass clips each
@@ -74,8 +74,8 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 0.556157,  0.329175,  0.114668),   // Canon C300   row 1
     float3( 0.082413,  0.757470,  0.160117),   // Canon C300   row 2
     float3( 0.033104,  0.225812,  0.741084),   // Canon C300   row 3
-    float3( 0.602585,  0.249923,  0.147492),   // Sony Venice  row 1
-    float3( 0.106056,  0.990640, -0.096696),   // Sony Venice  row 2
+    float3( 0.645679,  0.259115,  0.095206),   // Sony Venice  row 1
+    float3( 0.087530,  0.759700,  0.152770),   // Sony Venice  row 2
     float3( 0.036957,  0.129281,  0.833762),   // Sony Venice  row 3
     float3( 0.577584,  0.319820,  0.102596),   // Panasonic    row 1
     float3( 0.087239,  0.928989, -0.016228),   // Panasonic    row 2
@@ -86,9 +86,9 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 0.654864,  0.268730,  0.076406),   // BMD 12K      row 1
     float3( 0.048891,  0.792015,  0.159094),   // BMD 12K      row 2
     float3( 0.035538,  0.162383,  0.802079),   // BMD 12K      row 3
-    float3( 0.627404,  0.329283,  0.043313),   // Hasselblad   row 1
-    float3( 0.069097,  0.919540,  0.011362),   // Hasselblad   row 2
-    float3( 0.016391,  0.088013,  0.895595),   // Hasselblad   row 3
+    float3( 0.658309,  0.304244,  0.037447),   // Hasselblad   row 1
+    float3( 0.038384,  0.947417,  0.014199),   // Hasselblad   row 2
+    float3( 0.011862,  0.070627,  0.917512),   // Hasselblad   row 3
     float3( 0.627404,  0.329283,  0.043313),   // Fuji X-H2S   row 1
     float3( 0.069097,  0.919540,  0.011362),   // Fuji X-H2S   row 2
     float3( 0.016391,  0.088013,  0.895595),   // Fuji X-H2S   row 3
@@ -98,14 +98,14 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 1.000000, -0.000000,  0.000000),   // Bolex D16    row 1
     float3(-0.000000,  1.000000, -0.000000),   // Bolex D16    row 2
     float3(-0.000000,  0.000000,  1.000000),   // Bolex D16    row 3
-    float3( 1.000000, -0.000000,  0.000000),   // Sony VX1000  row 1
-    float3(-0.000000,  1.000000, -0.000000),   // Sony VX1000  row 2
-    float3(-0.000000,  0.000000,  1.000000),   // Sony VX1000  row 3
+    float3( 1.065379, -0.055401, -0.009978),   // Sony VX1000  row 1
+    float3(-0.019633,  1.036363, -0.016731),   // Sony VX1000  row 2
+    float3( 0.001632,  0.004412,  0.993956),   // Sony VX1000  row 3
     float3( 0.822462,  0.177538,  0.000000),   // Google Pixel 9 row 1
     float3( 0.033194,  0.966806, -0.000000),   // Google Pixel 9 row 2
     float3( 0.017083,  0.072397,  0.910520),   // Google Pixel 9 row 3
-    float3( 0.602585,  0.249923,  0.147492),   // Sony FX3     row 1
-    float3( 0.106056,  0.990640, -0.096696),   // Sony FX3     row 2
+    float3( 0.645679,  0.259115,  0.095206),   // Sony FX3     row 1
+    float3( 0.087530,  0.759700,  0.152770),   // Sony FX3     row 2
     float3( 0.036957,  0.129281,  0.833762),   // Sony FX3     row 3
 };
 

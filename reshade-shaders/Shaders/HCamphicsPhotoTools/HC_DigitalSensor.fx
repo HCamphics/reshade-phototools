@@ -279,9 +279,11 @@ storage2D stSensor { Texture = TexSensor; };
 
 // One texel per column: (overflow above the well, the luminance-weighted row it sits at). 1 texel tall on
 // purpose - a smear is a column phenomenon.
-// Three channels: peak overflow, its row, and the column's overflow per row. RG16F held the first two and silently
-// dropped the third, which is the whole-column streak - the effect rendered only its local halo.
-texture TexColumn { Width = BUFFER_WIDTH; Height = 1; Format = RGBA16F; };
+// Two rows. Row 0 is the column's statistics - peak overflow, the row it is on, and its overflow per frame height -
+// and row 1 is the colour of the strongest overflow, so a red light streaks red instead of the fixed blue-ish tint
+// a constant gave every light. RG16F held the first two channels and silently dropped the third, which is the
+// whole-column streak: the effect rendered only its local halo.
+texture TexColumn { Width = BUFFER_WIDTH; Height = 2; Format = RGBA16F; };
 
 sampler sColumn
 {
@@ -783,12 +785,14 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
         tex2Dstore(stHC_SensorBody, int2(0, 0),
                    float4(CameraPreset, (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
 
+    // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so on the ten presets that do not need
+    // the intermediate most threads are padding, and they should not resolve a body on their way out.
+    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
+        return;
+
     SensorBody b = GetSensorBody();
 
     if (!NeedsNoisyImage(b))
-        return;
-
-    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
         return;
 
     int2   p     = int2((int)tid.x, (int)tid.y);
@@ -816,9 +820,10 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
 
 #define SMEAR_SLICES 8
 
-groupshared float g_smearMax[64 * SMEAR_SLICES];
-groupshared float g_smearY  [64 * SMEAR_SLICES];
-groupshared float g_smearSum[64 * SMEAR_SLICES];
+groupshared float  g_smearMax[64 * SMEAR_SLICES];
+groupshared float  g_smearY  [64 * SMEAR_SLICES];
+groupshared float  g_smearSum[64 * SMEAR_SLICES];
+groupshared float3 g_smearC  [64 * SMEAR_SLICES];   // the colour at the peak, for the streak's tint
 
 [shader("compute")]
 void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID)
@@ -832,9 +837,10 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     uint col  = min(tid.x, (uint)max(BUFFER_WIDTH - 1, 1));
     uint slot = gid.x + gid.y * 64u;
 
-    float mx   = 0.0;
-    float my   = 0.0;
-    float wsum = 0.0;
+    float  mx   = 0.0;
+    float  my   = 0.0;
+    float  wsum = 0.0;
+    float3 mc   = 1.0;
 
     // Where *white* lands once the well has been soft-clipped, which is what "overflowed" means on this side of
     // the sensor. Step 5 maps a full well (v = 1) to k + (1 - k)(1 - 1/e): 0.916 at the shipped ClipKnee of 0.35
@@ -845,8 +851,9 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
 
     for (uint y = gid.y; y < (uint)BUFFER_HEIGHT; y += SMEAR_SLICES)
     {
-        float3 sp = tex2Dlod(sSensor, float4((col + 0.5) * BUFFER_RCP_WIDTH,
-                                             (y + 0.5) * BUFFER_RCP_HEIGHT, 0.0, 0.0)).rgb;
+        // Integer fetch: this loop runs BUFFER_HEIGHT / 8 times per column, and there is no filtering to be had at a
+        // texel centre anyway.
+        float3 sp = tex2Dfetch(sSensor, int2((int)col, (int)y)).rgb;
 
         // The peak channel, not the luma. The well that overflows is one photosite, and a saturated blue is the
         // clearest case of it: its luma is 0.07, so a blue specular blew its well, clipped and produced no smear
@@ -860,6 +867,7 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
             {
                 mx = over;
                 my = (float)y;
+                mc = sp;
             }
             wsum += over;
         }
@@ -868,23 +876,26 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     g_smearMax[slot] = mx;
     g_smearY  [slot] = my;
     g_smearSum[slot] = wsum;
+    g_smearC  [slot] = mc;
 
     barrier();
 
     if (gid.y != 0u || tid.x >= (uint)BUFFER_WIDTH)
         return;
 
-    float tMax = 0.0, tY = 0.0, tSum = 0.0;
+    float  tMax = 0.0, tY = 0.0, tSum = 0.0;
+    float3 tC   = 1.0;
     [unroll]
     for (uint s = 0; s < SMEAR_SLICES; ++s)
     {
         uint i = gid.x + s * 64u;
 
-        // Argmax across the slices, so the peak keeps its own row.
+        // Argmax across the slices, so the peak keeps its own row - and its own colour.
         if (g_smearMax[i] > tMax)
         {
             tMax = g_smearMax[i];
             tY   = g_smearY[i];
+            tC   = g_smearC[i];
         }
         tSum += g_smearSum[i];
     }
@@ -892,8 +903,13 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     // Both statistics are per frame height: the peak is already a mapped value, and the total is divided by the row
     // count. Summing raw rows made the streak twice as bright at 4K, because the same scene then covers twice as
     // many of them - and a 200-row highlight put a fifth of white down the whole column at 1080p.
+    // Normalised to its own peak: the streak's brightness comes from the overflow, and this is only which colour
+    // the charge was.
+    float3 tc = tC / max(max(tC.r, max(tC.g, tC.b)), 1e-4);
+
     tex2Dstore(stColumn, int2((int)tid.x, 0),
                float4(tMax, tY * BUFFER_RCP_HEIGHT, tSum * BUFFER_RCP_HEIGHT, 0.0));
+    tex2Dstore(stColumn, int2((int)tid.x, 1), float4(tc, 0.0));
 }
 
 /*==============================================================================
@@ -955,10 +971,14 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
         // already a fraction of the height; the units cancel and only the inefficiency is left.
         const float SMEAR_TRANSFER = 1.0;
 
-        float3 col = tex2Dlod(sColumn, float4(uv.x, 0.5, 0.0, 0.0)).xyz;
-        float  d   = abs(uv.y - col.y);
+        // Row 0 at v = 0.25, row 1 at v = 0.75: two texels of a two-row texture.
+        float4 col  = tex2Dlod(sColumn, float4(uv.x, 0.25, 0.0, 0.0));
+        float3 tint = tex2Dlod(sColumn, float4(uv.x, 0.75, 0.0, 0.0)).rgb;
+        float  d    = abs(uv.y - col.y);
 
-        lin += (col.x * exp(-d * 14.0) + col.z * SMEAR_TRANSFER) * CcdSmear * float3(0.85, 0.90, 1.0);
+        // Tinted by the light that overflowed, not by a constant. A fixed bluish tint put blue down the column of
+        // a red neon, and the charge that produced the streak came from that neon's own photosites.
+        lin += (col.x * exp(-d * 14.0) + col.z * SMEAR_TRANSFER) * CcdSmear * tint;
     }
 
     // Edge enhancement: the sharpening a consumer body bakes in, and the thing the VX1000 is recognised by. It is
@@ -970,14 +990,18 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
                      + tex2Dlod(sSensor, float4(uv + float2(0.0, texel.y), 0.0, 0.0)).rgb
                      + tex2Dlod(sSensor, float4(uv - float2(0.0, texel.y), 0.0, 0.0)).rgb) * 0.25;
 
-        // In linear light, and that is deliberate. Taking the mask in a compressive space and expanding it back
-        // looks like it would bound the bright overshoot, and it does the opposite: the inverse expands the same
-        // relative excursion further than the compression shrank it. Measured on a 0.5 to 4.0 edge at sharpen 0.5,
-        // linear gives +44 % on the light side and sqrt-then-square +56 %; on a 0.5 to 50 edge, +50 % against
-        // +66 %. What is genuinely asymmetric is that the dark side can only fall to zero while the light side has
-        // no ceiling, and no choice of space fixes that - it takes a bounded form, such as multiplying by
-        // exp(k * log(lin / blur)), which adds and removes the same number of stops on both sides.
-        lin = max(lin + (lin - blur) * b.sharpen * 2.0, 0.0);
+        // Bounded, and symmetric in relative terms. The plain linear delta is asymmetric on a high-contrast edge:
+        // the dark side falls through zero - a 0.1 against 4.0 clips to black, which is a dark halo where a camera
+        // shows crispness - while the bright side has no ceiling at all. Clamping the delta to half the pixel
+        // either way bounds both: that same edge keeps 0.1 -> 0.05 instead of 0.0, and the bright side keeps the
+        // +49 % it had, so nothing that looked right moves.
+        //
+        // A log-ratio multiplier - lin * exp(k * log(lin / blur)) - is the obvious-looking symmetric form and is
+        // worse: it grows with lin / blur rather than with the step, so at k = 1 it takes that edge's bright side
+        // to +95 % (7.81 from 4.0) while only bringing the dark side to -63 %. Symmetry of *stops* is not symmetry
+        // of amplitude when the two sides are three stops apart to begin with.
+        float3 delta = (lin - blur) * b.sharpen * 2.0;
+        lin = max(lin + clamp(delta, -0.5 * lin, 0.5 * lin), 0.0);
     }
 
     float contrast, toe, shoulder, saturation;
