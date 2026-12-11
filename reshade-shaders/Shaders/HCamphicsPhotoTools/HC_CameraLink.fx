@@ -354,7 +354,7 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
     // prime, not a stills Planar. Figures are class-typical [EMPIRICAL], like every other row here.
     float4( 7.1, 1.68, 1.68, 0.70), // Phone 7.1/1.68     no iris, so it is always wide open: heavy cat's eye
     float4( 5.9, 1.6, 1.6, 0.55),   // Camcorder 5.9/1.6  a 10x video zoom at its wide end, 3-CCD era
-    float4(32.0, 1.9, 1.9, 0.55)    // Cine prime 32/1.9  Ultra-Prime class: 11 rounded blades, well corrected
+    float4(32.0, 1.9, 1.9, 0.55)    // Cine prime 32/1.9  ARRI Ultra Prime T1.9, a Distagon, well corrected
 };
 
 static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
