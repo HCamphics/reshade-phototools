@@ -181,7 +181,7 @@ static const float4 HC_CAM_GATE[14] =
     float4( 43.80,  32.90,  3.76,  0.02),   // Hasselblad
     float4( 23.50,  15.60,  3.76,  0.03),   // Fuji X-H2S
     float4( 23.50,  15.70,  5.00,  0.18),   // Sigma Foveon
-    float4( 12.85,   9.64,  5.50,  0.08),   // Bolex D16
+    float4( 12.85,   9.64,  6.27,  0.08),   // Bolex D16
     float4(  4.80,   3.60,  6.70,  0.04),   // Sony VX1000
     float4(  9.79,   7.37,  1.20,  0.05),   // Google Pixel 9
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
