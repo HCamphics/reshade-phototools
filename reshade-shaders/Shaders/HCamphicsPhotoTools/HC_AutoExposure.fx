@@ -169,7 +169,7 @@ uniform float AeHighPercent <
     ui_category = "Advanced";
     ui_category_closed = true;
     ui_label = "High Trim";
-    ui_tooltip = "Percent of the brightest area to ignore, so a sun or a bright glint cannot make the frame too dark. Too high and a bright sky is metered as midtone.";
+    ui_tooltip = "Percent of the brightest area to ignore, so a sun or a bright glint cannot drag the frame down. Raise it to disregard more of the top; too high and the sky leads the meter instead.";
 > = 97.5;
 
 uniform float AeEVLimit <

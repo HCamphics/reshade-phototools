@@ -210,7 +210,7 @@ uniform float Anamorphic <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Anamorphic";
-    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off.";
+    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off. A lens preset in HC Camera Link carries its own stretch, and then this is the Manual lens's.";
 > = 1.0;
 
 // Anamorphic and Longitudinal CA are properties of the glass, so with a lens selected HC Camera Link publishes
@@ -223,7 +223,7 @@ uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Longitudinal CA";
-    ui_tooltip = "Purple in front of the focus plane, green behind it, and none at the plane. 0 is off.";
+    ui_tooltip = "Purple in front of the focus plane, green behind it, and none at the plane. 0 is off. A lens preset in HC Camera Link carries its own amount, and then this is the Manual lens's.";
 > = 0.0;
 
 uniform float SphericalAberration <

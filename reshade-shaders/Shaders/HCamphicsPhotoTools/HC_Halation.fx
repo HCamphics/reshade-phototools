@@ -45,7 +45,7 @@ uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Halation";
     ui_label = "Amount";
-    ui_tooltip = "How strong the red glow is. A remjet stock like Vision3 500T shows almost none; CineStill 800T, which strikes the film base, throws a tight rim plus a wide spill.";
+    ui_tooltip = "How strong the red glow is: light from a bright edge bouncing back off the medium behind it. A film stock has it and a digital sensor has almost none, so this is a film look.";
 > = 0.15;
 
 uniform float Threshold <

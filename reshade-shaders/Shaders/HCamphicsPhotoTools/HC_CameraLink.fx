@@ -187,7 +187,7 @@ uniform float ApertureSize <
     ui_type = "drag"; ui_min = 0.005; ui_max = 0.6; ui_step = 0.001;
     ui_category = "Aperture";
     ui_label = "Size";
-    ui_tooltip = "How large the pupil is on its grid. Smaller spreads the glow wider. Below 0.2 it aliases; 0.35 to 0.5 is clean.";
+    ui_tooltip = "How large the pupil is on its grid. Smaller spreads the glow wider; below 0.2 the disc edge breaks into steps, and 0.35 to 0.5 is clean.";
 > = 0.35;
 
 // Dust lives here because it is part of the pupil: baked into the shared field, it dims the bloom's PSF, the

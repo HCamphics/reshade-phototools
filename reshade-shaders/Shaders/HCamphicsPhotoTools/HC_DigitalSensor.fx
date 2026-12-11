@@ -139,14 +139,14 @@ uniform float PhotoResponse <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Photo-Response";
-    ui_tooltip = "Uneven per-pixel sensitivity of the sensor, in percent. Real sensors sit near 0.5 to 1 percent. The pattern is fixed, not moving noise.";
+    ui_tooltip = "Uneven per-pixel sensitivity, in percent; real sensors sit near 0.5 to 1. A camera preset carries its own figure, so this is the Manual body's. The pattern is fixed, not moving noise.";
 > = 0.0;
 
 uniform float ColumnFpn <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Column FPN";
-    ui_tooltip = "Vertical streaks from the sensor readout, the strongest fixed pattern on most sensors. Static, so it holds still while the noise moves.";
+    ui_tooltip = "Vertical streaks from the sensor readout. A camera preset carries its own figure, because a modern sensor cancels this and an old CCD cannot; the number here is the Manual body's.";
 > = 0.2;
 
 uniform float NoiseAmount <
@@ -197,21 +197,21 @@ uniform float Banding <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Row FPN";
-    ui_tooltip = "Fixed horizontal stripes in the shadows, as older sensors show. Static, so it holds still.";
+    ui_tooltip = "Fixed horizontal stripes in the shadows, as older sensors show. A camera preset carries its own figure; the number here is the Manual body's.";
 > = 0.0;
 
 uniform int Bits <
     ui_type = "drag"; ui_min = 0; ui_max = 16; ui_step = 1;
     ui_category = "Noise";
     ui_label = "Bit Depth";
-    ui_tooltip = "Reduces the sensor data to this many bits, as a cheap camera does. 0 is off; 8 to 10 gives stepped shadows.";
+    ui_tooltip = "Reduces the sensor data to this many bits, as a cheap camera does. A camera preset carries the body's own delivered depth; this is the Manual body's. 0 is off; 8 to 10 gives stepped shadows.";
 > = 0;
 
 uniform float OpticalLowPass <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Micro Contrast";
-    ui_tooltip = "Negative softens the sensor's own detail to stop aliasing -0.35 is a typical 24-megapixel body. Positive sharpens instead, which is what a camcorder does in its ISP.";
+    ui_tooltip = "Negative softens the sensor's own detail to stop aliasing, positive sharpens instead. A camera preset carries the body's own filter, including the bodies with none; this is the Manual body's.";
 > = -0.35;
 
 uniform float Crosstalk <
@@ -225,14 +225,14 @@ uniform float BlackLevel <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Black Pedestal";
-    ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. Inert at the camera's base ISO.";
+    ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. A camera preset carries its own; this is the Manual body's. Inert at the camera's base ISO.";
 > = 0.35;
 
 uniform float AmpGlow <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Amp Glow";
-    ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. Grows with the ISO, like every other thermal term. 0 is off.";
+    ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. A camera preset carries its own; this is the Manual body's. Grows with the ISO, like every other thermal term.";
 > = 0.2;
 
 uniform float CcdSmear <
@@ -246,7 +246,7 @@ uniform float ClipKnee <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Clip Knee";
-    ui_tooltip = "How the sensor gives up: 0 clips hard like an old camcorder, 1 rolls the highlights off softly.";
+    ui_tooltip = "How the sensor gives up: 0 clips hard like an old camcorder, 1 rolls the highlights off softly. A camera preset carries its own; this is the Manual body's.";
 > = 0.35;
 
 uniform int DebugView <
