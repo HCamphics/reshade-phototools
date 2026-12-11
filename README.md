@@ -77,15 +77,21 @@ the sensor averages exposures the way a phone's night mode does.
 other effects no longer have those controls.
 
 - **Put `HC Camera Link` above the other HC effects.**
-- **The lens preset carries the whole lens.**
-- **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes from
-  the body you pick in `HC Digital Sensor`, so a Super35 camera crops and falls off like one without you matching two
-  controls by hand. Pick one of the fixed sizes to override it.
+- **`Camera Model` carries the whole camera.** Pick a body and it brings its colour, its tone, its sensor figures
+  and the glass that body is sold with - one control, not a body combo in one shader and a lens combo in another.
+  Manual leaves everything to the sliders below it.
+- **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
+  glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
+- **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes
+  from the body the camera model selects, so a Super35 camera crops and falls off like one without you matching two
+  controls by hand. Pick one of the fixed sizes to override it, and the sensor's noise averaging follows the same
+  rectangle - there is one gate, not two.
 - **The panel carries the recommended order.**
 
-Two switches decide who obeys the lens preset: `Follow Lens Preset` in the chromatic aberration, and `Coating Era`
-in the lens coating, which starts at *From Lens Preset*. With the lens preset on Manual, or with no link at all,
-both fall back to their sliders.
+Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about
+the shot: `Follow Lens Preset` in the chromatic aberration, `Coating Era` in the lens coating (*From Lens Preset*),
+and `Anamorphic` and `Longitudinal CA` in the depth of field. With the lens preset on Manual - which is what
+Neutral bundles - or with no link at all, all four fall back to their sliders.
 
 ## Requirements
 

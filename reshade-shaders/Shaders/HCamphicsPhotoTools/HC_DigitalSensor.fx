@@ -57,13 +57,17 @@
     UI uniforms
 ==============================================================================*/
 
+// Appended, like every other item added to a saved combo: index 15 keeps Manual at 0 and the fourteen bodies at
+// 1..14, so a preset written before this existed still selects the body it selected then.
+#define HC_BODY_FROM_LINK 15
+
 uniform int CameraPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0From Camera Link\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
-    ui_tooltip = "Publishes a real camera color, tone and sensor figures instead of the controls below. Anything but Manual ignores the Color controls; Sensor Gate on From Sensor Body also takes this body gate.";
-> = 1;
+    ui_tooltip = "From Camera Link takes the body from HC Camera Link, so one control owns the whole camera. Anything but Manual ignores the Color controls.";
+> = HC_BODY_FROM_LINK;
 
 uniform float Exposure <
     ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01;
@@ -456,8 +460,15 @@ float2 ValueGauss2(int2 p, float block, uint seed)
 // CameraPreset 1..n maps to table row 0..n-1; Manual is -1 and uses the sliders.
 int ProfileIndex()
 {
+    // From Camera Link reads the body HC Camera Link publishes, which is what makes one combo own the whole
+    // camera. An unlinked suite resolves to Neutral (HC_CAM_DEF_BODY), which is the body this effect defaulted to
+    // before the link existed - so a missing link degrades to the old default rather than to no colour.
+    if (CameraPreset == HC_BODY_FROM_LINK)
+        return (int)(HCCam_BodyIndex() + 0.5);
+
     return (CameraPreset <= 0) ? -1 : min(CameraPreset - 1, HC_CAM_PROFILE_COUNT - 1);
 }
+
 
 // The baked fixed pattern: one texel per photosite, wrapped every 128 pixels.
 float3 FpnTexel(int2 p)
@@ -539,8 +550,14 @@ SensorBody GetSensorBody()
     // already in the file: the gate and the pitch are per body, and the photosites are what divides out of
     // them. Binning needs no separate term - a 4-in-1 readout and a downscale are both just averaging more
     // sensor area into the same output pixel.
-    float2 gate  = (b.profile >= 0) ? HC_CAM_GATE[b.profile].xy : float2(36.0, 24.0);
-    float  pitch = (b.profile >= 0) ? HC_CAM_GATE[b.profile].z  : 6.0;
+    // The gate is the link's, not this row's. It is the rectangle the lens maths, the CoC and the falloff are all
+    // computed against, and a sensor that averages its noise into a different rectangle from the one the picture
+    // was taken on is the last place two gates can disagree - which they did the moment Sensor Gate stopped being
+    // From Sensor Body. Unlinked, the body's own row is the fallback, and that is what this always used.
+    float2 gate  = HCCam_Linked() ? float2(HCCam_GateW(), HCCam_GateH())
+                                  : ((b.profile >= 0) ? HC_CAM_GATE[b.profile].xy : float2(36.0, 24.0));
+    float  pitch = HCCam_Linked() ? HCCam_PitchUm()
+                                  : ((b.profile >= 0) ? HC_CAM_GATE[b.profile].z : 6.0);
     float  sensorPx = (gate.x * 1000.0 / pitch) * (gate.y * 1000.0 / pitch);
     float  bufferPx = (float)BUFFER_WIDTH * (float)BUFFER_HEIGHT;
     b.sub = (sensorPx > bufferPx) ? rsqrt(sensorPx / bufferPx) : 1.0;

@@ -213,6 +213,12 @@ uniform float Anamorphic <
     ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off.";
 > = 1.0;
 
+// Anamorphic and Longitudinal CA are properties of the glass, so with a lens selected HC Camera Link publishes
+// both and the sliders above and below are what a Manual lens uses instead. Neutral bundles the manual lens, so
+// a fresh install keeps the sliders: this is a follow, not a takeover.
+#define HCLensAnamorphic() ((HCCam_Mode() == HC_CAM_MODE_PRESET) ? HCCam_Anamorphic() : Anamorphic)
+#define HCLensLoCA()       ((HCCam_Mode() == HC_CAM_MODE_PRESET) ? HCCam_LoCA()       : LoCA)
+
 uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
@@ -829,7 +835,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     // The stretch makes the disc an ellipse, whose area grows with it, so the tap budget grows too -
     // otherwise the long axis is sampled more coarsely than the short one.
     float  tapsExact  = clamp((float)TAP_COUNT * sqrt(max(radiusPx, 1.0) / 6.0)
-                                    * sqrt(max(Anamorphic, 0.01)),
+                                    * sqrt(max(HCLensAnamorphic(), 0.01)),
                               8.0, (float)MAX_TAPS);
     // Rounded per pixel rather than once, so a smooth CoC gradient does not cross a step on every pixel of a
     // ring at the same time, which is what shows as concentric rings across a defocus ramp.
@@ -876,7 +882,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float  t   = ((float)i + 0.5) / taps;
         float  rr  = sqrt(t) * radiusPx;
         float2 d0  = dir;
-        float2 off = d0 * float2(1.0, Anamorphic) * rr;
+        float2 off = d0 * float2(1.0, HCLensAnamorphic()) * rr;
         dir = float2(d0.x * COS_GA - d0.y * SIN_GA,
                      d0.x * SIN_GA + d0.y * COS_GA);
 
@@ -935,8 +941,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         // together and the middle channel is the sharp one - which is what puts magenta on one side of the focus plane
         // and green on the other. Shifting red and blue in *opposite* directions, as this did, is lateral CA: a
         // rainbow rim with no green/magenta at all.
-        float  dlt = LoCA * 0.18 * sgn * radiusPx;
-        float3 lc  = (LoCA > 0.0)
+        float  dlt = HCLensLoCA() * 0.18 * sgn * radiusPx;
+        float3 lc  = (HCLensLoCA() > 0.0)
                    ? saturate((radiusPx + dlt * float3(-1.0, 1.0, -1.0) - rr) * 3.0 + 0.5)
                    : float3(1.0, 1.0, 1.0);
 

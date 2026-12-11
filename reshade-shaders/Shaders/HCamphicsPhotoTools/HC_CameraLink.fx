@@ -45,20 +45,39 @@
 #include "HC_Camera.fxh"
 // For the analytic fold and ApertureState: the link bakes what the other effects then read.
 #include "HC_Aperture.fxh"
-// For HC_CAM_GATE and HC_CAM_PROFILE_COUNT: the gate can follow the body HC Digital Sensor publishes.
+// For HC_CAM_GATE and HC_CAM_PROFILE_COUNT: the gate can follow the body HC Digital Sensor publishes, and the lens
+// table is indexed by the body for the bundled-glass mapping below.
 #include "HC_SensorProfiles.fxh"
+
+// Lens Preset's last item. Appended after the nine lens rows so every index already saved in a preset still means
+// what it meant; it resolves through HC_BODY_LENS to the glass the selected body is sold with.
+#define HC_LENS_FROM_CAMERA 9
 
 /*==============================================================================
     UI uniforms
 ==============================================================================*/
 
+// The camera itself. One selector for the whole body: its colour matrix, its tone, its sensor figures and its
+// own glass, because a body and the lens it is sold with are one object on a real camera. HC Digital Sensor
+// resolves its own body from this, so there are no longer two combos to keep in step by hand.
+//
+// Manual leaves everything to the sliders below. Neutral is the reference body (a modern full-frame hybrid)
+// bundled with the manual lens, so a fresh install renders exactly what it rendered before this existed.
+uniform int CameraModel <
+    ui_type = "combo";
+    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
+    ui_category = "Camera";
+    ui_label = "Camera Model";
+    ui_tooltip = "Emulates a whole camera: color, tone, sensor and the glass it is sold with. Manual leaves it to the controls; Neutral is the reference body.";
+> = 1;
+
 uniform int LensPreset <
     ui_type = "combo";
-    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0";
+    ui_items = "Manual\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0From Camera\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
-    ui_tooltip = "Publishes a real lens instead of the controls below. Anything but Manual ignores the Lens and Aperture controls, except Edge Softness.";
-> = 0;
+    ui_tooltip = "From Camera is the glass the selected body is sold with. Picking one of the others puts that lens on this body, which is what an interchangeable-lens camera is.";
+> = HC_LENS_FROM_CAMERA;
 
 // The gate is the sensor the lens is drawn on. Everything downstream that measures in millimetres - the CoC, the
 // natural falloff, the chromatic aberration's corner - reads it, so a Super35 body crops and falls off like one
@@ -285,6 +304,30 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
     float4(3.0, 0.60, 0.20, 1.00)  // Wide zoom 18     multi, lateral grows at the wide end
 };
 
+// The lens each body is sold with, as a HC_PROFILE row. A fixed-lens body gets its own glass - a 1995 camcorder's
+// zoom, a phone's wide - and an interchangeable one gets the glass it is usually reviewed on. Which row a body
+// gets is a judgement call: the *numbers* are the existing rows, nothing new was invented for this column.
+//
+// Neutral gets Manual on purpose, so a fresh install renders the sliders exactly as it did before this table
+// existed - the reference body should not smuggle in a lens.
+static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
+{
+    0,   // Neutral      the manual sliders; the reference body must stay inert
+    5,   // ARRI         RF 50/1.2L: modern, well corrected, a Master-Prime stand-in
+    5,   // Canon C300   RF 50/1.2L: Canon's own modern glass
+    3,   // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
+    4,   // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
+    6,   // RED          RF 85/1.2: corrected, pupil held well out
+    7,   // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
+    4,   // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
+    6,   // Fuji X-H2S   RF 85/1.2: modern multicoat
+    7,   // Sigma Foveon Triplet 40/3.5: uncoated character, which is the Foveon look
+    7,   // Bolex D16    Triplet 40/3.5: a Bolex wears a Cooke
+    8,   // Sony VX1000  Wide Zoom 18: a camcorder's fixed zoom, heavy barrel included
+    8,   // Pixel 9      Wide Zoom 18: a phone's wide lens, and the barrel it corrects in software
+    2    // Sony FX3     Summilux 35/1.4: the run-and-gun fast prime
+};
+
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 {
     float4(50.0, 2.8, 1.4, 0.50),   // Manual
@@ -344,6 +387,22 @@ storage2D stHC_PupilField      { Texture = HC_PupilField; };
 storage2D stHC_PupilFieldLow   { Texture = HC_PupilFieldLow; };
 storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 
+// Which lens row is in force: the chosen one, or the selected body's. Everything that reads a lens row goes through
+// here, so the published values and the baked field cannot disagree about which lens is on the camera.
+int ResolvedLens()
+{
+    int p = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
+
+    if (p == HC_LENS_FROM_CAMERA)
+    {
+        // Manual leaves the camera with no body, so it resolves to the manual lens rather than to nothing.
+        int body = CameraModel - 1;
+        p = (body < 0) ? 0 : HC_BODY_LENS[clamp(body, 0, HC_CAM_PROFILE_COUNT - 1)];
+    }
+
+    return clamp(p, 0, HC_PROFILE_ROWS - 1);
+}
+
 // The aperture the preset or the sliders resolve to, *without* reading HC_CameraState. Publish writes that
 // texture, so a resolver that read it would hash the previous frame's values - which is exactly how switching
 // Lens Preset used to leave HC_PupilField on the old geometry: the raw sliders never moved, so the signature
@@ -352,7 +411,7 @@ ApertureState ResolveAperture()
 {
     ApertureState s;
 
-    int  profile = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
+    int  profile = ResolvedLens();
     bool preset  = (profile > 0);
     float4 b     = HC_PROFILE_B[profile];
     float4 c     = HC_PROFILE_C[profile];
@@ -516,7 +575,7 @@ void CommitFieldCS(uint3 tid : SV_DispatchThreadID)
 
 float4 PublishPS(float4 vpos : SV_Position) : SV_Target
 {
-    int    profile = clamp(LensPreset, 0, HC_PROFILE_ROWS - 1);
+    int    profile = ResolvedLens();
     bool   preset  = (profile > 0);
     float4 a       = HC_PROFILE_A[profile];
     float4 b       = HC_PROFILE_B[profile];
@@ -543,6 +602,10 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     float center    = ap.center;
     float ring      = ap.ring;
     float size      = ap.size;
+
+    // Named for the accessor that reads it, which is what the harness matches on, and signed so Manual can say
+    // "no body" rather than "the first body".
+    float bodyIndex = (float)(CameraModel - 1);
 
     int i = (int)vpos.x;
 
@@ -607,7 +670,11 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     // The field's hash, so a consumer can re-bake its own kernel exactly when the pupil changes without
     // knowing which control moved.
     if (i == HC_CAM_T_FIELD)
-        return float4(FieldSignature(), (float)HC_PUPIL_SIZE, 0.0, 0.0);
+    {
+        // z is the body, as a table row: -1 for Manual, 0..13 for the bodies. HC Digital Sensor reads it when its
+        // Camera Preset is on "From Camera Link", which is how one combo owns the whole camera.
+        return float4(FieldSignature(), (float)HC_PUPIL_SIZE, bodyIndex, 0.0);
+    }
 
     return 0.0;
 }

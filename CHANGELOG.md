@@ -31,15 +31,32 @@ moved, so a saved preset will look different even though no control was renamed.
 
 If you liked the old look, the values in the "was" column are what to type back in.
 
-### New controls - both inert at their defaults
+### New controls - inert at their defaults
 
 | effect | control | default | what it does |
 |---|---|---|---|
 | HC FFT Bloom | `Dust Size` | 30 um | how coarse the dust is, which sets how tight the scattered halo is. Only used when `Dust Scatter` is above 0 |
 | HC Digital Sensor | `Stack Frames` | 1 | averages N exposures the way a phone's night mode does, cutting noise by the square root. 1 is a single shot |
+| HC Camera Link | `Camera Model` | Neutral | emulates a whole camera: colour, tone, sensor figures and the glass that body is sold with. One control, and HC Digital Sensor follows it |
+| HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
+| HC Digital Sensor | `Camera Preset` -> *From Camera Link* | From Camera Link | takes the body from the camera model, so there are no longer two combos to keep in step. The fourteen body items still select one outright |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
+### Fixed
+
+- **One camera, one selector, and one gate.** The body and the glass were two independent combos - a body in HC
+  Digital Sensor, a lens in HC Camera Link - so a preset could describe a camera that never existed, and nothing kept
+  the two in step. `Camera Model` owns both now: it publishes the body as a table row and the sensor resolves its
+  matrix, tone and sensor figures from it, and each body brings the glass it is sold with. All three new items are
+  appended, so every saved preset keeps the body or lens it selected.
+- **The sensor and the lens maths measure the same sensor.** The lens maths, the CoC and the falloff read the gate
+  HC Camera Link publishes, while the sensor's photosite maths read its own body row - so a fixed `Sensor Gate` moved
+  half the millimetre figures and not the other half, silently. Both read the published gate; the body row is only
+  the fallback with no link.
+- **The depth of field takes anamorphic and longitudinal CA from the lens.** Both are properties of the glass, so
+  with a lens selected the link publishes them and the sliders are the Manual path - the same rule the chromatic
+  aberration and the coating already followed. Neutral bundles the manual lens, so a fresh install is unchanged.
 - **HC Digital Sensor: HDR10 HLG buffers were being read as linear light.** ReShade reports an HLG swapchain as
   colour space 4 and the pack had no branch for it, so it fell through to "already linear" - every effect then
   treated a compressed signal as light. The BT.2100 OETF is inverted on the way in and applied on the way out,

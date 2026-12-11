@@ -176,6 +176,9 @@ float HC_SensorBodyIndex()
 #define HC_CAM_DEF_CENTER        0.0
 #define HC_CAM_DEF_RING          0.0
 #define HC_CAM_DEF_SIZE          0.35
+// The body an unlinked suite renders as: Neutral, the reference row, which is what HC Digital Sensor's own
+// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no colour.
+#define HC_CAM_DEF_BODY          0.0
 
 // One texel, by index. The +0.5 is the texel center: sampling exactly on a boundary with POINT
 // filtering rounds in whichever direction the driver feels like.
@@ -331,6 +334,15 @@ float HCCam_LoCA()
 float HCCam_Anamorphic()
 {
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).w : 1.0;
+}
+
+// Which body HC Camera Link is emulating, as a *table row*: -1 for Manual, 0..13 for the bodies in
+// HC_SensorProfiles.fxh. HC Digital Sensor resolves its own body from this when its Camera Preset is on
+// "From Camera Link", which is what makes one selector own the whole camera rather than two combos that
+// have to be kept in step by hand.
+float HCCam_BodyIndex()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_FIELD).z : HC_CAM_DEF_BODY;
 }
 
 // The hash the link's pupil bake keys on. Reading it rather than recomputing it means a consumer re-bakes
