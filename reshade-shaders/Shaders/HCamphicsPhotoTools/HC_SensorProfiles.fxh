@@ -204,6 +204,44 @@ static const float4 HC_CAM_FPN[14] =
     float4( 0.01,  0.00, 0.0, 0.0),          // Sony FX3
 };
 
+// optical low-pass, olpf known, delivered bits, bits known - see PIPE above
+static const float4 HC_CAM_PIPE[14] =
+{
+    float4( 0.00,   0,  0,  0),              // Neutral
+    float4( 0.00,   0, 12,  1),              // ARRI
+    float4( 0.00,   0,  8,  1),              // Canon C300
+    float4( 0.00,   0, 16,  1),              // Sony Venice
+    float4(-0.35,   1, 10,  1),              // Panasonic
+    float4(-0.35,   1, 16,  1),              // RED
+    float4( 0.00,   0, 12,  1),              // BMD 12K
+    float4( 0.00,   1, 16,  1),              // Hasselblad
+    float4( 0.00,   1, 14,  1),              // Fuji X-H2S
+    float4( 0.00,   1,  0,  0),              // Sigma Foveon
+    float4( 0.00,   0, 12,  1),              // Bolex D16
+    float4( 0.00,   0,  8,  1),              // Sony VX1000
+    float4( 0.00,   0, 10,  1),              // Google Pixel 9
+    float4( 0.00,   0, 10,  1),              // Sony FX3
+};
+
+// dark current, amp glow, clip knee, PRNU - ALL [ESTIMATE], see DARK above
+static const float4 HC_CAM_DARK[14] =
+{
+    float4( 0.18,  0.00,  0.35,  0.30),   // Neutral [ESTIMATE]
+    float4( 0.53,  0.00,  0.55,  0.40),   // ARRI [ESTIMATE]
+    float4( 0.35,  0.10,  0.55,  0.40),   // Canon C300 [ESTIMATE]
+    float4( 0.07,  0.00,  0.55,  0.20),   // Sony Venice [ESTIMATE]
+    float4( 0.35,  0.10,  0.40,  0.40),   // Panasonic [ESTIMATE]
+    float4( 0.53,  0.00,  0.55,  0.40),   // RED [ESTIMATE]
+    float4( 0.70,  0.00,  0.40,  0.40),   // BMD 12K [ESTIMATE]
+    float4( 0.05,  0.00,  0.40,  0.20),   // Hasselblad [ESTIMATE]
+    float4( 0.07,  0.00,  0.40,  0.25),   // Fuji X-H2S [ESTIMATE]
+    float4( 1.00,  0.10,  0.20,  0.80),   // Sigma Foveon [ESTIMATE]
+    float4( 1.00,  0.10,  0.20,  0.80),   // Bolex D16 [ESTIMATE]
+    float4( 2.00,  0.00,  0.25,  0.80),   // Sony VX1000 [ESTIMATE]
+    float4( 0.04,  0.00,  0.20,  0.25),   // Google Pixel 9 [ESTIMATE]
+    float4( 0.05,  0.00,  0.55,  0.20),   // Sony FX3 [ESTIMATE]
+};
+
 // The CFA types, so the shader reads a name rather than a number.
 #define HC_CFA_BAYER    0
 #define HC_CFA_XTRANS   1

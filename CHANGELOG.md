@@ -28,6 +28,9 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | Hasselblad gamut | a second copy of the Rec.2020 stand-in | **its own measured space** | the row was byte-identical to the Fuji one, so choosing Hasselblad changed the tone and nothing else. Now the Phocus-measured gamut, which encloses Adobe RGB (1998) |
 | HC Digital Sensor | Sony VX1000 gamut | identity (no twist, clips in Rec.709) | **SMPTE-C, the 525-line gamut it recorded in** | a 1995 NTSC camcorder does not clip where an HD one does: SMPTE-C is smaller and more orange in the red |
 | HC Digital Sensor | `Micro Contrast` above zero | unbounded bright halos, dark side crushed to black | **bounded at half the pixel either way** |
+| HC Digital Sensor | dark pedestal, amp glow, clip knee, PRNU | one global value each | **per body, all estimates** | no manufacturer publishes these, so the table is inferred from the sensor class and says `[ESTIMATE]` on every row: a BSI phone gets a tenth of the pedestal a 1995 CCD gets, cinema Log keeps 5.5-6.5 stops above grey while a linear clip keeps 3.5-4.2. Swapping a body now changes how the shadows behave, not only how they are coloured |
+| HC Digital Sensor | `Micro Contrast` on a real body | -0.35 everywhere | **per body**: none on the bodies known to have no anti-aliasing filter | the Hasselblad 33x44 sensors and every X-Trans sensor have none, so the pack now stops softening its two sharpest bodies like a 24 MP DSLR. Presence is sourced; strength is not, so a body known to have a filter keeps -0.35 |
+| HC Digital Sensor | `Bit Depth` on a real body | 0 (off) | **per body: 8 to 16** | the depth you *see*, i.e. the delivered format: 8 for DV and for the C300's internal MPEG-2 (the 8-bit Canon Log complaint), 12 for CinemaDNG and ARRIRAW and BRAW, 14 for X-H2S readout, 16 for X-OCN and REDCODE and 3FR |
 | HC Digital Sensor | `Column FPN` on a real body | 0.2 for every body | **per body, 0 to 0.35** | the slider was global, so a Pixel 9 wore a 1995 camcorder's streaks. Column fixed pattern is cancelled by correlated double sampling on any CMOS sensor and removed by a phone's ISP; it is real on a CCD. The slider is now the Manual body's figure |
 | HC Camera Link | `Camera Model` / `Lens Preset` -> *From Camera* | item 1 | **item 1, right after Manual** - both follow items moved from the end of their lists to the top, which is where a user looks. Nothing had been saved against either while they sat at the end |
 | HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens | a high-contrast edge clipped its dark side to 0.0 while the bright side had no ceiling. The correction keeps both sides inside half a stop and leaves ordinary edges exactly as they were |
@@ -49,6 +52,13 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **Six more figures are per body, and the four that no manufacturer publishes are labelled estimates.** The black
+  pedestal, amp glow, clip knee, PRNU, optical low-pass and bit depth were global sliders, so all fourteen bodies
+  shared one number that was usually chosen for one camera. Two of the six are sourced (the no-AA bodies, and the
+  delivered bit depths); the other four are collected under `HC_CAM_DARK` with `[ESTIMATE]` on every row, an
+  anchor where one exists - the only measured PRNU in the set is Hasselblad's 0.4 % - and the reasoning in the
+  generator next to the values. The sliders remain what a Manual body uses. The research behind it, and what is
+  still unmeasured, is in `_dev/Sensor-Parameters-To-Research.md`.
 - **Every body was using the wrong gate when `Sensor Gate` was on From Sensor Body.** The sensor publishes an index
   for the meter to follow, and it published its *combo item* while both readers treat that value as a table *row* -
   so a Neutral body read ARRI's 28.25 x 18.17 open gate, and every millimetre figure in the lens maths was computed

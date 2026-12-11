@@ -518,6 +518,11 @@ struct SensorBody
     float colFpn;    // column fixed pattern, per body: a CCD reads each column with no cancellation, a
                      // CMOS sensor cancels it in its correlated double sampling
     float rowFpn;    // the same, per row
+    float blackLevel;// dark current, as a multiplier on the internal 0.010 electron scale
+    float ampGlow;   // corner warmth from the readout
+    float clipKnee;  // where the well's soft clip starts, 0 = at full well, 1 = at 35 %
+    float prnu;      // photo-response non-uniformity, where 1.0 is +-2 %
+    int   bits;      // delivered bit depth, 0 = off
     float sharpen;   // ISP edge enhancement
     float olpf;      // optical low-pass, 0 to 1
     float sub;       // noise averaging from the sensor's photosites down to the back buffer
@@ -595,8 +600,23 @@ SensorBody GetSensorBody()
     // correlation fades toward fine grain exactly when the resolution ratio says it should.
     b.block = 1.0 + (b.block - 1.0) * b.sub;
 
-    b.sharpen = saturate(OpticalLowPass) + ((b.profile >= 0) ? HC_CAM_CFA[b.profile].w : 0.0);
-    b.olpf    = saturate(-OpticalLowPass);
+    // The pipeline figures: a body carries its own, a Manual body uses the sliders. The two flags in the pipe table
+    // are what keep "known to be absent" (no anti-aliasing filter) apart from "nobody has researched this" - a
+    // zero and an unknown are opposite answers and one number cannot carry both.
+    float4 pipe = (b.profile >= 0) ? HC_CAM_PIPE[b.profile] : float4(0.0, 0.0, 0.0, 0.0);
+    float  olpf = (pipe.y > 0.5) ? pipe.x : OpticalLowPass;
+    float  bits = (pipe.w > 0.5) ? (int)pipe.z : Bits;
+
+    // ...and the four no manufacturer publishes. Every one of these is an [ESTIMATE] and says so at the table.
+    float4 dark = (b.profile >= 0) ? HC_CAM_DARK[b.profile] : float4(0.0, 0.0, 0.0, 0.0);
+
+    b.sharpen    = saturate(olpf) + ((b.profile >= 0) ? HC_CAM_CFA[b.profile].w : 0.0);
+    b.olpf       = saturate(-olpf);
+    b.bits       = bits;
+    b.blackLevel = (b.profile >= 0) ? dark.x : BlackLevel;
+    b.ampGlow    = (b.profile >= 0) ? dark.y : AmpGlow;
+    b.clipKnee   = (b.profile >= 0) ? dark.z : ClipKnee;
+    b.prnu       = (b.profile >= 0) ? dark.w : PhotoResponse;
 
     return b;
 }
@@ -727,11 +747,11 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 
     // 2. Electrons at this ISO, then the sensor's own gain pattern. Both static maps are fetched once: photo
     //    response scales the signal, dark current offsets it later.
-    float3 fpnTex = (PhotoResponse > 0.0 || BlackLevel > 0.0) ? FpnTexel(p) : float3(0.5, 0.5, 0.5);
+    float3 fpnTex = (b.prnu > 0.0 || b.blackLevel > 0.0) ? FpnTexel(p) : float3(0.5, 0.5, 0.5);
     float3 e      = max(s, 0.0) * b.gain;
 
     if (PhotoResponse > 0.0)
-        e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * PhotoResponse);
+        e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
 
     // 2b. Dark current and amp glow, in electrons, before the noise and before the well. Both are thermal charge
     //     that accumulated in the well during the exposure, so both carry shot noise of their own and both count
@@ -740,8 +760,8 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //     purpose, since the dark current of a real sensor is (it is what puts the magenta bias in a long
     //     exposure), and modulated by the baked dark-current map rather than being flat.
     float2 edge  = abs(uv - 0.5) * 2.0;
-    float3 darkE = (BlackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g)
-                  + AmpGlow * b.push * 0.010 * dot(edge, edge)) * b.gain;
+    float3 darkE = (b.blackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g)
+                  + b.ampGlow * b.push * 0.010 * dot(edge, edge)) * b.gain;
 
     // 3. Shot and read noise, one Gaussian per channel. The variances add, so the two sources are one draw:
     //    sigma = sqrt(e + read^2), which is the paper's formula and the reason there is no Poisson loop here.
@@ -784,7 +804,7 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //    its own headroom, so which one clips first is the body's matrix talking: a blown red and a blown blue
     //    are different colours on different cameras, and that is the whole point of clipping here.
     float3 v    = max(noisy / b.gain, 0.0);
-    float  k    = lerp(1.0, 0.35, saturate(ClipKnee));
+    float  k    = lerp(1.0, 0.35, saturate(b.clipKnee));
     float3 hard = min(v, k);
     float3 over = max(v - k, 0.0) / max(1.0 - k, 1e-4);
     v = hard + (1.0 - k) * (1.0 - exp(-over));
@@ -798,11 +818,11 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     // 7. The ADC's quantisation, where the paper puts it: after conversion gain, before white balance and the
     //    colour matrix. The levels are counted against the well rather than against SDR white, so the step
     //    density is the sensor's - which is why an 8-bit body bands in the shadows and not in the highlights.
-    if (Bits > 0)
+    if (b.bits > 0)
     {
         // Counted against the well, not against the knee: step 5 already maps the well onto 0..1, so the level count is
         // exp2(Bits) - 1 and dividing it by k inflated an 8-bit body to 728 levels that moved whenever ClipKnee did.
-        float stepSize = exp2((float)Bits) - 1.0;
+        float stepSize = exp2((float)b.bits) - 1.0;
         v = floor(v * stepSize + 0.5) / stepSize;
     }
 
