@@ -3792,6 +3792,22 @@ def test_digital_sensor():
                if abs(_bodies[_idx[n]]['gate']['mp'] * 1e6 - want) > want * 0.002]
         check('the verified rasters match their published counts', not bad, str(bad))
 
+        # 9. The clip knee is derived from a stated headroom rather than guessed per body: knee = 0.15 + 0.05 * stops,
+        # anchored on ARRI's +4/-8 reading 0.55 and the VX1000's verified harsh clip reading 0.25. The rule exists so
+        # twelve class priors cannot drift apart - and because the table it replaced had the C300, the Venice and the
+        # FX3 sharing ARRI's 0.55, i.e. clipping as softly as a body that keeps eight stops above middle grey when the
+        # C300 is documented as clipping faster than any of them.
+        off = [(b['name'], b['dark']['clipKnee'], round(0.15 + 0.05 * b['dark']['headroomStops'], 3))
+               for b in _bodies if abs(b['dark']['clipKnee'] - (0.15 + 0.05 * b['dark']['headroomStops'])) > 0.005]
+        check('the clip knee follows its headroom figure', not off, str(off))
+        softest = max(_bodies, key=lambda b: b['dark']['headroomStops'])
+        hardest = min(_bodies, key=lambda b: b['dark']['headroomStops'])
+        check('the softest knee is the body with the most headroom', softest['name'] == 'ARRI',
+              '%s has %.1f stops' % (softest['name'], softest['dark']['headroomStops']))
+        check('the hardest knee is a linear clip, not a cinema Log',
+              hardest['dark']['clipKnee'] <= 0.20 and hardest['name'] in ('Sigma Foveon', 'Bolex D16', 'Google Pixel 9'),
+              '%s %.2f' % (hardest['name'], hardest['dark']['clipKnee']))
+
     # The column gain is applied to the *signal* before shot noise (an offset is invisible in the highlights, a gain
     # is not), and read from the strip fetch step 2 already made rather than a second one.
     check('the column gain is applied before the noise',

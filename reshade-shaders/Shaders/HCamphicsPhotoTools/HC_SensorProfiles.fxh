@@ -317,10 +317,10 @@ static const float4 HC_CAM_DARK[14] =
 {
     float4( 0.18,  0.00,  0.35,  0.30),   // Neutral [ESTIMATE]
     float4( 0.53,  0.00,  0.55,  0.40),   // ARRI [ESTIMATE]
-    float4( 0.35,  0.10,  0.55,  0.40),   // Canon C300 [ESTIMATE]
-    float4( 0.07,  0.00,  0.55,  0.20),   // Sony Venice [ESTIMATE]
-    float4( 0.35,  0.10,  0.40,  0.40),   // Panasonic [ESTIMATE]
-    float4( 0.53,  0.00,  0.55,  0.40),   // RED [ESTIMATE]
+    float4( 0.35,  0.10,  0.28,  0.40),   // Canon C300 [ESTIMATE]
+    float4( 0.07,  0.00,  0.35,  0.20),   // Sony Venice [ESTIMATE]
+    float4( 0.35,  0.10,  0.35,  0.40),   // Panasonic [ESTIMATE]
+    float4( 0.53,  0.00,  0.40,  0.40),   // RED [ESTIMATE]
     float4( 0.70,  0.00,  0.40,  0.40),   // BMD 12K [ESTIMATE]
     float4( 0.05,  0.00,  0.40,  0.20),   // Hasselblad [ESTIMATE]
     float4( 0.07,  0.00,  0.40,  0.25),   // Fuji X-H2S [ESTIMATE]
@@ -328,7 +328,7 @@ static const float4 HC_CAM_DARK[14] =
     float4( 1.00,  0.10,  0.20,  0.80),   // Bolex D16 [ESTIMATE]
     float4( 2.00,  0.00,  0.25,  0.30),   // Sony VX1000 [ESTIMATE]
     float4( 0.04,  0.00,  0.20,  0.25),   // Google Pixel 9 [ESTIMATE]
-    float4( 0.05,  0.00,  0.55,  0.20),   // Sony FX3 [ESTIMATE]
+    float4( 0.05,  0.00,  0.35,  0.20),   // Sony FX3 [ESTIMATE]
 };
 
 // The CFA types, so the shader reads a name rather than a number.
