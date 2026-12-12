@@ -95,14 +95,16 @@ other effects no longer have those controls.
 - **Put `HC Camera Link` above the other HC effects.**
 - **`Camera Model` carries the whole camera.** Pick a body and it brings its colour, its tone, its sensor figures
   and the glass that body is sold with - one control, not a body combo in one shader and a lens combo in another.
-  Manual leaves everything to the sliders below it.
+  Manual leaves everything to the sliders below it, and naming a body in HC Digital Sensor's own combo overrides it
+  for that shader.
 - **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
   glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
   The twelve lenses include the fixed ones the bodies are bolted to: `Phone 7.1` for the Pixel (its real 7.1 mm
   f/1.68 optic, with no iris), `Camcorder 5.9` for the VX1000's 10x zoom, and `Cine 32` for the cinema bodies, so
   a phone is not wearing a full-frame prime.
-- **`Camera Preset` in HC Digital Sensor is the fallback, not the override.** With a link running, the camera
-  model owns the body - that combo is what a suite with no `HC Camera Link` renders as.
+- **`Camera Preset` in HC Digital Sensor overrides the camera model.** It defaults to *From Camera Link*, so a
+  suite that never touches it still has one control owning the whole camera - and if you do pick a body there, that
+  body wins over the link. *Manual* is the sliders, with no body at all.
 - **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes
   from the body the camera model selects, so a Super35 camera crops and falls off like one without you matching two
   controls by hand. Pick one of the fixed sizes to override it. The sensor itself takes nothing from that rectangle -

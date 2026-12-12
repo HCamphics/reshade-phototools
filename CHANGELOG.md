@@ -96,12 +96,25 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
 | HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
 | HC Camera Link | `Lens Preset` -> *Phone 7.1*, *Camcorder 5.9*, *Cine 32* | - | three lenses the fixed-lens bodies needed, and two are measured rather than chosen: the Pixel's own 7.1 mm f/1.68 (no iris, so a round pupil at every stop) and the VX1000's 10x 5.9-59 mm f/1.6. Plus an Ultra Prime-class cine prime for the cinema bodies |
+| HC Digital Sensor | `Camera Preset` | ignored whenever `HC Camera Link` had a body, so thirteen of its fourteen items did nothing | **an explicit body overrides the link** | From Camera Link is still the default, so a suite that never touches the combo is unchanged - but picking a body there now wins, which is the only reading that makes the other items do anything |
 | HC Digital Sensor | `Matrix Calibration` | 0 | blends the body's matrix from the manufacturer's published gamut toward Adobe's measured sensor response. The two are different objects - three idealised primaries against a fit to broadband spectral sensitivity - and over the four bodies both sources cover they sit 0.16 to 0.31 rms apart. Off by default: it is for judging which one a body should be, not a look |
 | HC Digital Sensor | `Sensor Megapixels` | 0 (the body's own) | the photosite count the frame's pixel grid is built from. Lower it to see what a smaller sensor does to the same lens: 0.4 MP leaves 480 lines of detail in a 1080p frame. 0 reads the body's own count, which is what every preset uses |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
 ### Fixed
+
+- **The preset combo was dead code whenever a link was running.** `ProfileIndex()` returned the link's body for
+  *every* item past Manual, before it ever compared against From Camera Link, so `Camera Preset` could not override
+  anything - which is every preset, since the link is not optional. Manual, From Camera Link and an explicit body now
+  each do what they say, in that order.
+- **A disabled sensor kept publishing a body.** `HC Digital Sensor` is the only writer of the shared `HC_SensorBody`
+  texel, and ReShade does not clear a shared texture when a technique is switched off. The texel therefore held either
+  an uninitialised `(0, 0, 0, 0)` - which readers took as **Neutral row 0**, not as "no body" - or the last body that
+  was live, for the rest of the session. Both consumers then used Neutral's metering headroom or a dead body's gate
+  size without knowing. The row is published plus one, so 0 now means "no sensor", and the shared reader returns -1
+  unless the row is present *and* its frame stamp is at most one frame old - one being the normal case, because
+  Camera Link and Auto Exposure run before the sensor and read what it wrote on the previous frame.
 
 - **The colour matrices have a measured counterpart now, and getting there took two corrections.** Adobe's DNG
   `ColorMatrix` is D50-relative and scaled by the as-shot neutral, neither of which ours is; and the neutral is

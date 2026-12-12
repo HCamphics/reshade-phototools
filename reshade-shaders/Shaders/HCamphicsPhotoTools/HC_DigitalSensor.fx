@@ -80,7 +80,7 @@ uniform int CameraPreset <
     ui_items = "Manual\0From Camera Link\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
-    ui_tooltip = "From Camera Link takes the body from HC Camera Link, so one control owns the whole camera. Anything but Manual ignores the Color controls.";
+    ui_tooltip = "From Camera Link follows HC Camera Link; picking a body here overrides it, and Manual uses the sliders. Anything but Manual ignores the Color controls.";
 > = HC_BODY_FROM_LINK;
 
 uniform float Exposure <
@@ -503,12 +503,13 @@ int ProfileIndex()
     if (CameraPreset == 0)
         return -1;
 
-    // The camera model owns the body, so this combo is the fallback for a suite with no link. That ordering is the
-    // whole point: while it was the other way round, a preset saved with an explicit body kept rendering that body
-    // and changing Camera Model appeared to do nothing at all.
-    if (HCCam_Linked() && HCCam_BodyIndex() >= 0.0)
-        return fromLink;
-
+    // From Camera Link follows the hub, and an explicit body here overrides it. The default item is From Camera Link,
+    // so a suite that never touches this combo still has one control owning the whole camera - but an explicit choice
+    // on this shader now wins, which is the only reading that makes the other thirteen items do anything at all.
+    //
+    // (This reverses an earlier ordering where the link always won and this combo was the fallback for a suite with no
+    // link. That made every item past Manual dead whenever a link was running, which is every preset.)
+    //
     // From Camera Link with no link resolves to Neutral (HC_CAM_DEF_BODY), not to the last body in the table.
     if (CameraPreset == HC_BODY_FROM_LINK)
         return fromLink;
@@ -1121,8 +1122,14 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
         // Sensor Gate is From Sensor Body. Both want a row - -1 for no body - and publishing the item meant the
         // gate was read one row along, so a Neutral body used ARRI's 28.25 x 18.17 open gate for every millimetre
         // figure in the lens maths.
+        // The row is published *plus one*, so that an unwritten texel - which is (0, 0, 0, 0) - means "this technique
+        // is not running" rather than "body row 0". Neutral is a row a suite can genuinely choose, and Manual is -1,
+        // so with a plain row in .x a disabled effect was indistinguishable from a Neutral one: HC Auto Exposure metered
+        // with Neutral's headroom and HC Camera Link took Neutral's gate. ReShade does not clear a shared texture when
+        // a technique is switched off either, so the value can also be a body that was live twenty frames ago - which
+        // is what the stamp in .y is for, and readers now check it instead of trusting .x.
         tex2Dstore(stHC_SensorBody, int2(0, 0),
-                   float4((float)ProfileIndex(), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
+                   float4((float)(ProfileIndex() + 1), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
     }
 
     // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so on the ten presets that do not need

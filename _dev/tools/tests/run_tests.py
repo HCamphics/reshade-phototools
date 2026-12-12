@@ -776,12 +776,42 @@ def test_camera_link():
 
     # The body comes from the link, and the combo had to be appended rather than inserted or every saved preset would
     # select a different camera.
-    # And it *owns* it: the combo is the fallback for a suite with no link, not an override. The other way round -
-    # only following when the combo happened to be on From Camera Link - meant a preset saved with an explicit
-    # body ignored Camera Model entirely, which is exactly how it failed the first time.
-    check('the camera model owns the body',
-          'HCCam_Linked() && HCCam_BodyIndex() >= 0.0' in emu_t and 'return fromLink;' in emu_t
-          and 'CameraPreset == HC_BODY_FROM_LINK' in emu_t)
+    #
+    # The precedence, from the other end of where it started: From Camera Link follows the hub, an explicit body in the
+    # combo overrides it, and Manual is the sliders. The link-owns-body ordering that used to be here made every item
+    # past Manual dead code whenever a link was running - which is every preset - so the combo could not override
+    # anything at all. It is back to an override now, and the check pins the *order* of the three branches, because
+    # reordering them is exactly how this broke before.
+    _pi  = re.search(r'int ProfileIndex\(\)\s*\{(.*?)\n\}', emu_t, re.S)
+    prof = _pi.group(1) if _pi else ''
+    check('an explicit body overrides the camera model',
+          bool(prof) and prof.count('CameraPreset == 0') == 1
+          and 'HCCam_Linked() && HCCam_BodyIndex() >= 0.0' not in prof
+          and prof.find('CameraPreset == 0') < prof.find('CameraPreset == HC_BODY_FROM_LINK')
+          and 'HC_BODY_ROW_FROM_ITEM(CameraPreset)' in prof,
+          'branches at %d / %d' % (prof.find('CameraPreset == 0'), prof.find('CameraPreset == HC_BODY_FROM_LINK')))
+
+    # The shared texel. The row is published *plus one* so that an unwritten texel means "no sensor" rather than "body
+    # row 0", and every reader goes through one helper that also checks the heartbeat - because ReShade does not clear a
+    # shared texture when a technique is switched off, so an unvalidated read keeps a stale body for ever.
+    check('the published body is offset by one', 'float4((float)(ProfileIndex() + 1)' in emu_t)
+    cam = find_shader('HC_Camera.fxh').read_text(encoding='utf-8')
+    check('the shared reader validates the heartbeat',
+          '(v.x > 0.5 && age <= 1u)' in cam and '? (v.x - 1.0) : -1.0' in cam)
+    check('only one function reads the shared texel', cam.count('tex2Dfetch(sHC_SensorBody') == 1,
+          '%d readers' % cam.count('tex2Dfetch(sHC_SensorBody'))
+
+    # ...and the arithmetic, modelled: never published, one frame of lag, same frame, and switched off two frames ago.
+    def _decode(x, y, frame):
+        age = (frame - int(max(y, 0.0))) & 0xFFFF
+        return int(x - 1) if (x > 0.5 and age <= 1) else -1
+
+    check('an unwritten or stale texel reads as no body',
+          _decode(0.0, 0.0, 500) == -1          # never published: the old form returned 0, i.e. Neutral
+          and _decode(1.0, 499.0, 500) == 0     # Neutral, one frame of lag, which is the normal case
+          and _decode(3.0, 500.0, 500) == 2     # body row 2, same frame
+          and _decode(3.0, 498.0, 500) == -1,   # switched off two frames ago
+          'unwritten %d, lag %d' % (_decode(0.0, 0.0, 500), _decode(1.0, 499.0, 500)))
     # The gate used to be read here too, for the photosite count. It is not any more: the count is its own table and
     # the grid takes the frame's aspect, so this effect cannot disagree with the lens maths about a rectangle it no
     # longer computes with. The checks for that live with the count, in the sensor's own section.
@@ -1774,7 +1804,7 @@ def test_autoexposure():
     # The second channel is the liveness stamp: without it a disabled sensor's last body stays in place for the
     # rest of the session. Pin the test, so a refactor cannot quietly drop back to a bare index.
     check('the body texel carries a liveness stamp',
-          'age <= 2u' in hdr and 'HC_CAM_STAMP_MASK' in hdr
+          'age <= 1u' in hdr and 'HC_CAM_STAMP_MASK' in hdr
           and 'HC_FRAMECOUNT & HC_CAM_STAMP_MASK' in sensor,
           'the accessor no longer checks the stamp')
     check('the sensor writes the body texel',
@@ -1783,14 +1813,14 @@ def test_autoexposure():
     # It publishes the resolved *row*. Both readers index a one-row-per-body table with it, and the combo has an
     # item in front of the bodies that is not one - publishing the item put the gate one row along.
     check('the sensor publishes a body row, not a combo item',
-          'float4((float)ProfileIndex()' in sensor and 'float4(CameraPreset,' not in sensor)
+          'float4((float)(ProfileIndex() + 1)' in sensor and 'float4(CameraPreset,' not in sensor)
     check('the meter indexes its table with that row', 'min(body, AE_PRESET_COUNT - 1)' in fx)
 
     check('the meter reads the body texel', 'if (AeFollowBody)' in fx and 'HC_SensorBodyIndex()' in fx)
 
     # The offset is read out of the shader rather than restated here, so the test measures the shipped mapping. Both
-    # combos lead with Manual: that is what makes sensor index i == table row i + 1, and what lets one texel carry both
-    # "Manual" and "the sensor has not run" as 0.
+    # combos lead with Manual: that is what makes sensor index i == table row i + 1. (The shared texel separately
+    # publishes *that* index plus one, so 0 can mean "no sensor has run" without colliding with Manual or Neutral.)
     m = re.search(r'min\(body\s*([-+]\s*\d+)?', fx)
     offset = int((m.group(1) or '0').replace(' ', '')) if m else 0
 
