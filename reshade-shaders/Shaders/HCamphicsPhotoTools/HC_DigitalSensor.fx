@@ -1002,9 +1002,19 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //     mathematically clean pedestal that could never saturate: no sensor has one. Uneven per channel on
     //     purpose, since the dark current of a real sensor is (it is what puts the magenta bias in a long
     //     exposure), and modulated by the baked dark-current map rather than being flat.
-    float2 edge  = abs(uv - 0.5) * 2.0;
+    //
+    //     Amp glow is *not* a vignette. It is the readout amplifier's own emission, so it is anchored to where that
+    //     amplifier physically sits and falls off with distance from it - one corner, not a symmetric ramp that
+    //     brightens all four. This used to be `dot(abs(uv - 0.5), ...)`, which put the same glow in every corner and
+    //     none anywhere else: a radial mask that no sensor produces. The anchor is a convention (nobody publishes a
+    //     per-body amp-glow map), the falloff is not - it is tight, because the emission falls off within a small
+    //     part of the frame, and squared in the exponent so it does not wash the middle.
+    const float2 HC_AMP_SEAT = float2(0.88, 0.88);   // where the output amplifier sits, in uv
+    float  ampD  = length(uv - HC_AMP_SEAT);
+    float  glow  = exp(-ampD * ampD * 30.0);
+
     float3 darkE = (b.blackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g)
-                  + b.ampGlow * b.push * 0.010 * dot(edge, edge)) * b.gain;
+                  + b.ampGlow * b.push * 0.010 * glow) * b.gain;
 
     // 3. Shot and read noise, one Gaussian per channel. The variances add, so the two sources are one draw:
     //    sigma = sqrt(e + read^2), which is the paper's formula and the reason there is no Poisson loop here.
