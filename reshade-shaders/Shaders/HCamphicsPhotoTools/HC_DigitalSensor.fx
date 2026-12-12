@@ -273,7 +273,7 @@ uniform float CcdSmear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Vertical Smear";
-    ui_tooltip = "Short vertical streaks from clipped highlights, as old CCD sensors make. 0 skips the extra pass.";
+    ui_tooltip = "Vertical streaks from clipped highlights, as a CCD shift register makes. The dial is a datasheet smear figure: 0.5 is -90 dB and 1.0 is -60 dB, past any real part. 0 skips the extra pass.";
 > = 0.0;
 
 uniform float ClipKnee <
@@ -985,6 +985,10 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 
     // Against the body's own figure, not the Manual slider: PhotoResponse is the Manual body's, and it is 0 by
     // default - so reading it here meant no preset body's photo-response ever applied at all.
+    //
+    // The 0.04 sets the scale: it maps a table figure of 1.0 to +-2 % of gain, so the 0.2-0.8 the bodies carry is
+    // 0.4-1.6 %. That is EMVA 1288's own span for S_g - a spatial *standard deviation of gain*, 0.13-1.6 % across the
+    // parts surveyed - which makes this the one constant in the file with a published band behind it.
     if (b.prnu > 0.0)
         e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
 
@@ -1013,6 +1017,12 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     float  ampD  = length(uv - HC_AMP_SEAT);
     float  glow  = exp(-ampD * ampD * 30.0);
 
+    //     The 0.010 is *not* a thermal figure and no source backs it: research found nobody publishes black level as a
+    //     function of ISO gain or of temperature (EMVA 1288's offset is a constant regression term, deliberately, because
+    //     it absorbs DC restoration). At 8 stops of push with BlackLevel 2.0 it puts a twentieth of a unit of signal
+    //     under the shadows, which reads as the magenta lift a pushed frame has. Dark current proper - 0.6 to 16 e/pix/s
+    //     at 25 C - is under one electron in a video frame, so what this models is a *pedestal*, and the name in the
+    //     database is the only thing still calling it dark current.
     float3 darkE = (b.blackLevel * b.push * float3(0.010, 0.008, 0.013) * (0.5 + fpnTex.g)
                   + b.ampGlow * b.push * 0.010 * glow) * b.gain;
 
@@ -1046,6 +1056,10 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     {
         float  fpn      = (colStrip.r - 0.5) * 2.0 * b.colFpn + (colStrip.b - 0.5) * b.colFpn
                         + (rowStrip.r - 0.5) * 2.0 * b.rowFpn + (rowStrip.b - 0.5) * b.rowFpn;
+        // The 8.0 anchors the table to electrons: at readE 2 e- a figure of 0.25 comes out as about 4 e- of column
+        // offset, and EMVA 1288 puts DSNU between 0.2 and 22 e- across the parts surveyed (one datasheet's 21.7 e- sits
+        // at the top of that band). The table's range of 0 to 0.35 therefore spans 0 to ~6 e- - inside the band, at the
+        // quiet end, which is what a sorted CMOS row should be.
         noisy += fpn * b.readE * 8.0;
     }
 
@@ -1284,11 +1298,17 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     //
     if (CcdSmear > 0.0)
     {
-        // Charge transfer inefficiency, per frame height of overflow: a highlight covering 1 % of the height
-        // deposits 1 % of its own overflow in every row it is read through, so a small light streaks faintly and a
-        // blown window streaks a few percent deep - which is what a CCD does. The scale is one because the total is
-        // already a fraction of the height; the units cancel and only the inefficiency is left.
-        const float SMEAR_TRANSFER = 1.0;
+        // Interline-transfer smear is a *datasheet figure in dB*: the dark-column signal relative to the illuminated
+        // one, measured with a tenth of the frame lit. Published parts run -66 dB (0.05 %, an antiblooming interline
+        // pixel), -88 dB (punchthrough readout) and -100 dB (a FIT light shield with a dual-channel register the full
+        // height of the frame). So the dial is that figure rather than an arbitrary multiplier: 1.0 is -60 dB, worse
+        // than any of the three and there for a look, 0.5 is -90 dB which is a good CCD, 0.53 is the -88 dB part and
+        // 0.9 is -66 dB, the poor consumer part in the literature. Higher is worse, as the value itself is.
+        //
+        // The constant used to be 1.0, which at a tenth of the frame lit is **-20 dB** - forty decibels, two hundred
+        // times, stronger than the worst part anybody published. That is why the streak read as a painted bar.
+        const float SMEAR_DB       = lerp(-120.0, -60.0, saturate(CcdSmear));
+        const float SMEAR_TRANSFER = 10.0 * pow(10.0, SMEAR_DB * 0.05);   // per-row share, from the ratio at f = 0.1
 
         // Row 0 at v = 0.25, row 1 at v = 0.75: two texels of a two-row texture.
         float4 col  = tex2Dlod(sColumn, float4(uv.x, 0.25, 0.0, 0.0));
@@ -1297,7 +1317,11 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
         // Tinted by the light that overflowed, not by a constant. A fixed bluish tint put blue down the column of
         // a red neon, and the charge that produced the streak came from that neon's own photosites.
-        lin += (col.x * exp(-d * 14.0) + col.z * SMEAR_TRANSFER) * CcdSmear * tint;
+        //
+        // Two terms with two different scales on purpose. The local bleed around the light is charge spreading between
+        // neighbouring rows as it is clocked - blooming, not the column leak - so it keeps the dial as its weight. The
+        // column-wide term is the quantity the datasheets specify, and that is the one the dB conversion governs.
+        lin += (col.x * exp(-d * 14.0) * CcdSmear + col.z * SMEAR_TRANSFER) * tint;
     }
 
     // Edge enhancement: the sharpening a consumer body bakes in, and the thing the VX1000 is recognised by. It is
