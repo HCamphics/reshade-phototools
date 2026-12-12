@@ -163,7 +163,7 @@ uniform float ColumnFpn <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Column FPN";
-    ui_tooltip = "Vertical streaks from the sensor readout. A camera preset carries its own figure, because a modern sensor cancels this and an old CCD cannot; the number here is the Manual body's.";
+    ui_tooltip = "Vertical streaks from the sensor readout, nearly always zero: an offset like this needs one amplifier per column, which a CCD has none of and a CMOS sensor cancels. This is the Manual body's.";
 > = 0.2;
 
 uniform float NoiseAmount <
@@ -532,8 +532,8 @@ struct SensorBody
     float bleed;     // chroma noise penalty
     float block;     // CFA noise cell, px
     float xtalk;     // colour crosstalk
-    float colFpn;    // column fixed pattern, per body: a CCD reads each column with no cancellation, a
-                     // CMOS sensor cancels it in its correlated double sampling
+    float colFpn;    // column fixed pattern, per body: a property of column-parallel readout, so it is a CMOS
+                     // residual (CDS cancels most of it) and zero on a CCD, which reads out through one amplifier
     float rowFpn;    // the same, per row
     float blackLevel;// dark current, as a multiplier on the internal 0.010 electron scale
     float ampGlow;   // corner warmth from the readout
@@ -567,12 +567,14 @@ SensorBody GetSensorBody()
     b.block = (b.profile >= 0) ? HC_CAM_CFA[b.profile].z : lerp(1.0, 2.0, saturate(Demosaic));
     b.xtalk = (b.profile >= 0) ? HC_CAM_GATE[b.profile].w : Crosstalk;
 
-    // Column and row fixed pattern, which is the one sensor figure that differs between eras by orders of
-    // magnitude rather than by tens of percent. A CCD has no way to cancel a column amplifier's offset; every CMOS
-    // sensor since the late 1990s samples the reset level and subtracts it per column, and the second capacitor in
-    // that circuit exists to cancel exactly this (US6248991). A phone's ISP then removes the residual - so the
-    // sliders are what a Manual body uses, and a real body carries its own figure. Giving all fourteen bodies the
-    // old 0.2 meant a 2024 phone wore a 1995 camcorder's streaks.
+    // Column and row fixed pattern, which is the one sensor figure whose *sign* depends on the readout architecture
+    // rather than its magnitude. The offset it models comes from column-parallel readout: one amplifier and one ADC
+    // per column, each with its own bias, which is a CMOS arrangement. A CCD shifts every charge packet through a
+    // single output amplifier and one off-chip converter, so it has no per-column electronics to leave an offset and
+    // its pixel-to-pixel uniformity is excellent - both CCD bodies in the table are 0. A CMOS sensor samples the
+    // reset level and subtracts it in the column (correlated double sampling), which cancels most of what is left,
+    // so its residual is small rather than absent. Giving all fourteen bodies the old shared 0.2 was wrong twice
+    // over: a 2024 phone wore a 1995 camcorder's streaks, and the camcorder never had them.
     b.colFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].x : ColumnFpn;
     b.rowFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].y : Banding;
 
@@ -586,9 +588,13 @@ SensorBody GetSensorBody()
     // The linear form saturated at nine times base ISO, which is 3.17 stops, while the comment promised eight.
     b.push  = saturate(log2(max((float)ISO / max(isoBase, 1.0), 1.0)) / 8.0);
 
-    // The demosaic quantum: neighbours inside one cell share most of their draw. Foveon has none - it stacks the
-    // colours in the same silicon, so its noise is per photosite.
-    if (b.cfa == HC_CFA_FOVEON)
+    // The demosaic quantum: neighbours inside one cell share most of their draw. A sensor with no colour filter
+    // array has no interpolation to correlate, so its noise is per photosite and there is nothing for a blotch to
+    // form over. Foveon stacks the colours in the same silicon; a 3CCD head puts each colour on its own sensor
+    // through a dichroic prism, which is the one case where the phrase "3 x 410 k pixels" means three full-grained
+    // monochrome arrays rather than one interpolated image. A 4 px quantum on either of them is a rainbow mosaic,
+    // and it was the VX1000's most obviously wrong artifact.
+    if (b.cfa == HC_CFA_FOVEON || b.cfa == HC_CFA_3CCD)
         b.block = 1.0;
     if (b.block < 1.0)
         b.block = 1.0;

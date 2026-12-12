@@ -144,7 +144,7 @@ static const float4 HC_CAM_SENSOR[14] =
     float4( 160.0, 1250.0,  1.90, 24000.0),   // Fuji X-H2S
     float4( 100.0,    0.0,  4.50,  9000.0),   // Sigma Foveon
     float4( 100.0,    0.0,  4.00, 16000.0),   // Bolex D16
-    float4( 100.0,    0.0,  6.00,  1500.0),   // Sony VX1000
+    float4( 100.0,    0.0,  6.00, 20000.0),   // Sony VX1000
     float4(  50.0,  400.0,  1.60,  6500.0),   // Google Pixel 9
     float4( 800.0, 12800.0,  2.00, 55000.0),   // Sony FX3
 };
@@ -163,7 +163,7 @@ static const float4 HC_CAM_CFA[14] =
     float4( 1.00,  0.85,  1.00,  0.00),   // Fuji X-H2S
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
     float4( 0.00,  1.00,  2.00,  0.15),   // Bolex D16
-    float4( 4.00,  1.20,  4.00,  0.45),   // Sony VX1000
+    float4( 4.00,  0.80,  1.00,  0.45),   // Sony VX1000
     float4( 0.00,  1.15,  2.00,  0.28),   // Google Pixel 9
     float4( 0.00,  1.12,  2.00,  0.00),   // Sony FX3
 };
@@ -219,8 +219,8 @@ static const float4 HC_CAM_FPN[14] =
     float4( 0.01,  0.00, 0.0, 0.0),          // Hasselblad
     float4( 0.02,  0.00, 0.0, 0.0),          // Fuji X-H2S
     float4( 0.06,  0.03, 0.0, 0.0),          // Sigma Foveon
-    float4( 0.10,  0.05, 0.0, 0.0),          // Bolex D16
-    float4( 0.35,  0.12, 0.0, 0.0),          // Sony VX1000
+    float4( 0.00,  0.00, 0.0, 0.0),          // Bolex D16
+    float4( 0.00,  0.00, 0.0, 0.0),          // Sony VX1000
     float4( 0.00,  0.00, 0.0, 0.0),          // Google Pixel 9
     float4( 0.01,  0.00, 0.0, 0.0),          // Sony FX3
 };
@@ -258,7 +258,7 @@ static const float4 HC_CAM_DARK[14] =
     float4( 0.07,  0.00,  0.40,  0.25),   // Fuji X-H2S [ESTIMATE]
     float4( 1.00,  0.10,  0.20,  0.80),   // Sigma Foveon [ESTIMATE]
     float4( 1.00,  0.10,  0.20,  0.80),   // Bolex D16 [ESTIMATE]
-    float4( 2.00,  0.00,  0.25,  0.80),   // Sony VX1000 [ESTIMATE]
+    float4( 2.00,  0.00,  0.25,  0.30),   // Sony VX1000 [ESTIMATE]
     float4( 0.04,  0.00,  0.20,  0.25),   // Google Pixel 9 [ESTIMATE]
     float4( 0.05,  0.00,  0.55,  0.20),   // Sony FX3 [ESTIMATE]
 };

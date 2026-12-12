@@ -34,6 +34,7 @@ moved, so a saved preset will look different even though no control was renamed.
 | HC Digital Sensor | `Column FPN` on a real body | 0.2 for every body | **per body, 0 to 0.35** | the slider was global, so a Pixel 9 wore a 1995 camcorder's streaks. Column fixed pattern is cancelled by correlated double sampling on any CMOS sensor and removed by a phone's ISP; it is real on a CCD. The slider is now the Manual body's figure |
 | HC Camera Link | `Camera Model` / `Lens Preset` -> *From Camera* | item 1 | **item 1, right after Manual** - both follow items moved from the end of their lists to the top, which is where a user looks. Nothing had been saved against either while they sat at the end |
 | HC Camera Link | `Lens Preset` | Manual (the sliders) | **From Camera** | the old default was Manual, so a preset saved before this keeps the sliders and the camera model will not change its glass. Set it once to *From Camera* to get the bundled lens |
+| HC Digital Sensor | VX1000 and D16 sensor figures | 0.35 and 0.10 column fixed pattern, a 4 px colour noise quantum on the camcorder, 1500 e- well | **0, 0, 1 px, 20000 e-** | the two CCD bodies carried the one artifact their readout cannot make: an offset per column needs an amplifier per column, which is CMOS. A 3CCD has no colour filter array either, so its grain is per photosite rather than a 4 px rainbow blotch, and a 1/3-inch CCD holds tens of thousands of electrons at 0 dB rather than a phone's 1500 |
 | HC Digital Sensor | resolution on a low-megapixel body | every body rendered at the frame's resolution | **the body's own photosite count** | a 0.41 MP camcorder was exactly as sharp as a 102 MP medium-format back, which no amount of correct colour and noise could hide. A body coarser than the frame now integrates each photosite over its footprint, draws its grain, photo-response and column offsets at that pitch, and runs its ISP sharpening at it, so 1080p behind a VX1000 is 854 x 480 of detail rebuilt to the frame - the VX1000, and the D16 from 1440p up. Nothing at or above the frame's own count moves at all |
 
 If you liked the old look, the values in the "was" column are what to type back in.
@@ -54,6 +55,18 @@ At their defaults a frame is byte-identical to before, except for the look chang
 
 ### Fixed
 
+- **The two CCD bodies carried an artifact their readout cannot produce.** Column and row fixed pattern come from
+  column-parallel readout - one amplifier and one converter per column, each with its own bias - which is a CMOS
+  arrangement. A CCD shifts every charge packet through a single output amplifier, so it has no per-column
+  electronics to leave an offset, and its uniformity is excellent; what a CCD does produce vertically is smear,
+  blooming and transfer-inefficiency trailing. The camcorder had 0.35 of the thing it cannot do and the D16 0.10.
+  Both are 0, and the database now records each body's readout architecture (`CCD` / `CMOS`) so the harness refuses
+  the contradiction instead of a comment being trusted.
+- **A 3CCD was given a demosaic blotch.** Three sensors behind a dichroic prism have no colour filter array, so
+  there is no interpolation step and no correlated colour noise - their residual error is registration and channel
+  balance. The VX1000's 4 px noise quantum was drawing a rainbow mosaic on the one camera in the table that cannot
+  make one; the quantum is a photosite now, and the shader forces that for any 3CCD body as it already did for
+  Foveon.
 - **No body's photo-response was ever applied.** The PRNU term was gated on the *Manual slider* rather than on the
   body's own figure, and that slider is 0 by default - so the per-body PRNU that the last batch added was dead code
   for all fourteen preset bodies. It reads `b.prnu` now, which is what makes a CCD's ±1.6 % gain unevenness visible
