@@ -38,6 +38,15 @@ git status                     # the tooling must not appear here
 The generated `HC_SensorProfiles.fxh` header names the `_dev/...` paths it came from and says they are on the dev
 branch, so it is honest on either branch.
 
+Both branches are pushed separately, and the push gate binds its acknowledgement to the commit being pushed - so it
+runs once per branch, with that branch checked out:
+
+```bash
+_dev/tools/push_gate.sh ack && git push -u origin dev
+# then, for a release
+git checkout main && _dev/tools/push_gate.sh ack && git push origin main   # the gate is not in main's tree
+```
+
 ## Working here
 
 Stay on `dev`. The harness reads `_dev/camera-db.json` and writes `reshade-shaders/.../HC_SensorProfiles.fxh`, and
