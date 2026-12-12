@@ -157,6 +157,18 @@ uniform float SensorMegapixels <
     ui_tooltip = "Below the frame's own pixel count each photosite integrates an area and stretches over several pixels, so 0.4 MP reads like DV and 100 MP like medium format. 0 takes the body's own count.";
 > = 0.0;
 
+// How much of the body's *measured* response replaces its published gamut. 0 is the manufacturer's own colour space -
+// ARRI Wide Gamut, S-Gamut3.Cine, Hasselblad's measured primaries - and 1 is Adobe's DNG ColorMatrix, which is fitted
+// to the sensor's broad spectral response instead of three idealised primaries. They are different objects: over the
+// four bodies both sources cover they sit 0.16 to 0.31 rms apart (Sony FX3 closest at 0.16, Fuji widest at 0.31, see
+// _dev/tools/matrix_check.py), so this is for seeing which one a body should be, not a default to leave off zero.
+uniform float MatrixCalibration <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color";
+    ui_label = "Matrix Calibration";
+    ui_tooltip = "0 is the manufacturer's published gamut, 1 is Adobe's measured sensor response. Only the four bodies with a measured matrix move, and nothing below clipping changes.";
+> = 0.0;
+
 uniform float PhotoResponse <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
@@ -550,6 +562,15 @@ struct SensorBody
     float2 cell;     // back-buffer pixels per photosite, never below 1. Above 1 the sensor is coarser than the
                      // buffer, so the photosite has to be integrated and stretched rather than point-sampled
     int   subs;      // chroma samples per luma sample in the delivered format: 1 keeps colour at full resolution
+    // The colour matrix pair, resolved once per pixel so the two directions cannot disagree: blending a matrix and
+    // blending its inverse give a pair that is not an inverse pair, and below clipping that would move the picture
+    // instead of only moving where it clips.
+    float3 fwd0;
+    float3 fwd1;
+    float3 fwd2;
+    float3 inv0;
+    float3 inv1;
+    float3 inv2;
     float sub;       // noise averaging from the sensor's photosites down to the back buffer
                    // (1.0 when the buffer is at least as big as the sensor)
 };
@@ -696,6 +717,39 @@ SensorBody GetSensorBody()
     b.clipKnee   = (b.profile >= 0) ? dark.z : ClipKnee;
     b.prnu       = (b.profile >= 0) ? dark.w : PhotoResponse;
 
+    // The colour matrix pair. At calibration 0 these are the tables the generator rendered from the body's primaries -
+    // exact inverses, so below clipping the two directions cancel to the last bit. Off zero, the forward matrix is
+    // blended toward Adobe's measured response and the inverse is computed from the *blended* matrix, which is the
+    // only way the pair stays a pair; the determinant and three crosses sit behind a uniform branch, so a preset that
+    // leaves the control alone never pays for them.
+    const int mp3 = max(b.profile, 0) * 3;
+
+    b.fwd0 = HC_CAM_MAT[mp3 + 0];
+    b.fwd1 = HC_CAM_MAT[mp3 + 1];
+    b.fwd2 = HC_CAM_MAT[mp3 + 2];
+
+    if (MatrixCalibration > 0.0)
+    {
+        b.fwd0 = lerp(b.fwd0, HC_CAM_MAT_CAL[mp3 + 0], MatrixCalibration);
+        b.fwd1 = lerp(b.fwd1, HC_CAM_MAT_CAL[mp3 + 1], MatrixCalibration);
+        b.fwd2 = lerp(b.fwd2, HC_CAM_MAT_CAL[mp3 + 2], MatrixCalibration);
+
+        float3 c0  = float3(b.fwd0.x, b.fwd1.x, b.fwd2.x);
+        float3 c1  = float3(b.fwd0.y, b.fwd1.y, b.fwd2.y);
+        float3 c2  = float3(b.fwd0.z, b.fwd1.z, b.fwd2.z);
+        float  det = dot(c0, cross(c1, c2));
+
+        b.inv0 = cross(c1, c2) / det;
+        b.inv1 = cross(c2, c0) / det;
+        b.inv2 = cross(c0, c1) / det;
+    }
+    else
+    {
+        b.inv0 = HC_CAM_MAT_INV[mp3 + 0];
+        b.inv1 = HC_CAM_MAT_INV[mp3 + 1];
+        b.inv2 = HC_CAM_MAT_INV[mp3 + 2];
+    }
+
     return b;
 }
 
@@ -719,8 +773,6 @@ float3 ToSensor(float3 v, SensorBody b)
     if (b.matMix <= 0.0)
         return v;
 
-    int p = max(b.profile, 0);
-
     // The tables are Rec.709. An HDR10 buffer is Rec.2020, so the signal is crossed in here and back out in
     // ToDisplay: without it a saturated colour clips in the wrong photosite and a body's colour twist lands on
     // the wrong hue - silent, and it reads as a slightly odd grade rather than as a bug.
@@ -729,9 +781,10 @@ float3 ToSensor(float3 v, SensorBody b)
     c7 = HCColor_Rec2020ToSRGB(c7);
 #endif
 
-    float3 r0 = lerp(float3(1.0, 0.0, 0.0), HC_CAM_MAT_INV[p * 3 + 0], b.matMix);
-    float3 r1 = lerp(float3(0.0, 1.0, 0.0), HC_CAM_MAT_INV[p * 3 + 1], b.matMix);
-    float3 r2 = lerp(float3(0.0, 0.0, 1.0), HC_CAM_MAT_INV[p * 3 + 2], b.matMix);
+    // The pair was resolved in GetSensorBody, so this direction and ToDisplay cannot disagree about the matrix.
+    float3 r0 = lerp(float3(1.0, 0.0, 0.0), b.inv0, b.matMix);
+    float3 r1 = lerp(float3(0.0, 1.0, 0.0), b.inv1, b.matMix);
+    float3 r2 = lerp(float3(0.0, 0.0, 1.0), b.inv2, b.matMix);
 
     return float3(dot(r0, c7), dot(r1, c7), dot(r2, c7));
 }
@@ -741,11 +794,9 @@ float3 ToDisplay(float3 v, SensorBody b)
     if (b.matMix <= 0.0)
         return v;
 
-    int p = max(b.profile, 0);
-
-    float3 r0 = lerp(float3(1.0, 0.0, 0.0), HC_CAM_MAT[p * 3 + 0], b.matMix);
-    float3 r1 = lerp(float3(0.0, 1.0, 0.0), HC_CAM_MAT[p * 3 + 1], b.matMix);
-    float3 r2 = lerp(float3(0.0, 0.0, 1.0), HC_CAM_MAT[p * 3 + 2], b.matMix);
+    float3 r0 = lerp(float3(1.0, 0.0, 0.0), b.fwd0, b.matMix);
+    float3 r1 = lerp(float3(0.0, 1.0, 0.0), b.fwd1, b.matMix);
+    float3 r2 = lerp(float3(0.0, 0.0, 1.0), b.fwd2, b.matMix);
 
     float3 c7 = float3(dot(r0, v), dot(r1, v), dot(r2, v));
 #if HC_BUFFER_PQ

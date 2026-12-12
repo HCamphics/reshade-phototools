@@ -55,11 +55,21 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
 | HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
 | HC Camera Link | `Lens Preset` -> *Phone 7.1*, *Camcorder 5.9*, *Cine 32* | - | three lenses the fixed-lens bodies needed, and two are measured rather than chosen: the Pixel's own 7.1 mm f/1.68 (no iris, so a round pupil at every stop) and the VX1000's 10x 5.9-59 mm f/1.6. Plus an Ultra Prime-class cine prime for the cinema bodies |
+| HC Digital Sensor | `Matrix Calibration` | 0 | blends the body's matrix from the manufacturer's published gamut toward Adobe's measured sensor response. The two are different objects - three idealised primaries against a fit to broadband spectral sensitivity - and over the four bodies both sources cover they sit 0.16 to 0.31 rms apart. Off by default: it is for judging which one a body should be, not a look |
 | HC Digital Sensor | `Sensor Megapixels` | 0 (the body's own) | the photosite count the frame's pixel grid is built from. Lower it to see what a smaller sensor does to the same lens: 0.4 MP leaves 480 lines of detail in a 1080p frame. 0 reads the body's own count, which is what every preset uses |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
 ### Fixed
+
+- **The colour matrices have a measured counterpart now, and getting there took two corrections.** Adobe's DNG
+  `ColorMatrix` is D50-relative and scaled by the as-shot neutral, neither of which ours is; and the neutral is
+  recoverable from the matrix itself (`k = M * XYZ_white`), because DNG normalises the matrix to map white to `1/k`.
+  Without that step the inverted matrix maps white to a colour and every comparison is meaningless - the first version
+  of this reported a 0.46 disagreement that was entirely its own bug. `_dev/tools/matrix_check.py` does the three
+  conversions, the harness runs it, and the honest gap is 0.16 rms (Sony FX3, whose S-Gamut3.Cine primaries happen to
+  sit near the measured response) to 0.31 (Fuji). That is what a gamut and a sensor response do, not an error in
+  either, which is why the figures in the table did not change.
 
 - **The two CCD bodies carried an artifact their readout cannot produce.** Column and row fixed pattern come from
   column-parallel readout - one amplifier and one converter per column, each with its own bias - which is a CMOS

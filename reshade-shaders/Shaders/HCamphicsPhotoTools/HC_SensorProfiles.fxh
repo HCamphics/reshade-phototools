@@ -111,6 +111,54 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 0.036957,  0.129281,  0.833762),   // Sony FX3     row 3
 };
 
+// The same bodies measured rather than published (Adobe DNG ColorMatrix, via rawspeed); the rest repeat
+// HC_CAM_MAT, so blending toward this table does nothing at all on a body nobody has measured.
+static const float3 HC_CAM_MAT_CAL[42] =
+{
+    float3( 1.000000,  0.000000, -0.000000),   // Neutral      row 1
+    float3( 0.000000,  1.000000,  0.000000),   // Neutral      row 2
+    float3( 0.000000, -0.000000,  1.000000),   // Neutral      row 3
+    float3( 1.617523, -0.537287, -0.080237),   // ARRI         row 1
+    float3(-0.070573,  1.334613, -0.264040),   // ARRI         row 2
+    float3(-0.021102, -0.226954,  1.248056),   // ARRI         row 3
+    float3( 1.923861, -0.798761, -0.125101),   // Canon C300   row 1
+    float3(-0.204311,  1.495899, -0.291588),   // Canon C300   row 2
+    float3(-0.023685, -0.420127,  1.443812),   // Canon C300   row 3
+    float3( 1.626947, -0.540139, -0.086809),   // Sony Venice  row 1
+    float3(-0.178516,  1.417941, -0.239425),   // Sony Venice  row 2
+    float3(-0.044436, -0.195920,  1.240356),   // Sony Venice  row 3
+    float3( 1.464412, -0.303669, -0.160743),   // Panasonic    row 1
+    float3(-0.126485,  1.430454, -0.303969),   // Panasonic    row 2
+    float3( 0.028325, -0.479323,  1.450997),   // Panasonic    row 3
+    float3( 1.981976, -0.900432, -0.081544),   // RED          row 1
+    float3(-0.178143,  1.500468, -0.322325),   // RED          row 2
+    float3(-0.101796, -0.535263,  1.637059),   // RED          row 3
+    float3( 1.568550, -0.522836, -0.045714),   // BMD 12K      row 1
+    float3(-0.086379,  1.344918, -0.258539),   // BMD 12K      row 2
+    float3(-0.052010, -0.249116,  1.301127),   // BMD 12K      row 3
+    float3( 1.711274, -0.620852, -0.090422),   // Hasselblad   row 1
+    float3(-0.179672,  1.556692, -0.377019),   // Hasselblad   row 2
+    float3(-0.022349, -0.454564,  1.476914),   // Hasselblad   row 3
+    float3( 1.351007, -0.144677, -0.206331),   // Fuji X-H2S   row 1
+    float3(-0.217448,  1.568357, -0.350909),   // Fuji X-H2S   row 2
+    float3(-0.024981, -0.449979,  1.474960),   // Fuji X-H2S   row 3
+    float3( 1.000000,  0.000000, -0.000000),   // Sigma Foveon row 1
+    float3( 0.000000,  1.000000,  0.000000),   // Sigma Foveon row 2
+    float3( 0.000000, -0.000000,  1.000000),   // Sigma Foveon row 3
+    float3( 1.000000,  0.000000, -0.000000),   // Bolex D16    row 1
+    float3( 0.000000,  1.000000,  0.000000),   // Bolex D16    row 2
+    float3( 0.000000, -0.000000,  1.000000),   // Bolex D16    row 3
+    float3( 0.939542,  0.050181,  0.010277),   // Sony VX1000  row 1
+    float3( 0.017772,  0.965793,  0.016435),   // Sony VX1000  row 2
+    float3(-0.001622, -0.004370,  1.005991),   // Sony VX1000  row 3
+    float3( 1.224940, -0.224940, -0.000000),   // Google Pixel 9 row 1
+    float3(-0.042057,  1.042057,  0.000000),   // Google Pixel 9 row 2
+    float3(-0.019638, -0.078636,  1.098274),   // Google Pixel 9 row 3
+    float3( 1.721923, -0.575740, -0.146182),   // Sony FX3     row 1
+    float3(-0.180416,  1.571434, -0.391017),   // Sony FX3     row 2
+    float3(-0.031253, -0.486891,  1.518144),   // Sony FX3     row 3
+};
+
 // contrast, toe, shoulder, saturation
 static const float4 HC_CAM_LOOK[14] =
 {
