@@ -781,9 +781,13 @@ def test_camera_link():
     # ...against where *white* lands on the clipped well, not against the buffer's numeric range: the soft clip
     # maps a full well to k + (1 - k)(1 - 1/e), so a fixed 0.95 asked for 0.16 EV over white at the shipped knee
     # and 1.6 EV at 1.0.
-    check('the smear threshold follows the clip knee',
+    # ...against the *body's* knee, not the Manual slider: the wells clip at b.clipKnee, so a threshold from the
+    # slider is a threshold for a different sensor, and a CCD whose row sets its own knee was triggering the smear
+    # against a well top its pixels never reached.
+    check('the smear threshold follows the body clip knee',
           'wellTop = kClip + (1.0 - kClip) * (1.0 - exp(-1.0))' in emu_t
-          and 'kClip   = lerp(1.0, 0.35, saturate(ClipKnee))' in emu_t)
+          and 'kClip   = lerp(1.0, 0.35, saturate(body.clipKnee))' in emu_t
+          and 'saturate(ClipKnee)' not in emu_t)
     # The column total is per frame height, or the streak doubles at 4K.
     check('the smear streak does not scale with the resolution',
           'tSum * BUFFER_RCP_HEIGHT' in emu_t and 'Format = RGBA16F' in emu_t)
@@ -829,7 +833,7 @@ def test_camera_link():
     # The shared texel. The row is published *plus one* so that an unwritten texel means "no sensor" rather than "body
     # row 0", and every reader goes through one helper that also checks the heartbeat - because ReShade does not clear a
     # shared texture when a technique is switched off, so an unvalidated read keeps a stale body for ever.
-    check('the published body is offset by one', 'float4((float)(ProfileIndex() + 1)' in emu_t)
+    check('the published body is offset by one', 'float4((float)(b.profile + 1)' in emu_t)
     cam = find_shader('HC_Camera.fxh').read_text(encoding='utf-8')
     check('the shared reader validates the heartbeat',
           '(v.x > 0.5 && age <= 1u)' in cam and '? (v.x - 1.0) : -1.0' in cam)
@@ -1848,7 +1852,7 @@ def test_autoexposure():
     # It publishes the resolved *row*. Both readers index a one-row-per-body table with it, and the combo has an
     # item in front of the bodies that is not one - publishing the item put the gate one row along.
     check('the sensor publishes a body row, not a combo item',
-          'float4((float)(ProfileIndex() + 1)' in sensor and 'float4(CameraPreset,' not in sensor)
+          'float4((float)(b.profile + 1)' in sensor and 'float4(CameraPreset,' not in sensor)
     check('the meter indexes its table with that row', 'min(body, AE_PRESET_COUNT - 1)' in fx)
 
     check('the meter reads the body texel', 'if (AeFollowBody)' in fx and 'HC_SensorBodyIndex()' in fx)
@@ -3697,7 +3701,7 @@ def test_digital_sensor():
         return 2.718281828459045 ** (-d * d * k)
 
     check('amp glow is anchored to one corner rather than the frame',
-          'HC_AMP_SEAT' in text and 'exp(-ampD * ampD' in text and 'dot(edge, edge)' not in text)
+          'HC_AMP_SEAT' in text and 'exp(-dot(ampV, ampV)' in text and 'dot(edge, edge)' not in text)
     g_seat, g_mid, g_far = _amp_glow(0.88, 0.88), _amp_glow(0.5, 0.5), _amp_glow(0.12, 0.12)
     check('amp glow is tight and asymmetric',
           g_seat > 0.99 and g_mid < 0.02 and g_far < 0.001,
@@ -3749,7 +3753,7 @@ def test_digital_sensor():
               [ _bodies[i]['name'] for i in flagged] == ['Bolex D16', 'Sony VX1000'],
               str([_bodies[i]['name'] for i in flagged]))
         check('the shader refuses smear on a CMOS body',
-              '!GetSensorBody().ccd' in text and 'CcdSmear > 0.0 && b.ccd' in text)
+              'CcdSmear <= 0.0 || !body.ccd' in text and 'CcdSmear > 0.0 && b.ccd' in text)
 
         # 2. A 3CCD separates colour onto three dies: no inter-channel carrier diffusion exists to model.
         check('the 3CCD model has no electrical crosstalk',
@@ -3886,11 +3890,51 @@ def test_digital_sensor():
 
     # Per-pixel cost that the presets never pay for.
     check('contrast 1.0 takes the fast path', 'abs(contrast - 1.0) > 1e-4' in text)
-    check('the full-resolution fetch is a point fetch',
+    # The intermediate is sampled *linearly*, and the exact reads are integer tex2Dfetches, which no filter setting
+    # affects. It used to be POINT, which snapped the ISP sharpening's `texel * b.cell` taps between two and three
+    # pixels across the frame whenever the cell was fractional - 2.25 for a 0.41 MP DV grid in a 1080p frame.
+    # Both filters, not just MagFilter: every one of those reads is tex2Dlod(..., 0.0), and D3D11 leaves the min/mag
+    # choice at lod == 0 to the implementation, so a driver may take MinFilter there. One at POINT would snap on one
+    # vendor and interpolate on another from identical source.
+    check('the intermediate interpolates and its exact reads do not',
           'tex2Dfetch(sSensor, p)' in text
-          and re.search(r'sSensor\s*\{[^}]*MagFilter\s*=\s*POINT', text, re.S) is not None)
+          and re.search(r'sSensor\s*\{[^}]*MagFilter\s*=\s*LINEAR', text, re.S) is not None
+          and re.search(r'sSensor\s*\{[^}]*MinFilter\s*=\s*LINEAR', text, re.S) is not None
+          and re.search(r'sSensor\s*\{[^}]*(?:Min|Mag)Filter\s*=\s*POINT', text, re.S) is None
+          and 'tex2Dfetch(sSensor, int2((int)col, (int)y))' in text)
     check('photo-response is off by default',
           re.search(r'uniform float PhotoResponse\s*<[^>]*>\s*=\s*0\.0;', text, re.S) is not None)
+
+    # The smear has to measure against the same knee the wells clip at. It read the Manual slider while SensorSample
+    # clipped with the body's own figure, so a CCD whose row sets a different knee had its threshold computed for a
+    # different sensor.
+    check("the smear measures the body's own clip",
+          'saturate(body.clipKnee)' in text and 'saturate(ClipKnee)' not in text)
+    # ...and the pass resolves that body once, publishing the row it is rendering rather than resolving it again.
+    noise_entry = text[text.index('void SensorNoiseCS'):]
+    noise_entry = noise_entry[:noise_entry.index('stSensor, p')]
+    check('the noise pass resolves the body once',
+          noise_entry.count('GetSensorBody()') == 1 and 'ProfileIndex()' not in noise_entry,
+          '%d resolutions' % noise_entry.count('GetSensorBody()'))
+
+    # Chroma subsampling may not move luma: next to a saturated edge the reconstruction pushes a channel negative, and
+    # clamping that keeps the positive lobe - which lifts a dark pixel into a coloured fringe unless luma is restored.
+    check('the chroma average cannot lift luma',
+          'subs > 1 && y > 1e-5' in text and 'y / max(dot(c, LUMA), 1e-6)' in text)
+
+    # Four integration tiers, boundaries set by measuring each kernel against a box of the photosite's own width
+    # rather than by cost alone. 3.0 belongs to the three-tap tier because a cell/3 spacing puts every tap on a pixel
+    # centre there, which makes it a uniform 3 x 3 box - exact - while two taps ring (0.375 0.250 0.375) and four are
+    # approximate. 3.0 is a real configuration: a 0.41 MP DV grid in a 1440p frame.
+    check('the cell integration has a cheap tier',
+          'span > 2.5' in text and 'span > 5.0' in text and 'CellBox(uv, texel, span.xx, 2)' in text)
+    check('a 3 px photosite integrates as an exact 3 x 3 box',
+          'span > 3.05' in text and 'CellBox(uv, texel, span.xx, 3)' in text,
+          'the 3-tap tier is exact at cell 3.0; dropping it rings (m=2) or approximates (m=4) there')
+    # The glow's distance is squared straight from the offset: length() then squaring it is a sqrt whose result is
+    # thrown away on the next line.
+    check('the amp glow does not take a square root it squares',
+          'dot(ampV, ampV)' in text and 'ampD * ampD' not in text)
 
     # The sensor is one function with two callers. That is what keeps the fused composite and the two-pass noise the
     # same picture: if the composite ever grew its own copy of the noise, the result would depend on whether a body

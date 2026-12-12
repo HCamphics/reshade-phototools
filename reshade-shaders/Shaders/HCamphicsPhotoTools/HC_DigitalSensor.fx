@@ -305,13 +305,24 @@ uniform int DebugView <
 // format is a constraint of the write, not a preference.
 texture TexSensor { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 
+// LINEAR on *both* filters, and the second reason is the one that is easy to miss. The ISP sharpening steps
+// `texel * b.cell`, and a fractional cell (2.25 for a 0.41 MP DV grid in a 1080p frame) puts those taps between
+// texels, where a point fetch snaps the kernel between two and three pixels across the frame. But those reads are
+// also all `tex2Dlod(..., 0.0)`, which is exactly the boundary where the hardware chooses between the magnification
+// and minification filters: D3D11 defines magnification for lod < 0 and minification for lod > 0, and leaves lod == 0
+// to the implementation, so a driver is free to take MinFilter there. With MinFilter at POINT the sampler would then
+// interpolate on one vendor and snap on another from identical source. Both at LINEAR costs nothing - the texture has
+// no mip chain, so a linear minification filter has nothing to do except that one boundary case.
+//
+// The sharpening's own centre sample and every fetch in the smear pass are integer tex2Dfetch, which no filter
+// setting affects.
 sampler sSensor
 {
     Texture   = TexSensor;
     AddressU  = CLAMP;
     AddressV  = CLAMP;
-    MagFilter = POINT;
-    MinFilter = POINT;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
     MipFilter = POINT;
 };
 
@@ -708,7 +719,7 @@ SensorBody GetSensorBody()
     // What the delivered format does to colour resolution: DV keeps one Cb and one Cr per four luma samples, which is
     // the artifact a camcorder shows in broad daylight when the sensor itself is behaving. A Manual body has no
     // delivered format, so it keeps full colour resolution.
-    b.subs = (b.profile >= 0) ? (int)HC_CAM_DELIVER[b.profile].x : 1;
+    b.subs = (b.profile >= 0) ? (int)(HC_CAM_DELIVER[b.profile].x + 0.5) : 1;
     b.ccd  = (b.profile >= 0) && HC_CAM_DELIVER[b.profile].z > 0.5;
 
     // ...and the four no manufacturer publishes. Every one of these is an [ESTIMATE] and says so at the table.
@@ -869,12 +880,43 @@ float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf, int subs)
     // photosite has nowhere to show inside it, and this way the control still does something at every resolution.
     if (cell.x > 1.0)
     {
-        // A VX1000 covers 2.25 px at 1080p, 4.5 at 4K and 9 at 8K: four taps for the first two, six for the third.
-        // The span is capped at 9 because the grid is what keeps the kernel contiguous, and under-integrating a
-        // photosite wider than that is not worth the twenty-five reads it would cost.
+        // Four tiers, and every boundary was chosen by measuring the kernel against the thing it is supposed to
+        // reproduce: a box of the photosite's own width, sampled at the same integer offsets. Mean squared error over
+        // the taps, for the spans that actually occur:
+        //
+        //     span                      m=2      m=3      m=4      m=6      ships
+        //     2.25  VX1000 @ 1080p     0.0001   0.0046   0.0001   0.0001   m=2
+        //     3.00  VX1000 @ 1440p     0.0104   0.0000   0.0033   0.0069   m=3
+        //     3.75  D16    @ 8K        0.1434   0.0056   0.0000   0.0008   m=4
+        //     4.50  VX1000 @ 4K        0.1638   0.0185   0.0001   0.0003   m=4
+        //     9.00  VX1000 @ 8K        0.2014   0.2222   0.0530   0.0035   m=6
+        //
+        // Three things fall out of that table, and each of them is a correction to a guess that looked reasonable:
+        //
+        //   * two taps are *identical* to four up to 2.5 and exact at 2.25, because their 1 g taps land on the same
+        //     fractional positions; above 2.5 they ring (at 3.0 they read 0.375 0.250 0.375 - a dip in the centre) and
+        //     by 4.0 they have holes in the coverage (0.5 0 0.5).
+        //   * three taps are exact at exactly 3.0 - a cell/3 spacing puts every tap on a pixel centre, so the kernel is a
+        //     uniform 3 x 3 box, which is the photosite itself - and are the best of the four from 2.75 to 3.05. Past
+        //     that they concentrate too much weight in the centre and four taps win by two orders of magnitude.
+        //   * four taps hold to 5 and six hold to 9, which is where the old two-tier cut already was.
+        //
+        // 3.0 is not a hypothetical: it is a 0.41 MP DV grid in a 1440p frame, which is the camcorder on a 1440p
+        // monitor. The tier below would ring there and the tier above would be approximate; the 3-tap tier is exact.
+        //
+        // The two-tap tier exists because the old shader jumped straight from a point fetch to sixteen for anything
+        // above 1.0: a 2.1 MP body in a 1080p frame is `cell = 1.007` and paid sixteen fetches and sixteen sRGB-to-
+        // linear conversions for a sub-pixel blur, with a visible step against `cell == 1.0` on either side of the
+        // threshold. Same result, a quarter of the cost.
+        //
+        // `cell` is square by construction - it is H / sensorH on both axes, because the sensor grid is built from the
+        // frame's aspect - so passing a scalar span is exact rather than a collapse.
         float span = min(cell.x + olpf * 2.0, 9.0);
 
-        c = (span > 5.0) ? CellBox(uv, texel, span.xx, 6) : CellBox(uv, texel, span.xx, 4);
+        c = (span > 5.0) ? CellBox(uv, texel, span.xx, 6)
+          : (span > 3.05) ? CellBox(uv, texel, span.xx, 4)
+          : (span > 2.5)  ? CellBox(uv, texel, span.xx, 3)
+                          : CellBox(uv, texel, span.xx, 2);
     }
     else
     {
@@ -901,9 +943,10 @@ float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf, int subs)
     // detailing, so the smearing arrives at the picture slightly before the stages that would have preceded it. And
     // the taps are single fetches rather than integrated cells: chroma is being low-passed by definition, so its own
     // aliasing is hidden inside the blur that the format applies to it anyway.
+    const float y = dot(c, LUMA);
+
     if (subs > 1)
     {
-        float  y  = dot(c, LUMA);
         float2 cc = 0.0;
         float  f  = (float)subs;
 
@@ -926,7 +969,17 @@ float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf, int subs)
         c.g = (y - LUMA.r * c.r - LUMA.b * c.b) / LUMA.g;
     }
 
-    return max(c, 0.0) * gain;
+    // A dark pixel next to a saturated edge: the averaged colour difference is large, so the reconstruction pushes green
+    // or blue negative, and clamping that to zero keeps the positive red lobe - which *raises* the pixel's luminance
+    // into a coloured fringe along the edge. Luma is supposed to be untouched by chroma subsampling, so put it back:
+    // rescale to the luma this pixel came in with. When nothing was clamped the sum is already y and this is exactly
+    // one, so the 1:1 path and every non-subsampled body are unaffected.
+    c = max(c, 0.0);
+
+    if (subs > 1 && y > 1e-5)
+        c *= y / max(dot(c, LUMA), 1e-6);
+
+    return c * gain;
 }
 
 // Does anything need the noisy frame as an *image*? Two things do: the ISP sharpening needs its neighbours'
@@ -1020,8 +1073,10 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //     per-body amp-glow map), the falloff is not - it is tight, because the emission falls off within a small
     //     part of the frame, and squared in the exponent so it does not wash the middle.
     const float2 HC_AMP_SEAT = float2(0.88, 0.88);   // where the output amplifier sits, in uv
-    float  ampD  = length(uv - HC_AMP_SEAT);
-    float  glow  = exp(-ampD * ampD * 30.0);
+    const float2 ampV = uv - HC_AMP_SEAT;
+    float  glow  = exp(-dot(ampV, ampV) * 30.0);     // squared distance directly: `length` then squaring it is a sqrt for nothing
+    // Not guarded on `b.ampGlow > 0.0`: the multiply below already zeroes it, and a ternary compiles to a select,
+    // which computes the exp anyway. Only a `[branch]` would skip it, for one SFU op.
 
     //     The 0.010 is *not* a thermal figure and no source backs it: research found nobody publishes black level as a
     //     function of ISO gain or of temperature (EMVA 1288's offset is a constant regression term, deliberately, because
@@ -1113,6 +1168,15 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 [shader("compute")]
 void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
 {
+    // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so on the ten presets that do not need
+    // the intermediate most threads are padding, and they should not resolve a body on their way out.
+    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
+        return;
+
+    // One resolution of the body, used for the publish and for the work. Resolving it twice - once for the row to
+    // publish and once for the pixels - was two calls that had to agree by construction rather than by sharing.
+    SensorBody b = GetSensorBody();
+
     // The body and its stamp. A <1,1,1> dispatch for two numbers would cost a pipeline barrier every frame, so
     // it rides the first thread of a pass that is dispatched anyway.
     if (all(tid.xy == 0u))
@@ -1129,15 +1193,8 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
         // a technique is switched off either, so the value can also be a body that was live twenty frames ago - which
         // is what the stamp in .y is for, and readers now check it instead of trusting .x.
         tex2Dstore(stHC_SensorBody, int2(0, 0),
-                   float4((float)(ProfileIndex() + 1), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
+                   float4((float)(b.profile + 1), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
     }
-
-    // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so on the ten presets that do not need
-    // the intermediate most threads are padding, and they should not resolve a body on their way out.
-    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
-        return;
-
-    SensorBody b = GetSensorBody();
 
     if (!NeedsNoisyImage(b))
         return;
@@ -1176,9 +1233,12 @@ groupshared float3 g_smearC  [64 * SMEAR_SLICES];   // the colour at the peak, f
 void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID)
 {
     // Uniform branch, so every thread in the group takes it or none does - which is what a barrier requires.
-    // The architectural invariant: only a charge-transfer CCD can smear. A CMOS sensor reads a row at a time into
-    // its own amplifier, so a vertical streak is not a thing it can produce at any setting.
-    if (CcdSmear <= 0.0 || !GetSensorBody().ccd)
+    // One resolution of the body, for both the gate and the threshold. The architectural invariant: only a
+    // charge-transfer CCD can smear - a CMOS sensor reads a row at a time into its own amplifier, so a vertical
+    // streak is not a thing it can produce at any setting.
+    const SensorBody body = GetSensorBody();
+
+    if (CcdSmear <= 0.0 || !body.ccd)
         return;
 
     // No early return past this point: a thread that exits before the barrier deadlocks its group, so the
@@ -1195,7 +1255,12 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     // the sensor. Step 5 maps a full well (v = 1) to k + (1 - k)(1 - 1/e): 0.916 at the shipped ClipKnee of 0.35
     // and 0.761 at 1.0. A fixed 0.95 in the mapped space therefore asked for 0.16 EV above white on one setting
     // and 1.6 EV on the other, and no SDR pixel could reach it at all - which is why nothing smeared.
-    const float kClip   = lerp(1.0, 0.35, saturate(ClipKnee));
+    // The *body's* knee, not the slider: the wells clip at `b.clipKnee`, so a threshold computed from the Manual
+    // slider's default is a threshold for somebody else's sensor. It used to read `ClipKnee` here while SensorSample
+    // clipped with the per-body figure, and on a CCD whose row sets a different knee - the D16 at 0.20, the VX1000 at
+    // 0.25 - the smear was triggered against a well top the pixels never reached, or reached only after they had
+    // already rolled off.
+    const float kClip   = lerp(1.0, 0.35, saturate(body.clipKnee));
     const float wellTop = kClip + (1.0 - kClip) * (1.0 - exp(-1.0));
 
     for (uint y = gid.y; y < (uint)BUFFER_HEIGHT; y += SMEAR_SLICES)

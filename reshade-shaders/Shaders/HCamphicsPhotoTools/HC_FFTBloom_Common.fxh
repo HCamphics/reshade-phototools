@@ -1649,18 +1649,15 @@ void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     uint row  = dtid.y;
     uint lane = gtid.x;
 
-    // A zero row transforms to a zero row, and s.y depends only on the row, so one test skips the whole
-    // row: the content covers 39% of a 16:9 frame inside the square grid.
-    float2 rowScreen = GridToScreen(float2(0.5 * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE));
-    if (rowScreen.y < 0.0 || rowScreen.y > 1.0)
-    {
-        for (uint z = lane; z < FFT_SIZE; z += FFT_THREADS)
-        {
-            tex2Dstore(stImageA, int2((int)z, (int)row), float4(0.0, 0.0, 0.0, 0.0));
-            tex2Dstore(stImageB, int2((int)z, (int)row), float4(0.0, 0.0, 0.0, 0.0));
-        }
-        return;
-    }
+    // No early-out for the rows the frame does not cover, and that is deliberate: this pass calls
+    // GroupMemoryBarrierWithGroupSync(), and the row test is a function of SV_DispatchThreadID - so a return
+    // here puts a barrier inside thread-varying flow. D3DCompiler refuses that outright (X3663, "thread sync
+    // operation found in varying flow control"), which made this effect fail to compile in a Microsoft-compiled
+    // runtime while quietly working under drivers that accept it. It is also why the vertical pass below never
+    // had the same shortcut. An empty row transforms to an empty row anyway - the per-sample screen test in the
+    // loop already yields zero outside the band - so the result is identical and the mirroring is now symmetric.
+    // Recovering the 61% of rows this used to skip needs the row band computed from uniforms and the dispatch
+    // narrowed to it; that is a dispatch change, not a branch inside the shader.
 
     // One sampling pass for all three channels; blue waits in registers until the shared array is free.
     // Two scalars rather than an array, which a runtime index would spill to local memory.

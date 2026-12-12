@@ -374,11 +374,36 @@ At their defaults a frame is byte-identical to before, except for the look chang
   as a stub at every setting.
 - **The variable ND** is a real crossed-polariser pattern: the corners on the diagonals go denser than the filter's
   rating and the other two go lighter, which is why a real one shows bright lobes beside the dark X.
+- **The smear measured its threshold against the wrong knee.** The wells clip at the body's own `clipKnee`, but the
+  smear pass computed its white point from the Manual `ClipKnee` slider, which is 0.35 for every body. On a CCD whose
+  dark row sets a different knee - the D16 at 0.20, the VX1000 at 0.25 - the threshold was therefore somebody else's
+  sensor: the streak either triggered against a well top the pixels never reached, or arrived only after they had
+  already rolled off. It reads the body it already resolves for the gate now, which is the same figure the pixel clip
+  uses.
+- **DV colour bleed lifted luma on dark edges.** The 4:1:1 stage averages colour difference across four pixels and
+  rebuilds the third channel from the luma identity; beside a saturated edge that average is large enough to push green
+  or blue negative, and clamping the negative to zero kept the positive red lobe - a coloured fringe brighter than the
+  dark pixel it sat on. A subsampling stage may not move luma at all, so the reconstruction is rescaled to the luma the
+  pixel arrived with. The factor is exactly 1 when nothing was clamped, so 1:1 bodies and every pixel away from an edge
+  come out bit-identical.
+- **FFT bloom would not compile on a compiler that enforces barrier uniformity.** The horizontal FFT pass returned
+  early for the rows the frame does not cover - a test on `SV_DispatchThreadID` - and the group barrier came after
+  it, so a `GroupMemoryBarrierWithGroupSync()` sat inside thread-varying flow. Microsoft's `D3DCompile` rejects that
+  outright (`error X3663: thread sync operation found in varying flow control`) and Wine's `vkd3d-shader` rejects the
+  same shader a different way (`E5017: Store to indexed TGSM`), so the effect failed to load on those runtimes while
+  working on drivers that tolerate it. The early-out is gone: an empty row transforms to an empty row anyway, since
+  the per-sample screen test already yields zero outside the band. That also makes the pass symmetric with the
+  vertical one, which never had the shortcut. Recovering the 61% of rows it used to skip needs the dispatch narrowed
+  to the content band from uniforms, not a branch inside the shader.
 - **Smaller correctness fixes:** the autofocus window is square on a widescreen frame; longitudinal CA defocuses red
   and blue together instead of splitting them sideways; ISO push and the ADC level count follow their formulas; the
   tone toe is safe on HDR; the SDR headroom pair round-trips instead of costing white a tenth of its brightness;
   halation's blur uses its own tap-count units; the exposure ceiling is applied before compensation; auto-crop
-  desqueezes; `HC Camera Link` no longer allocates a 3.7 MB banner it can never draw.
+  desqueezes; `HC Camera Link` no longer allocates a 3.7 MB banner it can never draw; the sensor's sharpening taps
+  interpolate rather than snapping, because a fractional cell puts them between texels; a 2.1 MP body in a 1080p frame
+  integrates its photosite in four taps instead of sixteen, and a 3 px photosite - a DV grid in a 1440p frame - in nine
+  that are exact there where sixteen were approximate; the noise pass resolves the body once, for both its publish
+  and its pixels; and the delivered-chroma read rounds before it casts instead of truncating.
 
 ### Presets
 
