@@ -24,6 +24,11 @@
       from HC_CAM_MP, one number per body - a 1995 camcorder and a medium-format back differ by two orders of
       magnitude, and no amount of smoothing stands in for that.
 
+      Colour resolution is a separate figure, and it belongs to the recording format rather than the sensor: DV keeps
+      one Cb and one Cr per four luma samples, so a camcorder's colour bleeds sideways while its brightness stays as
+      sharp as the detail circuit left it. That is the artifact such a body actually shows in daylight, when the
+      sensor itself is behaving, and HC_CAM_DELIVER carries the factor per body.
+
     The order below is the order a sensor actually works in, taken from the ISET end-to-end model (Farrell,
     Catrysse and Wandell, 2012): scene light -> sensor-native RGB -> electrons -> static defects -> shot and read
     noise -> well -> quantisation -> back to display RGB. Three consequences of taking that seriously:
@@ -544,6 +549,7 @@ struct SensorBody
     float olpf;      // optical low-pass, 0 to 1
     float2 cell;     // back-buffer pixels per photosite, never below 1. Above 1 the sensor is coarser than the
                      // buffer, so the photosite has to be integrated and stretched rather than point-sampled
+    int   subs;      // chroma samples per luma sample in the delivered format: 1 keeps colour at full resolution
     float sub;       // noise averaging from the sensor's photosites down to the back buffer
                    // (1.0 when the buffer is at least as big as the sensor)
 };
@@ -641,6 +647,11 @@ SensorBody GetSensorBody()
     float4 pipe = (b.profile >= 0) ? HC_CAM_PIPE[b.profile] : float4(0.0, 0.0, 0.0, 0.0);
     float  olpf = (pipe.y > 0.5) ? pipe.x : OpticalLowPass;
     float  bits = (pipe.w > 0.5) ? (int)pipe.z : Bits;
+
+    // What the delivered format does to colour resolution: DV keeps one Cb and one Cr per four luma samples, which is
+    // the artifact a camcorder shows in broad daylight when the sensor itself is behaving. A Manual body has no
+    // delivered format, so it keeps full colour resolution.
+    b.subs = (b.profile >= 0) ? (int)HC_CAM_DELIVER[b.profile].x : 1;
 
     // ...and the four no manufacturer publishes. Every one of these is an [ESTIMATE] and says so at the table.
     float4 dark = (b.profile >= 0) ? HC_CAM_DARK[b.profile] : float4(0.0, 0.0, 0.0, 0.0);
@@ -754,9 +765,10 @@ float3 CellBox(float2 uv, float2 texel, float2 cell, int m)
     return sum / (float)(m * m);
 }
 
-float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf)
+float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf, int subs)
 {
     float gain = exp2(Exposure);
+    float3 c;
 
     // The sensor is coarser than the frame, so integrate the photosite's footprint instead of point-sampling it.
     // That is the physically right operation as well as the one that looks right: a photodiode is an area
@@ -774,23 +786,59 @@ float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf)
         // photosite wider than that is not worth the twenty-five reads it would cost.
         float span = min(cell.x + olpf * 2.0, 9.0);
 
-        if (span > 5.0)
-            return CellBox(uv, texel, span.xx, 6) * gain;
+        c = (span > 5.0) ? CellBox(uv, texel, span.xx, 6) : CellBox(uv, texel, span.xx, 4);
+    }
+    else
+    {
+        c = SRGBToLinear(tex2Dlod(sBack, float4(uv, 0.0, 0.0)).rgb);
 
-        return CellBox(uv, texel, span.xx, 4) * gain;
+        if (olpf > 0.0)
+        {
+            float3 soft = 0.25 * (SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
+                                + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
+                                + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb)
+                                + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb));
+
+            c = lerp(c, soft, olpf * 0.5);
+        }
     }
 
-    float3 c = SRGBToLinear(tex2Dlod(sBack, float4(uv, 0.0, 0.0)).rgb);
+    // The format's colour resolution, and the one artifact every one of these camcorders actually shows in daylight.
+    // 4:1:1 keeps one Cb and one Cr per four luma samples, so colour bleeds sideways across four pixels while luma
+    // edges stay exactly as sharp as the detail circuit left them - which is why DV footage looks soft in colour and
+    // crisp in brightness, and why a chroma-only low-pass reads as the format rather than as a blur.
+    //
+    // Two honest caveats. It runs *here*, at the sensor's input, because a chroma average needs neighbours and this
+    // effect has no pass that already holds processed ones: the real encoder sits after the matrix, the knee and the
+    // detailing, so the smearing arrives at the picture slightly before the stages that would have preceded it. And
+    // the taps are single fetches rather than integrated cells: chroma is being low-passed by definition, so its own
+    // aliasing is hidden inside the blur that the format applies to it anyway.
+    if (subs > 1)
+    {
+        float  y  = dot(c, LUMA);
+        float2 cc = 0.0;
+        float  f  = (float)subs;
 
-    if (olpf <= 0.0)
-        return c * gain;
+        // One tap per luma sample, one luma sample per photosite, so the box is `subs` photosites wide.
+        for (int i = 0; i < subs; ++i)
+        {
+            float2 o = texel * cell * ((float)i - (f * 0.5 - 0.5));
+            float3 s = SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(o.x, 0.0), 0.0, 0.0)).rgb);
+            float  ys = dot(s, LUMA);
 
-    float3 soft = 0.25 * (SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
-                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x, -texel.y) * 0.5, 0.0, 0.0)).rgb)
-                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2(-texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb)
-                         + SRGBToLinear(tex2Dlod(sBack, float4(uv + float2( texel.x,  texel.y) * 0.5, 0.0, 0.0)).rgb));
+            cc += float2(s.r - ys, s.b - ys);
+        }
 
-    return lerp(c, soft, olpf * 0.5) * gain;
+        cc /= f;
+
+        // Back to RGB from this pixel's luma and the box's colour difference. Exact, not approximate: Cr is R - Y and
+        // Cb is B - Y, so two channels are the definition and the third follows from the luma identity.
+        c.r = y + cc.x;
+        c.b = y + cc.y;
+        c.g = (y - LUMA.r * c.r - LUMA.b * c.b) / LUMA.g;
+    }
+
+    return max(c, 0.0) * gain;
 }
 
 // Does anything need the noisy frame as an *image*? Two things do: the ISP sharpening needs its neighbours'
@@ -968,7 +1016,7 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
     float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
     float  noiseMag;
-    float3 lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf), uv, p, b, noiseMag);
+    float3 lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag);
 
     // Alpha carries the noise that was added, so the debug view can show it on its own.
     tex2Dstore(stSensor, p, float4(lin, noiseMag));
@@ -1105,7 +1153,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
     else
     {
-        lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf), uv, p, b, noiseMag);
+        lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag);
     }
 
     if (DebugView == 1)

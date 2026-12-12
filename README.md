@@ -72,9 +72,14 @@ light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dus
 the sensor averages exposures the way a phone's night mode does.
 
 The sensor also renders at its own resolution rather than the frame's. Each body carries its photosite count, so
-1080p behind a VX1000 holds 854 x 480 of detail rebuilt to the frame - coarse grain, coarse column streaks, and
-edge halos one photosite wide - while 1080p behind a Hasselblad throws nothing away. `Sensor Megapixels` overrides
-the count if you want to try a sensor the list does not have.
+1080p behind a VX1000 holds 854 x 480 of detail rebuilt to the frame - coarse grain and edge halos one photosite
+wide - while 1080p behind a Hasselblad throws nothing away. `Sensor Megapixels` overrides the count if you want to
+try a sensor the list does not have.
+
+Colour resolution is the format's, separately. A DV camcorder keeps one colour sample per four luma samples (4:1:1),
+so colour bleeds sideways while brightness stays as sharp as its detail circuit left it - the reason DV footage reads
+soft in colour and crisp in edges rather than noisy. The C300's 8-bit MPEG-2 is 4:2:2; every other body keeps full
+colour, and raw formats change nothing at all.
 
 ## HC Camera Link - read this first
 

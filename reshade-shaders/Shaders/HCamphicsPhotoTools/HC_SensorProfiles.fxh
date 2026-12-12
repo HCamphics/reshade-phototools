@@ -206,6 +206,25 @@ static const float HC_CAM_MP[14] =
      12.10,   // Sony FX3
 };
 
+// chroma subsample factor (1 = colour at full resolution), codec transform block px
+static const float4 HC_CAM_DELIVER[14] =
+{
+    float4(  1.0,  0, 0, 0),              // Neutral
+    float4(  1.0,  0, 0, 0),              // ARRI
+    float4(  2.0,  8, 0, 0),              // Canon C300
+    float4(  1.0,  0, 0, 0),              // Sony Venice
+    float4(  1.0,  0, 0, 0),              // Panasonic
+    float4(  1.0,  0, 0, 0),              // RED
+    float4(  1.0,  0, 0, 0),              // BMD 12K
+    float4(  1.0,  0, 0, 0),              // Hasselblad
+    float4(  1.0,  0, 0, 0),              // Fuji X-H2S
+    float4(  1.0,  0, 0, 0),              // Sigma Foveon
+    float4(  1.0,  0, 0, 0),              // Bolex D16
+    float4(  4.0,  8, 0, 0),              // Sony VX1000
+    float4(  1.0,  0, 0, 0),              // Google Pixel 9
+    float4(  1.0,  0, 0, 0),              // Sony FX3
+};
+
 // column fixed pattern, row fixed pattern, spare, spare
 static const float4 HC_CAM_FPN[14] =
 {
