@@ -312,7 +312,7 @@
         "bitsKnown": true
       },
       "deliver": {
-        "chromaSub": 1,
+        "chromaSub": 2,
         "dctBlock": 0
       },
       "dark": {
@@ -826,7 +826,7 @@
         "bitsKnown": true
       },
       "deliver": {
-        "chromaSub": 1,
+        "chromaSub": 2,
         "dctBlock": 0
       },
       "dark": {
@@ -894,7 +894,7 @@
         "bitsKnown": true
       },
       "deliver": {
-        "chromaSub": 1,
+        "chromaSub": 2,
         "dctBlock": 0
       },
       "dark": {
@@ -1214,7 +1214,7 @@
     },
     "deliver": {
       "status": "mixed",
-      "note": "Chroma subsampling and transform block of the delivered format. DV is 4:1:1 with 8x8 DCT (sourced), and the C300's 8-bit MPEG-2 is 4:2:2 (sourced). The 10-bit 4:2:2 intra formats - XAVC, X-OCN, ProRes - are left at 1 on purpose: they subsample chroma too, but a two-pixel horizontal average on a 4K frame is a look change nobody has reviewed yet, and the field is here for when someone does. 4:2:0 is not modelled at all (no vertical half)."
+      "note": "Chroma subsampling and transform block of the delivered format, and it follows the *bit depth* because both describe the same pipeline: a row delivering 12 bits or more (or 0, meaning unmodelled) is ARRIRAW, X-OCN, REDCODE, BRAW, RAF, 3FR or CinemaDNG, where colour is not subsampled at all, while every row at 10 bits or fewer is a video codec and every one of those in this table is 4:2:2 or 4:1:1 - XAVC S-I/HS, Panasonic's internal 10-bit, the phone's 10-bit video, the C300's 8-bit MPEG-2, DV. Fuji is the case that makes the rule worth stating: its 14-bit row is the RAF stills path, so it keeps full colour even though the same camera delivers 4:2:2 video. 4:2:0 is not modelled (no vertical half), so a 4:2:0 delivery takes the horizontal 2."
     },
     "dark": {
       "status": "estimate",

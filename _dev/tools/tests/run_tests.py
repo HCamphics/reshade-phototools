@@ -3736,7 +3736,21 @@ def test_digital_sensor():
               abs(_bodies[_idx['Sigma Foveon']]['gate']['mp'] - 4800 * 3200 / 1e6) < 0.01,
               '%.2f MP' % _bodies[_idx['Sigma Foveon']]['gate']['mp'])
 
-        # 6. The rasters that are verified against a manufacturer or Netflix figure, exactly.
+        # 7. Chroma subsampling follows the bit depth, because both describe one pipeline: 12 bits or more (or 0,
+        #    unmodelled) is a RAW or intra format with no chroma subsampling, and 10 bits or fewer is a video codec -
+        #    every one of which in this table is 4:2:2 or 4:1:1. Fuji is the case that makes the rule worth having: its
+        #    14-bit row is the RAF stills path, so it keeps full colour even though the camera also shoots 4:2:2 video.
+        bad = []
+        for b in _bodies:
+            bits, sub = b['pipe']['bits'], b['deliver']['chromaSub']
+            want = 1 if bits >= 12 or bits == 0 else 2
+            if (bits >= 12 or bits == 0) and sub != 1:
+                bad.append((b['name'], bits, sub))
+            elif bits <= 10 and bits > 0 and sub < want:
+                bad.append((b['name'], bits, sub))
+        check('chroma subsampling follows the delivered bit depth', not bad, str(bad))
+
+        # 8. The rasters that are verified against a manufacturer, Netflix or RawTherapee figure, exactly.
         VERIFIED_MP = {'Panasonic': 24192384, 'BMD 12K': 79626240, 'Fuji X-H2S': 26158464,
                        'Sigma Foveon': 15360000}
         bad = [(n, _bodies[_idx[n]]['gate']['mp'] * 1e6, want) for n, want in VERIFIED_MP.items()
