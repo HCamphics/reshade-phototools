@@ -206,7 +206,7 @@ static const float4 HC_CAM_CFA[14] =
     float4( 0.00,  1.15,  2.00,  0.00),   // Sony Venice
     float4( 0.00,  1.10,  2.00,  0.00),   // Panasonic
     float4( 0.00,  1.10,  2.00,  0.00),   // RED
-    float4( 2.00,  0.60,  3.00,  0.00),   // BMD 12K
+    float4( 2.00,  1.00,  3.00,  0.00),   // BMD 12K
     float4( 0.00,  0.95,  2.00,  0.00),   // Hasselblad
     float4( 1.00,  2.10,  3.00,  0.00),   // Fuji X-H2S
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
@@ -228,9 +228,9 @@ static const float4 HC_CAM_GATE[14] =
     float4( 27.03,  14.25,  2.20,  0.05),   // BMD 12K
     float4( 43.80,  32.90,  3.76,  0.02),   // Hasselblad
     float4( 23.50,  15.60,  3.76,  0.03),   // Fuji X-H2S
-    float4( 23.50,  15.70,  5.00,  0.18),   // Sigma Foveon
+    float4( 23.50,  15.70,  4.90,  0.18),   // Sigma Foveon
     float4( 12.85,   9.64,  6.27,  0.08),   // Bolex D16
-    float4(  4.80,   3.60,  6.70,  0.04),   // Sony VX1000
+    float4(  4.80,   3.60,  6.70,  0.00),   // Sony VX1000
     float4(  9.79,   7.37,  1.20,  0.05),   // Google Pixel 9
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
 };
@@ -246,15 +246,15 @@ static const float HC_CAM_MP[14] =
      19.90,   // RED
      79.60,   // BMD 12K
     101.90,   // Hasselblad
-     26.10,   // Fuji X-H2S
-     14.70,   // Sigma Foveon
+     26.16,   // Fuji X-H2S
+     15.36,   // Sigma Foveon
       2.36,   // Bolex D16
       0.41,   // Sony VX1000
      50.10,   // Google Pixel 9
      12.10,   // Sony FX3
 };
 
-// chroma subsample factor (1 = colour at full resolution), codec transform block px
+// chroma subsample factor (1 = colour at full resolution), codec transform block px, CCD readout
 static const float4 HC_CAM_DELIVER[14] =
 {
     float4(  1.0,  0, 0, 0),              // Neutral
@@ -267,8 +267,8 @@ static const float4 HC_CAM_DELIVER[14] =
     float4(  1.0,  0, 0, 0),              // Hasselblad
     float4(  1.0,  0, 0, 0),              // Fuji X-H2S
     float4(  1.0,  0, 0, 0),              // Sigma Foveon
-    float4(  1.0,  0, 0, 0),              // Bolex D16
-    float4(  4.0,  8, 0, 0),              // Sony VX1000
+    float4(  1.0,  0, 1, 0),              // Bolex D16
+    float4(  4.0,  8, 1, 0),              // Sony VX1000
     float4(  1.0,  0, 0, 0),              // Google Pixel 9
     float4(  1.0,  0, 0, 0),              // Sony FX3
 };
@@ -288,7 +288,7 @@ static const float4 HC_CAM_FPN[14] =
     float4( 0.06,  0.03, 0.0, 0.0),          // Sigma Foveon
     float4( 0.00,  0.00, 0.0, 0.0),          // Bolex D16
     float4( 0.00,  0.00, 0.0, 0.0),          // Sony VX1000
-    float4( 0.00,  0.00, 0.0, 0.0),          // Google Pixel 9
+    float4( 0.01,  0.00, 0.0, 0.0),          // Google Pixel 9
     float4( 0.01,  0.00, 0.0, 0.0),          // Sony FX3
 };
 

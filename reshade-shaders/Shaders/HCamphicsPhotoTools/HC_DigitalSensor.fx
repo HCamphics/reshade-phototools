@@ -562,6 +562,8 @@ struct SensorBody
     float2 cell;     // back-buffer pixels per photosite, never below 1. Above 1 the sensor is coarser than the
                      // buffer, so the photosite has to be integrated and stretched rather than point-sampled
     int   subs;      // chroma samples per luma sample in the delivered format: 1 keeps colour at full resolution
+    bool  ccd;       // the readout shifts charge out of one amplifier, which is the only way smear can happen
+    float readBase;  // read noise at base ISO, the figure the fixed-pattern strips are scaled against
     // The colour matrix pair, resolved once per pixel so the two directions cannot disagree: blending a matrix and
     // blending its inverse give a pair that is not an inverse pair, and below clipping that would move the picture
     // instead of only moving where it clips.
@@ -641,6 +643,7 @@ SensorBody GetSensorBody()
 
     float anaGain = max(min((float)ISO, HC_READ_ADC_ISO) / max(isoBase, 1.0), 1.0);
 
+    b.readBase = readE;
     b.readE = sqrt(pixE * pixE + (adcE / anaGain) * (adcE / anaGain));
     b.gain  = max(fullE * (isoBase / max((float)ISO, 1.0)), 1.0);
     // Push is in stops, because everything it drives - dark current, amp glow, read noise - is a doubling per stop.
@@ -705,6 +708,7 @@ SensorBody GetSensorBody()
     // the artifact a camcorder shows in broad daylight when the sensor itself is behaving. A Manual body has no
     // delivered format, so it keeps full colour resolution.
     b.subs = (b.profile >= 0) ? (int)HC_CAM_DELIVER[b.profile].x : 1;
+    b.ccd  = (b.profile >= 0) && HC_CAM_DELIVER[b.profile].z > 0.5;
 
     // ...and the four no manufacturer publishes. Every one of these is an [ESTIMATE] and says so at the table.
     float4 dark = (b.profile >= 0) ? HC_CAM_DARK[b.profile] : float4(0.0, 0.0, 0.0, 0.0);
@@ -931,7 +935,7 @@ bool NeedsNoisyImage(SensorBody b)
 {
     // Takes the body rather than resolving its own: both entry points need one anyway, and a second
     // GetSensorBody() per pixel is a second set of table lookups, a log2 and two rsqrts for the same struct.
-    return CcdSmear > 0.0 || b.sharpen > 0.0;
+    return (CcdSmear > 0.0 && b.ccd) || b.sharpen > 0.0;
 }
 
 // The body's whole sensor, for one pixel: light in, scene-linear light out, plus the noise magnitude the debug
@@ -986,9 +990,10 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     // Against the body's own figure, not the Manual slider: PhotoResponse is the Manual body's, and it is 0 by
     // default - so reading it here meant no preset body's photo-response ever applied at all.
     //
-    // The 0.04 sets the scale: it maps a table figure of 1.0 to +-2 % of gain, so the 0.2-0.8 the bodies carry is
-    // 0.4-1.6 %. That is EMVA 1288's own span for S_g - a spatial *standard deviation of gain*, 0.13-1.6 % across the
-    // parts surveyed - which makes this the one constant in the file with a published band behind it.
+    // The 0.04 sets the scale, and the number it produces is an *amplitude*, not a deviation: a table figure of 1.0 is
+    // a uniform +-2 % of gain, whose standard deviation is 2/sqrt(3) = 1.15 %. That sigma is what EMVA 1288 reports as
+    // S_g (0.13-1.6 % across the parts surveyed), so the 0.2-0.8 the bodies carry is 0.23-0.92 % sigma - inside the
+    // band, not at its edge. Comparing the peak to the deviation is the mistake this note exists to prevent.
     if (b.prnu > 0.0)
         e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
 
@@ -1060,7 +1065,10 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
         // offset, and EMVA 1288 puts DSNU between 0.2 and 22 e- across the parts surveyed (one datasheet's 21.7 e- sits
         // at the top of that band). The table's range of 0 to 0.35 therefore spans 0 to ~6 e- - inside the band, at the
         // quiet end, which is what a sorted CMOS row should be.
-        noisy += fpn * b.readE * 8.0;
+        // b.readBase, not b.readE: DSNU is a fixed offset in electrons, and it is *output*-referred structure -
+        // measured on IMX265 it grows from 1.4 LSB at 2 dB of gain to 60 LSB at 24 dB. Scaling it by the ISO-
+        // dependent read noise made the streaks fade as ISO rose, which is backwards.
+        noisy += fpn * b.readBase * 8.0;
     }
 
     // 5. Back to scene-referred units inside the sensor space, where the wells saturate. Each channel runs out of
@@ -1161,7 +1169,9 @@ groupshared float3 g_smearC  [64 * SMEAR_SLICES];   // the colour at the peak, f
 void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID)
 {
     // Uniform branch, so every thread in the group takes it or none does - which is what a barrier requires.
-    if (CcdSmear <= 0.0)
+    // The architectural invariant: only a charge-transfer CCD can smear. A CMOS sensor reads a row at a time into
+    // its own amplifier, so a vertical streak is not a thing it can produce at any setting.
+    if (CcdSmear <= 0.0 || !GetSensorBody().ccd)
         return;
 
     // No early return past this point: a thread that exits before the barrier deadlocks its group, so the
@@ -1296,7 +1306,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     //     passed through leaves a share on all of them, not on the rows near the light. This is the part that
     //     reads as a smear on a CCD and the part a centroid could not produce.
     //
-    if (CcdSmear > 0.0)
+    if (CcdSmear > 0.0 && b.ccd)
     {
         // Interline-transfer smear is a *datasheet figure in dB*: the dark-column signal relative to the illuminated
         // one, measured with a tenth of the frame lit. Published parts run -66 dB (0.05 %, an antiblooming interline
