@@ -1,0 +1,16 @@
+#!/bin/sh
+#
+# pre-push - refuses a push that has not been acknowledged through _dev/tools/push_gate.sh.
+# A copy of this file is kept at _dev/tools/git-hooks/pre-push; reinstall after a fresh clone with:
+#   cp _dev/tools/git-hooks/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+
+root=$(git rev-parse --show-toplevel) || exit 0
+gate="$root/_dev/tools/push_gate.sh"
+
+if [ ! -x "$gate" ]; then
+    echo "push gate: $gate missing or not executable - refusing to push blind" >&2
+    echo "push gate: restore the dev tree, or bypass deliberately with --no-verify" >&2
+    exit 1
+fi
+
+exec "$gate" check

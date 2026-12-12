@@ -1,0 +1,45 @@
+# How the two branches fit together
+
+**`main`** is the pack and nothing else: `reshade-shaders/`, `README.md`, `CHANGELOG.md`, `CREDITS.md`, `LICENSE`,
+`addon/`. That is what a user downloads and copies into their game.
+
+**`dev`** is the pack plus the material that builds and verifies it:
+
+| here | what it is |
+|---|---|
+| `camera-db.json` | the source of truth for all fourteen bodies, rendered into `HC_SensorProfiles.fxh` |
+| `tools/gen_camera_profiles.py` | that renderer. It holds no numbers of its own and fails when the header disagrees |
+| `tools/tests/run_tests.py` | the verification harness: ~4200 checks over the shaders, the tables and the physics |
+| `tools/matrix_check.py` | compares our derived colour matrices against Adobe's measured ones |
+| `tools/gen_sensor_fpn.py`, `gen_bluenoise.py`, `aperture2dds.py`, ... | the generators for the baked textures |
+| `tools/check_assets.py`, `cfa/olpf/dof/dirt/..._check.py` | the individual checks the harness calls |
+| `CAMERA-DB.md` | what is measured, what is derived and what is a class prior |
+
+Deliberately **not** here: the research notes, the review and task documents, the cloned reference repositories
+(third-party licences, hundreds of megabytes), the scratch files, and anything personal. Those stay local.
+
+## Two things the harness needs that are not in this repository
+
+- `tools/fxcheck/` - the ReShade shader compiler. In this checkout it is a symlink into the maintainer's installed
+  skills, so it is not published. `run_tests.py` stops with a clear message when it is missing, and the push gate skips
+  the compile step rather than failing.
+- `tools/apod_check.py` reads reference bokeh kernels from a local folder, overridable with `HC_REF_APERTURE`.
+
+## Releasing
+
+Shader work happens on `dev`. Main receives the pack paths only:
+
+```bash
+git checkout main
+git checkout dev -- reshade-shaders README.md CHANGELOG.md CREDITS.md
+git status                     # the tooling must not appear here
+```
+
+The generated `HC_SensorProfiles.fxh` header names the `_dev/...` paths it came from and says they are on the dev
+branch, so it is honest on either branch.
+
+## Working here
+
+Stay on `dev`. The harness reads `_dev/camera-db.json` and writes `reshade-shaders/.../HC_SensorProfiles.fxh`, and
+`git checkout main` removes the tracked `_dev/` files from the working tree - they come back with `git checkout dev`,
+but the message is worth knowing before it surprises you.
