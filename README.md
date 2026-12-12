@@ -68,9 +68,10 @@ kindest of regards to them.
 Everything is driven by `HC_CameraLink.fx`.
 
 Every camera figure in the pack - colour primaries, photosite counts, gate sizes and pixel pitches, read noise and
-full well, fixed-pattern magnitudes, the delivered format - lives in one place, [`camera-db/camera-db.json`](camera-db/camera-db.json),
-and the script beside it renders that into the sensor's shader header. Nothing about a body is typed into a shader by
-hand, and that README says which figures are measured, which are derived and which are priors.
+full well, fixed-pattern magnitudes, the delivered format - lives in one database, and a script renders that into the
+sensor's shader header; nothing about a body is typed into a shader by hand. That database, the script and the checks
+run on it are on the **`dev` branch**, so this branch is only what you install. It records which figures are measured,
+which are derived from published data and which are class priors.
 
 Two controls are worth knowing about because they are off until you ask: `Dust Scatter` in the bloom turns the
 light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dust is), and `Stack Frames` in

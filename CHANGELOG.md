@@ -141,7 +141,7 @@ At their defaults a frame is byte-identical to before, except for the look chang
   delivered bit depths); the other four are collected under `HC_CAM_DARK` with `[ESTIMATE]` on every row, an
   anchor where one exists - the only measured PRNU in the set is Hasselblad's 0.4 % - and the reasoning in the
   generator next to the values. The sliders remain what a Manual body uses. What is measured, what is a prior and
-  what the values were checked against is documented in [camera-db/README.md](camera-db/README.md).
+  what the values were checked against is documented in `_dev/CAMERA-DB.md` on the `dev` branch.
 - **Every body was using the wrong gate when `Sensor Gate` was on From Sensor Body.** The sensor publishes an index
   for the meter to follow, and it published its *combo item* while both readers treat that value as a table *row* -
   so a Neutral body read ARRI's 28.25 x 18.17 open gate, and every millimetre figure in the lens maths was computed
