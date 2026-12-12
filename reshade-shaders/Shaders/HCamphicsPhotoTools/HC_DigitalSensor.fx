@@ -584,11 +584,43 @@ SensorBody GetSensorBody()
     b.colFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].x : ColumnFpn;
     b.rowFpn = (b.profile >= 0) ? HC_CAM_FPN[b.profile].y : Banding;
 
+    // Read noise, in two terms, because one number cannot be right at both ends of the ISO range:
+    //
+    //   the pixel's source follower - a constant in electrons, which steps down once when the conversion gain doubles
+    //   at the dual-gain switch (0.7 is the shipped empirical factor, not a textbook 0.5)
+    //   the downstream PGA and ADC - referred back to electrons it *shrinks* as the analog gain rises, which is the
+    //   only reason input-referred read noise falls with ISO at all, and it stops shrinking where the analog gain runs
+    //   out and every further ISO setting is digital.
+    //
+    //     sigma_read = sqrt(pixel^2 + (adc / gain)^2)
+    //
+    // Measured over darktable's 440 profiled bodies (see _dev/references/NOTES.md) the shape is flat, a step at the
+    // switch, then a decline to roughly a third of base - and no further. A single readE multiplied per stop would
+    // collapse toward zero at ISO 25600+, which is the failure this replaces: the ADC term freezes at the analog
+    // ceiling and the pixel term is all that is left at the bottom.
+    //
+    // The pixel/ADC split is one class prior for every body rather than a per-body figure, because nothing measured
+    // separates them. 0.43 pixel, sqrt(1 - 0.43^2) ADC sums to the body's own readE at base and puts the floor at
+    // 0.43 x 0.7 = 0.30 of base once the switch has halved the pixel term - which is the ~0.3x both measured curves
+    // settle at, and the reason the share is not a round 0.5. [ESTIMATE]
+    //
+    // Known deviation, deliberately not fitted away: at mid ISO this declines faster than the measured profiles do,
+    // because a 1/gain ADC term has all of the decline and those profiles have some of it from in-camera noise
+    // reduction (Sony applies light spatial NR in raw above ISO 3200). Erring towards less shadow noise at 3200 than
+    // the sensor has is the safer direction of the two.
+    const float HC_READ_PIX_SHARE = 0.43;
+    const float HC_READ_ADC_ISO   = 6400.0;   // analog gain ceiling: above this, ISO is digital scaling only
+
+    float pixE = readE * HC_READ_PIX_SHARE;
+    float adcE = readE * sqrt(max(1.0 - HC_READ_PIX_SHARE * HC_READ_PIX_SHARE, 0.0));
+
     // Dual gain: past the switch the read path is quieter, which is the whole point of the design.
     if (switchIso > 0.0 && (float)ISO >= switchIso)
-        readE *= 0.7;
+        pixE *= 0.7;
 
-    b.readE = readE;
+    float anaGain = max(min((float)ISO, HC_READ_ADC_ISO) / max(isoBase, 1.0), 1.0);
+
+    b.readE = sqrt(pixE * pixE + (adcE / anaGain) * (adcE / anaGain));
     b.gain  = max(fullE * (isoBase / max((float)ISO, 1.0)), 1.0);
     // Push is in stops, because everything it drives - dark current, amp glow, read noise - is a doubling per stop.
     // The linear form saturated at nine times base ISO, which is 3.17 stops, while the comment promised eight.
@@ -891,14 +923,27 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     s *= wb / max(dot(wb, LUMA), 1e-3);
 
     // 2. Electrons at this ISO, then the sensor's own gain pattern. Both static maps are fetched once: photo
-    //    response scales the signal, dark current offsets it later.
+    //    response scales the signal, dark current offsets it later. The strips come with them, because they now carry
+    //    two different things - a per-column gain applied to the signal here and a per-column offset added after the
+    //    noise below.
+    const bool   strips  = (b.colFpn > 0.0 || b.rowFpn > 0.0);
     float3 fpnTex = (b.prnu > 0.0 || b.blackLevel > 0.0) ? FpnTexel(sp) : float3(0.5, 0.5, 0.5);
+    float3 colStrip = strips ? StripTexel(sp.x, 0) : float3(0.5, 0.5, 0.5);
+    float3 rowStrip = strips ? StripTexel(sp.y, 1) : float3(0.5, 0.5, 0.5);
     float3 e      = max(s, 0.0) * b.gain;
 
     // Against the body's own figure, not the Manual slider: PhotoResponse is the Manual body's, and it is 0 by
     // default - so reading it here meant no preset body's photo-response ever applied at all.
     if (b.prnu > 0.0)
         e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
+
+    // The column's own *gain*, from the strip's green channel: a white series centred on 0.5, so (g - 0.5) is a
+    // zero-mean per-column multiplier and costs no extra fetch. The offset below only shows in the shadows, because an
+    // offset is a fixed number of electrons against a signal that grows; a gain error shows in the midtones and
+    // highlights instead, so a column-parallel readout leaves a stripe that is dark at one end of the exposure range
+    // and bright at the other. That is isetcam's `column prnu` (sensorGet.m), which this did not have.
+    if (b.colFpn > 0.0)
+        e *= 1.0 + (colStrip.g - 0.5) * (0.015 * b.colFpn);
 
     // 2b. Dark current and amp glow, in electrons, before the noise and before the well. Both are thermal charge
     //     that accumulated in the well during the exposure, so both carry shot noise of their own and both count
@@ -935,13 +980,9 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 
     // 4. The readout's own offsets, in electrons, from the baked strips: the ADC bank's per-column offset with
     //    its slow drift, and the row offset. Static on purpose - this is the chip, not the frame - and one scalar
-    //    for all three channels, because it is one amplifier's offset.
-    // Two fetches, and both controls are off in most presets: a uniform branch costs one comparison and no
-    // memory traffic at all.
-    if (b.colFpn > 0.0 || b.rowFpn > 0.0)
+    //    for all three channels, because it is one amplifier's offset. Read from the fetches step 2 already made.
+    if (strips)
     {
-        float3 colStrip = StripTexel(sp.x, 0);
-        float3 rowStrip = StripTexel(sp.y, 1);
         float  fpn      = (colStrip.r - 0.5) * 2.0 * b.colFpn + (colStrip.b - 0.5) * b.colFpn
                         + (rowStrip.r - 0.5) * 2.0 * b.rowFpn + (rowStrip.b - 0.5) * b.rowFpn;
         noisy += fpn * b.readE * 8.0;

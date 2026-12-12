@@ -141,7 +141,7 @@ static const float4 HC_CAM_SENSOR[14] =
     float4( 800.0,    0.0,  3.00, 55000.0),   // RED
     float4( 800.0,    0.0,  2.40, 20000.0),   // BMD 12K
     float4(  64.0,    0.0,  2.60, 42000.0),   // Hasselblad
-    float4( 160.0, 1250.0,  1.90, 24000.0),   // Fuji X-H2S
+    float4( 160.0,  500.0,  1.90, 24000.0),   // Fuji X-H2S
     float4( 100.0,    0.0,  4.50,  9000.0),   // Sigma Foveon
     float4( 100.0,    0.0,  4.00, 16000.0),   // Bolex D16
     float4( 100.0,    0.0,  6.00, 20000.0),   // Sony VX1000
@@ -160,7 +160,7 @@ static const float4 HC_CAM_CFA[14] =
     float4( 0.00,  1.10,  2.00,  0.00),   // RED
     float4( 2.00,  0.60,  3.00,  0.00),   // BMD 12K
     float4( 0.00,  0.95,  2.00,  0.00),   // Hasselblad
-    float4( 1.00,  0.85,  1.00,  0.00),   // Fuji X-H2S
+    float4( 1.00,  2.10,  3.00,  0.00),   // Fuji X-H2S
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
     float4( 0.00,  1.00,  2.00,  0.15),   // Bolex D16
     float4( 4.00,  0.80,  1.00,  0.45),   // Sony VX1000

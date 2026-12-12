@@ -620,12 +620,11 @@ float3 GradeCompress(float3 lin)
         sigmoid(x)     = s(x) * exponential((slope * (x - xp)) / s(x)) + yp
 
     with xp = -minEV / (maxEV - minEV) and yp = midGrey^(1/slope), and s the scale that makes the curve pass through
-    both pivots.
+    both pivots. The tonescale is Sobotka's; the *inset* is Blender's, which is a different matrix - see the note on
+    the constants below.
 
-    Two honest caveats, both in the tooltip as well. The inset is derived from the documented 20% global compression
-    rather than lifted from Blender's per-channel matrices, so this is AgX's *shape*, not its shipped bit-exact
-    numbers. And the input is display-referred: the game already tone-mapped, so this is a look on top of another
-    transform, not a replacement for one.
+    One honest caveat, and it is in the tooltip as well: the input is display-referred. The game already tone-mapped,
+    so this is a look on top of another transform, not a replacement for one.
 ==============================================================================*/
 
 #define HC_AGX_MIN_EV (-10.0)
@@ -644,13 +643,17 @@ float3 GradeCompress(float3 lin)
 #define HC_AGX_SCALE_HI  0.715198286279
 #define HC_AGX_SCALE_LO (-0.565675606654)
 
-// sRGB primaries compressed 20% toward D65 and rebuilt: the reference's inset, and its inverse as the outset.
-#define HC_AGX_INSET_0 float3(0.8425278012, 0.1430337358, 0.0144384631)
-#define HC_AGX_INSET_1 float3(0.0425278012, 0.9430337358, 0.0144384631)
-#define HC_AGX_INSET_2 float3(0.0425278012, 0.1430337358, 0.8144384631)
-#define HC_AGX_OUTSET_0 float3( 1.1968402485, -0.1787921697, -0.0180480788)
-#define HC_AGX_OUTSET_1 float3(-0.0531597515,  1.0712078303, -0.0180480788)
-#define HC_AGX_OUTSET_2 float3(-0.0531597515, -0.1787921697,  1.2319519212)
+// Blender AgX's inset, isolated the way its own derivation does it (AgX/README.md: the AgX Log RGB-to-XYZ matrix
+// composed with Rec.2020's XYZ-to-RGB), and its true matrix inverse as the outset. It is *not* a plain 20 % compression
+// toward D65: the blue column weights green (0.10144) above red (0.04825), which is what takes a saturated blue toward
+// cyan-white instead of letting the Abney shift pull it to magenta. That asymmetry is the whole point of the measured
+// matrix, and the old near-symmetric one did not have it. Both row sums are 1, so white is untouched either way.
+#define HC_AGX_INSET_0 float3(0.8566300000, 0.0951200000, 0.0482500000)
+#define HC_AGX_INSET_1 float3(0.1373200000, 0.7612400000, 0.1014400000)
+#define HC_AGX_INSET_2 float3(0.1119000000, 0.0768000000, 0.8113000000)
+#define HC_AGX_OUTSET_0 float3( 1.1974367611, -0.1442596012, -0.0531771598)
+#define HC_AGX_OUTSET_1 float3(-0.1964754922,  1.3540988706, -0.1576233785)
+#define HC_AGX_OUTSET_2 float3(-0.1465596644, -0.1082856451,  1.2548453096)
 
 float GradeAgXSigmoid(float x)
 {
