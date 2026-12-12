@@ -6,7 +6,39 @@ A pass over every physical default, cross-checked against published lens tests a
 reviews, plus a set of correctness fixes that came out of the same work. The short version: **several defaults
 moved, so a saved preset will look different even though no control was renamed.** The list below says which.
 
-### Look changes - check these first
+### Check these first
+
+Six things change how a frame looks. Each is a correction with a source behind it rather than a taste change, and each
+is worth one look at before reading the table below.
+
+- **Grain, everywhere above base ISO.** Read noise is now two terms - the pixel's own, which steps once at the
+  dual-gain point, and the converter's, which shrinks as the gain rises and stops shrinking when the gain runs out at
+  ISO 6400. Every ISO above base therefore has cleaner shadows than it did, and the difference grows with ISO. The
+  column and row streaks went the other way: they used to fade as ISO rose and now grow, which is what a fixed electron
+  offset does against a signal that shrinks.
+- **Bodies render at their own resolution.** A body with fewer photosites than the frame is sampled on the photosite
+  grid and rebuilt, so 1080p behind the VX1000 holds 854 x 480 of detail and 1080p behind the D16 holds 2.36 MP of it.
+  Bodies at or above the frame's own count are untouched by this.
+- **The VX1000 is a different camera.** No column stripes (a CCD has one output amplifier, so it cannot make them), grain
+  at photosite pitch instead of a 4 px rainbow mosaic, DV 4:1:1 colour bleeding sideways while brightness stays sharp,
+  and smear re-specified in dB - at the same dial setting it is now far weaker, and past 0.9 it is weaker than any
+  published part. Amp glow is gone from it entirely.
+- **Cleaner glass everywhere.** The optics audit pulled every physical default back to its measured magnitude: veiling
+  glare 0.035 -> 0.012, lens dirt 0.25 -> 0.10, diffusion grades about 2.4x weaker, ghosts halved, and the anamorphic
+  streak off by default because a 50 mm does not have one.
+- **The Fuji is noisier, by measurement.** X-Trans green repeats every 3 px and red/blue every 6, against Bayer's 2 for
+  every channel, so its colour noise went up (1 px quantum -> 3, chroma 0.85 -> 2.1) and its dual-gain switch moved
+  from 1250 - which is an F-Log2 exposure index, not a gain step - to 500.
+- **AgX treats neon and skies differently.** The inset is now Blender's measured matrix rather than a symmetric
+  compression, so a saturated blue desaturates toward cyan-white instead of pulling toward magenta.
+
+Swapping a camera also changes more than its colour now: the shadow pedestal, the anti-aliasing filter, the delivered
+bit depth, the fixed-pattern magnitudes, the photosite count and the delivered chroma are all per body.
+
+### Every value that moved
+
+Looking one up, not checking it: this is the same set of changes as a table, with the old value beside the new one so
+that a favourite preset can be put back.
 
 | effect | control | was | now | why |
 |---|---|---|---|---|
@@ -75,8 +107,8 @@ At their defaults a frame is byte-identical to before, except for the look chang
   `ColorMatrix` is D50-relative and scaled by the as-shot neutral, neither of which ours is; and the neutral is
   recoverable from the matrix itself (`k = M * XYZ_white`), because DNG normalises the matrix to map white to `1/k`.
   Without that step the inverted matrix maps white to a colour and every comparison is meaningless - the first version
-  of this reported a 0.46 disagreement that was entirely its own bug. `_dev/tools/matrix_check.py` does the three
-  conversions, the harness runs it, and the honest gap is 0.16 rms (Sony FX3, whose S-Gamut3.Cine primaries happen to
+  of this reported a 0.46 disagreement that was entirely its own bug. A development script does the three
+  conversions and the harness runs it every time; the honest gap is 0.16 rms (Sony FX3, whose S-Gamut3.Cine primaries happen to
   sit near the measured response) to 0.31 (Fuji). That is what a gamut and a sensor response do, not an error in
   either, which is why the figures in the table did not change.
 
@@ -108,8 +140,8 @@ At their defaults a frame is byte-identical to before, except for the look chang
   shared one number that was usually chosen for one camera. Two of the six are sourced (the no-AA bodies, and the
   delivered bit depths); the other four are collected under `HC_CAM_DARK` with `[ESTIMATE]` on every row, an
   anchor where one exists - the only measured PRNU in the set is Hasselblad's 0.4 % - and the reasoning in the
-  generator next to the values. The sliders remain what a Manual body uses. The research behind it, and what is
-  still unmeasured, is in `_dev/Sensor-Parameters-To-Research.md`.
+  generator next to the values. The sliders remain what a Manual body uses. What is measured, what is a prior and
+  what the values were checked against is documented in [camera-db/README.md](camera-db/README.md).
 - **Every body was using the wrong gate when `Sensor Gate` was on From Sensor Body.** The sensor publishes an index
   for the meter to follow, and it published its *combo item* while both readers treat that value as a table *row* -
   so a Neutral body read ARRI's 28.25 x 18.17 open gate, and every millimetre figure in the lens maths was computed
@@ -283,8 +315,8 @@ At their defaults a frame is byte-identical to before, except for the look chang
 - **Depth of field: foreground blur now reaches as far as its own radius.** A defocused foreground's halo faded out
   a few pixels past its edge instead of spreading over its whole blur radius, and its own interior was only about
   3 % covered - so a foreground object looked cut out rather than blurred. Measured with
-  `_dev/tools/dof_coverage.py`, which ports the coverage maths and prints it against distance from a half-plane
-  edge: the shipped form gives 0.028 inside the foreground and 0.000 by 6 px out, the corrected form 0.785 and
+  a development script that ports the coverage maths and prints it against distance from a half-plane edge: the
+  shipped form gives 0.028 inside the foreground and 0.000 by 6 px out, the corrected form 0.785 and
   0.000 at 12 px, which is its blur radius. The cause was the area weight: a sharp tap carries `areaW = 1` whatever
   its radius, so background taps that cannot reach anywhere outvoted the foreground taps that did. Coverage is
   counted against the foreground's own disc and without that weight now, numerator and denominator over the same
