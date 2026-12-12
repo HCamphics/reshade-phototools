@@ -63,6 +63,24 @@
         "ampGlow": 0.0,
         "clipKnee": 0.35,
         "prnu": 0.3
+      },
+      "provenance": {
+        "primaries": {
+          "status": "derived",
+          "note": "Rec.709 by definition: the row with no colour twist at all."
+        },
+        "sensor.isoBase": {
+          "status": "class",
+          "note": "A stand-in: the Manual path has no camera, so 400 is the pack's own default."
+        },
+        "gate.mp": {
+          "status": "class",
+          "note": "A 24 MP full frame stand-in, not a measurement of anything."
+        },
+        "pipe.bits": {
+          "status": "unmodelled",
+          "note": "The Manual path has no delivered format, so 0 means no bit-depth model at all."
+        }
       }
     },
     {
@@ -272,9 +290,21 @@
         ]
       ],
       "calibrated": [
-        [1.464412016, -0.303669444, -0.160742572],
-        [-0.126485436, 1.430454298, -0.303968862],
-        [0.028325431, -0.479322847, 1.450997416]
+        [
+          1.464412016,
+          -0.303669444,
+          -0.160742572
+        ],
+        [
+          -0.126485436,
+          1.430454298,
+          -0.303968862
+        ],
+        [
+          0.028325431,
+          -0.479322847,
+          1.450997416
+        ]
       ],
       "look": {
         "contrast": 1.05,
@@ -466,9 +496,21 @@
         ]
       ],
       "calibrated": [
-        [1.711274000, -0.620852101, -0.090421899],
-        [-0.179672450, 1.556691838, -0.377019388],
-        [-0.022349469, -0.454564407, 1.476913876]
+        [
+          1.711274,
+          -0.620852101,
+          -0.090421899
+        ],
+        [
+          -0.17967245,
+          1.556691838,
+          -0.377019388
+        ],
+        [
+          -0.022349469,
+          -0.454564407,
+          1.476913876
+        ]
       ],
       "look": {
         "contrast": 0.95,
@@ -514,6 +556,12 @@
         "ampGlow": 0.0,
         "clipKnee": 0.4,
         "prnu": 0.2
+      },
+      "provenance": {
+        "dark.prnu": {
+          "status": "sourced",
+          "note": "The one measured anchor in the dark group: 0.4 % from a Photons to Photos heatmap row."
+        }
       }
     },
     {
@@ -534,9 +582,21 @@
         ]
       ],
       "calibrated": [
-        [1.351007333, -0.144676765, -0.206330568],
-        [-0.217448005, 1.568357108, -0.350909103],
-        [-0.024981247, -0.449978770, 1.474960017]
+        [
+          1.351007333,
+          -0.144676765,
+          -0.206330568
+        ],
+        [
+          -0.217448005,
+          1.568357108,
+          -0.350909103
+        ],
+        [
+          -0.024981247,
+          -0.44997877,
+          1.474960017
+        ]
       ],
       "look": {
         "contrast": 1.15,
@@ -582,6 +642,12 @@
         "ampGlow": 0.0,
         "clipKnee": 0.4,
         "prnu": 0.25
+      },
+      "provenance": {
+        "primaries": {
+          "status": "class",
+          "note": "F-Gamut recovered from secondary sources: the red and green primaries match ACES AP0, and the blue coordinate was truncated in the source."
+        }
       }
     },
     {
@@ -645,6 +711,16 @@
         "ampGlow": 0.1,
         "clipKnee": 0.2,
         "prnu": 0.8
+      },
+      "provenance": {
+        "primaries": {
+          "status": "class",
+          "note": "No colour space is published for the X3F pipeline, so the matrix is the identity - a decision that the body carries no gamut twist, not a derivation."
+        },
+        "cfa.quantum": {
+          "status": "derived",
+          "note": "No colour filter array: the layer stack samples all three colours at the same coordinate, so there is nothing for colour noise to correlate over."
+        }
       }
     },
     {
@@ -708,6 +784,12 @@
         "ampGlow": 0.1,
         "clipKnee": 0.2,
         "prnu": 0.8
+      },
+      "provenance": {
+        "fpn": {
+          "status": "derived",
+          "note": "A CCD: one output amplifier, so no column or row offset can exist. Zero by derivation rather than by prior."
+        }
       }
     },
     {
@@ -771,6 +853,20 @@
         "ampGlow": 0.0,
         "clipKnee": 0.25,
         "prnu": 0.3
+      },
+      "provenance": {
+        "fpn": {
+          "status": "derived",
+          "note": "A 3CCD: one amplifier per die, so no column or row offset can exist. Zero by derivation."
+        },
+        "cfa.quantum": {
+          "status": "derived",
+          "note": "Three sensors behind a dichroic prism: each colour samples every coordinate, so no demosaic and nothing for colour noise to correlate over."
+        },
+        "deliver.chromaSub": {
+          "status": "sourced",
+          "note": "DV is 4:1:1 by standard - not derived from the 8-bit depth, which would give 2."
+        }
       }
     },
     {
@@ -854,9 +950,21 @@
         ]
       ],
       "calibrated": [
-        [1.721922952, -0.575740468, -0.146182485],
-        [-0.180416198, 1.571433555, -0.391017356],
-        [-0.031252745, -0.486890935, 1.518143680]
+        [
+          1.721922952,
+          -0.575740468,
+          -0.146182485
+        ],
+        [
+          -0.180416198,
+          1.571433555,
+          -0.391017356
+        ],
+        [
+          -0.031252745,
+          -0.486890935,
+          1.51814368
+        ]
       ],
       "look": {
         "contrast": 1.08,
@@ -1176,49 +1284,97 @@
     2
   ],
   "parameters": {
-    "matrix": {
+    "primaries": {
       "status": "derived",
-      "note": "From published primaries; checked against a published matrix where one exists."
+      "note": "From the primary chromaticities the manufacturer publishes, composed into Rec.709 and checked against a published matrix where one exists (ARRI, Hasselblad, both S-Gamut3.Cine rows, VX1000 SMPTE-C) and against Adobe's measured ColorMatrix where rawspeed carries one."
     },
     "look": {
       "status": "class",
-      "note": "A body of that class, not a measured curve."
+      "note": "A body of that class, not a measured curve. No manufacturer publishes contrast/toe/shoulder/saturation scalars - their display transforms are LUTs or multi-exposure operators, not four numbers."
     },
-    "sensor": {
-      "status": "mixed",
-      "note": "ISOs published; read noise and full well class-typical."
+    "sensor.isoBase": {
+      "status": "sourced",
+      "note": "Published base ISO per body."
     },
-    "cfa": {
+    "sensor.switchIso": {
+      "status": "sourced",
+      "note": "Dual-conversion-gain switch, where the body has one. The X-H2S figure was corrected from 1250 to 500 against its measured noise profile; 1250 is that camera's F-Log2 exposure index."
+    },
+    "sensor.readE": {
       "status": "class",
-      "note": "Type is real (a Foveon is not a Bayer; a 3CCD is three sensors behind a dichroic prism and has no demosaic step at all); the scales are class-typical."
+      "note": "Read noise at base ISO. The *shape* against ISO is measured and fitted from darktable's profiles; the per-body magnitude is a prior."
     },
-    "gate": {
-      "status": "mixed",
-      "note": "Gate, pitch and the delivered photosite count are manufacturer spec; crosstalk is class-typical. `mp` is what the frame's pixel grid is derived from, so it is the authority where the pitch describes a die rather than a readout (the D16 reads a window of its own rectangle)."
+    "sensor.fullWell": {
+      "status": "class",
+      "note": "Class-typical full well. Only the D16 has a part number (KAI-02150) to check it against."
+    },
+    "cfa.type": {
+      "status": "sourced",
+      "note": "The colour filter array is a published property of the sensor - a 3CCD is not a Bayer and a Foveon is neither."
+    },
+    "cfa.chroma": {
+      "status": "class",
+      "note": "How much noisier red and blue are than green. Class-typical, and the value the noise model multiplies their sigma by."
+    },
+    "cfa.quantum": {
+      "status": "class",
+      "note": "Spatial correlation length of colour noise, in photosites. Class-typical, except where the architecture decides it: no colour filter array means 1, which the shader forces anyway."
+    },
+    "cfa.sharpen": {
+      "status": "class",
+      "note": "ISP edge enhancement. Nobody publishes a detail-circuit gain; the camcorder and C300 figures are what those bodies are recognised by rather than measurements."
+    },
+    "gate.w": {
+      "status": "sourced",
+      "note": "Gate width in millimetres, from the manufacturer specification."
+    },
+    "gate.h": {
+      "status": "sourced",
+      "note": "Gate height in millimetres, from the manufacturer specification."
+    },
+    "gate.pitchUm": {
+      "status": "sourced",
+      "note": "Photosite pitch in micrometres, from the manufacturer specification."
+    },
+    "gate.mp": {
+      "status": "derived",
+      "note": "Delivered photosites: from the published raster where one exists (four bodies are checked exactly against theirs), and from gate over pitch otherwise, which assumes the raster fills the gate."
+    },
+    "gate.crosstalk": {
+      "status": "class",
+      "note": "Colour crosstalk. No FSI or large-pitch BSI part publishes a figure; the phone's 16.1-16.3 % is intra-pixel PDAF crosstalk, not inter-colour, and using it here would be a category error."
     },
     "fpn": {
       "status": "class",
-      "note": "Column and row offsets are a property of column-parallel readout, so a CCD with a single output amplifier has none at all (both CCD bodies are 0) and a CMOS sensor's is largely cancelled by correlated double sampling; what is left is class-typical."
+      "note": "Fixed-pattern magnitudes. Zero by derivation on a CCD, which has no column electronics to leave an offset - the shader and the harness both refuse a CCD body with a figure, and the per-body overrides say so."
     },
     "pipe.olpf": {
-      "status": "sourced-presence",
-      "note": "Presence is published, strength never is - but one value serves every body that has a filter, because an OLPF is specified in pixels: the birefringent plate is cut so its split nulls the MTF at the sensor Nyquist (US5477381), which is one pixel on any pitch. What varies is presence (sourced) and how many plates the stack carries (unpublished). A known-absent body is 0; an unresearched one falls back to the slider."
+      "status": "presence",
+      "note": "Whether the body has an anti-aliasing filter is published; the strength never is, and one value is right for every body that has one because the plate is cut to null MTF at Nyquist, in pixels."
     },
     "pipe.bits": {
       "status": "sourced",
-      "note": "Delivered format depth, which is what the shader models. The C300 is why: high-bit ADC, 8-bit recording."
+      "note": "Delivered bit depth, from the format specification - which is what the shader models, not the converter's."
     },
-    "readout": {
+    "deliver.chromaSub": {
+      "status": "derived",
+      "note": "Follows the delivered bit depth, because both describe one pipeline: 12 bits or more is a RAW or intra format with no chroma subsampling, 10 or fewer is a video codec. DV is the exception and is sourced: 4:1:1 by standard."
+    },
+    "deliver.dctBlock": {
       "status": "sourced",
-      "note": "CCD or CMOS, per body. A CCD shifts charge through one output amplifier and one off-chip ADC; a CMOS sensor reads a column at a time. It decides whether column fixed pattern can exist at all, and the two CCD bodies consequently carry 0."
-    },
-    "deliver": {
-      "status": "mixed",
-      "note": "Chroma subsampling and transform block of the delivered format, and it follows the *bit depth* because both describe the same pipeline: a row delivering 12 bits or more (or 0, meaning unmodelled) is ARRIRAW, X-OCN, REDCODE, BRAW, RAF, 3FR or CinemaDNG, where colour is not subsampled at all, while every row at 10 bits or fewer is a video codec and every one of those in this table is 4:2:2 or 4:1:1 - XAVC S-I/HS, Panasonic's internal 10-bit, the phone's 10-bit video, the C300's 8-bit MPEG-2, DV. Fuji is the case that makes the rule worth stating: its 14-bit row is the RAF stills path, so it keeps full colour even though the same camera delivers 4:2:2 video. 4:2:0 is not modelled (no vertical half), so a 4:2:0 delivery takes the horizontal 2."
+      "note": "8 for DV and MPEG-2, from the standards. Zero elsewhere means \"not modelled\", not \"none\" - a body whose codec has a transform but whose blocks are not simulated still reads 0."
     },
     "dark": {
       "status": "estimate",
-      "note": "Nothing here is published *for a camera body*. What is published is per bare part under EMVA 1288: PRNU as Sg, a spatial standard deviation, 0.13-1.6 % across the parts surveyed; DSNU 0.2-22 e-; dark current 0.6 e/pix/s on a scientific CCD and 15.8 e/s on a lab CMOS, both at 25 C, doubling every 4.7-6.3 C. The scale is calibrated against those bands - PRNU 0.2-0.8 maps to 0.4-1.6 %, the measured span - but the per-body figures remain class priors. Highlight knee is published by nobody: no camcorder knee table or headroom-above-grey figure exists in the corpus, so clipKnee is an estimate the label has to carry alone."
+      "note": "Nobody publishes any of it for a camera body. What is measured is per bare part under EMVA 1288 - PRNU 0.13-1.6 %, DSNU 0.2-22 e-, dark current 0.6-16 e/pix/s at 25 C - and the scale here is calibrated against those bands, but every per-body figure is a class prior."
+    },
+    "readout": {
+      "status": "sourced",
+      "note": "CCD or CMOS, from the sensor description. It decides what the body can physically produce, which is why it is a field and not a comment."
+    },
+    "calibrated": {
+      "status": "sourced",
+      "note": "Adobe's measured DNG ColorMatrix for the body, via rawspeed, converted into this convention with the two corrections matrix_check.py documents."
     }
   },
   "sources": {

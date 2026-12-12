@@ -17,15 +17,32 @@ fails on drift - so there is exactly one place to change a figure, which is the 
 
 ## What is measured and what is not
 
-Every parameter carries a `status` and a note in the `parameters` block, and the notes are not decoration:
+Provenance is recorded **per field**, not per group, because a body's gate is a manufacturer specification and its tone
+curve is a class prior - one status for the pair would hide the only thing worth knowing. The `parameters` block holds a
+status and a note for every field prefix; a body's own `provenance` block holds the exceptions, which are exactly the
+fields somebody bothered to find out.
 
 | status | meaning |
 |---|---|
 | `sourced` | a manufacturer or standards document states it |
-| `derived` | computed from something sourced (the colour matrices, from primaries) |
-| `sourced-presence` | whether a feature exists is published; the value is not (the anti-aliasing filter flag) |
-| `mixed` | some bodies sourced, some class priors, and each entry says which |
-| `class` / `estimate` | nobody publishes it, and the note says what prior it came from |
+| `derived` | computed from something sourced - the matrices from primaries, the photosite count from a raster, chroma subsampling from the delivered bit depth |
+| `presence` | whether a feature exists is published; the value is not (the anti-aliasing filter) |
+| `class` | a prior for that class of sensor |
+| `estimate` | nobody publishes it at all, and the note says what it rests on |
+| `unmodelled` | the field exists but no claim is made |
+
+Three rules are enforced rather than described, because each of them was a real error once:
+
+- a CCD body cannot carry column or row fixed pattern - one output amplifier means no column electronics to leave an
+  offset - so its `fpn` must be `derived` and the value 0;
+- a sensor with no colour filter array has nothing for colour noise to correlate over, so its `cfa.quantum` must be
+  `derived`;
+- a subsampled delivery follows its bit depth, so `deliver.chromaSub` cannot be a prior on a body whose depth is known.
+
+```bash
+python3 _dev/tools/camera_db.py --check-provenance   # every field classified, and none guessed that is decided
+python3 _dev/tools/camera_db.py gaps                 # the same thing, per field, with the exceptions and their reasons
+```
 
 The honest summary of the current state:
 

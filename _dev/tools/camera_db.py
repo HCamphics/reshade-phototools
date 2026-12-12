@@ -58,18 +58,126 @@ def show(db, name):
     return 1
 
 
+STATUSES = ('sourced', 'derived', 'presence', 'class', 'estimate', 'unmodelled')
+
+# Fields that are not measurements of anything and so carry no provenance of their own.
+SKIP = ('name', 'provenance')
+
+
+def flat_fields(body, prefix=''):
+    """Every leaf field of a body as 'group.field' -> value, so provenance can be resolved per field."""
+    out = {}
+    for k, v in body.items():
+        if k in SKIP:
+            continue
+        key = prefix + k
+        if isinstance(v, dict):
+            out.update(flat_fields(v, key + '.'))
+        elif isinstance(v, list):
+            out[key] = v
+        else:
+            out[key] = v
+    return out
+
+
+def resolve(db, body, field):
+    """(status, note, scope) for one field: the body's own override first, then the field's default.
+
+    Both are matched by *prefix*, longest first, so a body can override `fpn` (the architecture decides both strips)
+    or `fpn.row` alone, and a default on `pipe.olpf` covers `pipe.olpfKnown` without a second entry.
+    """
+    best = None
+    for key, entry in body.get('provenance', {}).items():
+        if field.startswith(key) and (best is None or len(key) > len(best[0])):
+            best = (key, entry)
+    if best:
+        return best[1]['status'], best[1]['note'], 'override'
+
+    best = None
+    for key, entry in db['parameters'].items():
+        if field.startswith(key) and (best is None or len(key) > len(best[0])):
+            best = (key, entry)
+    if best is None:
+        return None, None, None
+    return best[1]['status'], best[1]['note'], best[0]
+
+
+def check_provenance(db):
+    """Every field has a status, every override points at a field that exists, and no field is guessed when the
+    architecture or another field already decides it."""
+    fails = []
+
+    for b in db['bodies']:
+        name = b['name']
+        fields = flat_fields(b)
+        for f in fields:
+            status, note, scope = resolve(db, b, f)
+            if status is None:
+                fails.append('%s: %s has no provenance' % (name, f))
+            elif status not in STATUSES:
+                fails.append('%s: %s has status %r' % (name, f, status))
+            elif status in ('class', 'estimate') and not (note or '').strip():
+                fails.append('%s: %s is a prior with no note' % (name, f))
+        for f in b.get('provenance', {}):
+            if not any(g.startswith(f) for g in fields):
+                fails.append('%s: provenance names %r, which is not a field or a prefix of one' % (name, f))
+
+        # The architectural rules. Each of these was a real error once, so each is a failure rather than a warning.
+        if b['readout'] == 'CCD' and resolve(db, b, 'fpn.column')[0] != 'derived':
+            fails.append('%s: a CCD cannot carry column fixed pattern, but fpn is %r' % (name, resolve(db, b, 'fpn.column')[0]))
+        if b['readout'] == 'CMOS' and resolve(db, b, 'fpn.column')[0] == 'derived':
+            fails.append("%s: a CMOS body's fixed pattern is a class prior, not a derivation" % name)
+        if b['cfa']['type'] in ('FOVEON', '3CCD') and resolve(db, b, 'cfa.quantum')[0] != 'derived':
+            fails.append('%s: no colour filter array means no demosaic quantum to guess' % name)
+        if b['pipe']['bitsKnown'] and resolve(db, b, 'deliver.chromaSub')[0] not in ('derived', 'sourced'):
+            fails.append('%s: the delivery follows its bit depth, so chromaSub cannot be a prior' % name)
+
+    for f in fails:
+        print('  ' + f)
+    print('provenance: %s' % ('every field accounted for' if not fails else '%d problems' % len(fails)))
+    return 0 if not fails else 1
+
+
+def prefix_for(db, field):
+    """The `parameters` key a field falls under: the longest matching prefix."""
+    best = None
+    for key in db['parameters']:
+        if field.startswith(key) and (best is None or len(key) > len(best)):
+            best = key
+    return best
+
+
 def gaps(db):
-    print('What is not measured, by parameter. "class" means a body of that class rather than a sample of that body;')
-    print('"estimate" means no source exists at all and the value says so in the header.\n')
-    for k, v in sorted(db['parameters'].items(), key=lambda kv: kv[1]['status']):
-        print('%-16s %-18s %s' % (k, v['status'], v['note']))
+    """Field by field: what is measured, what is a prior, and which bodies differ from their field's default."""
+    print('Field-level provenance. "class" is a body of that class rather than a sample of that body;')
+    print('"estimate" means no source exists at all and the table says so.')
     print()
-    unknown = [(b['name'], f) for b in db['bodies']
-               for f, known in (('olpf', b['pipe']['olpfKnown']), ('bits', b['pipe']['bitsKnown'])) if not known]
-    if unknown:
-        print('Falls back to the slider:')
-        for n, f in unknown:
-            print('  %-15s %s' % (n, f))
+
+    print('%-22s %-11s %s' % ('field', 'default', 'bodies that differ'))
+    for key, entry in db['parameters'].items():
+        odd = set()
+        for b in db['bodies']:
+            for f in flat_fields(b):
+                if prefix_for(db, f) != key:
+                    continue
+                status, _, scope = resolve(db, b, f)
+                if scope == 'override' and status != entry['status']:
+                    odd.add('%s.%s:%s' % (b['name'], f, status))
+        shown = ', '.join(sorted(odd))
+        print('%-22s %-11s %s' % (key, entry['status'], shown if len(shown) <= 70 else shown[:67] + '...'))
+
+    print()
+    print('Exceptions, with the reason each body differs from its field default:')
+    for b in db['bodies']:
+        for f, ov in sorted(b.get('provenance', {}).items()):
+            print('  %-15s %-22s %-10s %s' % (b['name'], f, ov['status'], ov['note'][:70]))
+
+    print()
+    print('Unresearched, falls back to a slider: %s' % ', '.join(
+        '%s %s' % (b['name'], f) for b in db['bodies']
+        for f, known in (('olpf', b['pipe']['olpfKnown']), ('bits', b['pipe']['bitsKnown'])) if not known))
+    print('A CCD cannot carry column pattern, a sensor with no CFA cannot have a demosaic quantum, and a')
+    print('subsampled delivery follows its bit depth - check_provenance() refuses all three.')
 
 
 def check_lenses(db):
@@ -113,6 +221,8 @@ def main(argv):
     db = load()
     if '--check-lenses' in argv:
         return check_lenses(db)
+    if '--check-provenance' in argv:
+        return check_provenance(db)
     cmd = [a for a in argv if not a.startswith('-')]
     if not cmd:
         summary(db)

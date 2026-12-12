@@ -710,6 +710,41 @@ def test_camera_link():
             check('the lens tables match the camera database', r.returncode == 0,
                   (r.stdout + r.stderr).strip()[:160])
 
+            # Provenance is per field now, so "which of these numbers did somebody actually find out" is a question
+            # the database can answer. The tool enforces three things: every field resolves to a status, an override
+            # names a field that exists, and nothing is a guess that the architecture already decides.
+            r = subprocess.run([sys.executable, str(REPO / '_dev' / 'tools' / 'camera_db.py'),
+                                '--check-provenance'], capture_output=True, text=True)
+            check('every camera field carries a provenance', r.returncode == 0,
+                  (r.stdout + r.stderr).strip()[-160:])
+
+            # ...and the checker has to be able to fail, or the line above is decoration. Two ways: a CCD body whose
+            # fixed pattern is a prior, and a field that no prefix covers.
+            import copy as _copy
+            import contextlib as _ctx
+            import io as _io
+            _tools = str(REPO / '_dev' / 'tools')
+            if _tools not in sys.path:
+                sys.path.insert(0, _tools)
+            import camera_db as _cdb
+            _quiet = _io.StringIO()
+
+            _broken = _copy.deepcopy(_db)
+            for _b in _broken['bodies']:
+                if _b['readout'] == 'CCD' and _b['name'] == 'Bolex D16':
+                    _b['provenance']['fpn'] = {'status': 'class', 'note': 'deliberately wrong for this test'}
+            with _ctx.redirect_stdout(_quiet):
+                _rc = _cdb.check_provenance(_broken)
+            check('the provenance check refuses a CCD with a guessed fixed pattern', _rc != 0,
+                  _quiet.getvalue().strip()[:120])
+
+            _broken2 = _copy.deepcopy(_db)
+            _broken2['bodies'][0]['gate']['brandNewField'] = 1.0
+            with _ctx.redirect_stdout(_quiet):
+                _rc2 = _cdb.check_provenance(_broken2)
+            check('the provenance check catches a field nobody classified', _rc2 != 0,
+                  _quiet.getvalue().strip()[:120])
+
         gen = REPO / '_dev' / 'tools' / 'gen_camera_profiles.py'
         if gen.is_file():
             r = subprocess.run([sys.executable, str(gen), '--check'],
