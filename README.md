@@ -38,9 +38,9 @@ kindest of regards to them.
 
 ## Planned
 
-- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB or HDR10 buffer is each
-  handled in its own encoding. Two gaps remain: Rec.2020 primaries are still fed through Rec.709 matrices under
-  PQ, and there is no HLG path. Both want tuning on an actual HDR display, which needs the hardware first.
+- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB, HDR10 or HLG buffer is each
+  handled in its own encoding. One gap remains: Rec.2020 primaries are still fed through Rec.709 matrices under
+  PQ. It wants tuning on an actual HDR display, which needs the hardware first.
 - **A finished add-on helper.** `addon/` exists and drives a set of lens controls; user-made lens presets are still
   to do.
 
@@ -152,4 +152,3 @@ generated code.
 ## Credits
 
 Every reference this project used is listed in [CREDITS.md](CREDITS.md).
-
