@@ -2704,7 +2704,7 @@ def test_lens_filters():
     # IR leak is measured on the light that arrived, not on what got through: the dye does not absorb it, and
     # that is exactly why a 10-stop non-IRND goes red. The report's version used the attenuated value, which
     # makes the artifact vanish at the one density where it is famous.
-    check('the IR leak uses the incoming light', 'dot(lin, LUMA) * leak' in fx)
+    check('the IR leak uses the incoming light', 'dot(lin, LUMA) * IrLeak(NdStops, T.g)' in fx)
 
     # The variable ND is defined by what it does *not* do: nothing at the center, where the ray crosses both
     # polarizers straight on; nothing below the density where crossed axes start to matter; and more of it as
@@ -2758,9 +2758,16 @@ def test_lens_filters():
     check('the clear and the reflective filters absorb nothing',
           traits[0][0] == 0.0 and traits[0][1] == 0.0 and traits[2][0] == 0.0 and traits[2][1] == 0.0,
           str([(t[0], t[1]) for t in traits]))
-    check('both black filters keep the near octave and eat the far one',
-          all(0.0 < t[0] < t[1] and t[1] > 0.5 for t in (traits[1], traits[3])),
+    # Absorption still rises with distance for both black filters, but the far octave is moderated rather than
+    # destroyed: Coppens & Franssen measured Black Pro-Mist itself following the same theta^-2.12 straylight law, so a
+    # 0.95 far absorption - which left a seventeenth of the tail - contradicted the source it was supposed to encode.
+    check('both black filters absorb the far octave more than the near one',
+          all(0.0 < t[0] < t[1] for t in (traits[1], traits[3])),
           '%s / %s' % (traits[1], traits[3]))
+    check('black pro-mist keeps most of the measured far tail',
+          0.30 <= traits[1][1] <= 0.70, '%.2f' % traits[1][1])
+    check('black diffusion fx still removes almost all of the tail',
+          traits[3][1] > 0.90, '%.2f' % traits[3][1])
     # The reason the four are tellable apart at all: Black Pro-Mist keeps a halo ring where Black Diffusion FX
     # keeps nothing. A model that ate the whole tail for both collapses two products into one - which is exactly
     # what the first attempt at this did, and why the pair is pinned rather than each row on its own.
@@ -2784,12 +2791,17 @@ def test_lens_filters():
         return (w[2] * (1.0 - t[0]) + w[3] * (1.0 - t[1])) / sum(w)
 
     shares = [tail_share(m) for m in range(len(weights))]
-    check('pro-mist carries the most tail light of the four', shares[0] == max(shares),
-          str(['%.3f' % s for s in shares]))
-    check('black diffusion fx carries the least', shares[3] == min(shares),
-          str(['%.3f' % s for s in shares]))
+    # Ultra Con is the widest by design - ambient light at wide angles with no highlight halo - and Soft/FX the
+    # narrowest, since surface lenslets have nothing beyond the core. Inside the neutral mists the ordering is what it
+    # was, and Warm Pro-Mist is deliberately Pro-Mist's own shape with a dye in it, so its share must match exactly.
+    check('ultra con carries the most tail light', shares[6] == max(shares), str(['%.3f' % s for s in shares]))
+    check('soft/fx carries the least', shares[5] == min(shares), str(['%.3f' % s for s in shares]))
     check('glimmerglass puts less light in the tail than pro-mist', shares[2] < shares[0],
           '%.3f vs %.3f' % (shares[2], shares[0]))
+    check('warm pro-mist is pro-mist with a dye in it', abs(shares[4] - shares[0]) < 1e-9,
+          'the warmth must not change where the light goes')
+    check('black glimmerglass eats more of the tail than glimmerglass', shares[7] < shares[2],
+          '%.3f vs %.3f' % (shares[7], shares[2]))
 
     # ExpandSDR and CompressSDR are a pair: the field is given headroom before it is scattered and pulled back after, so
     # any mismatch is a brightness change on a flat surface. The old pair cost flat white a tenth of its brightness once
@@ -2858,12 +2870,100 @@ def test_lens_filters():
           'gauss[x] * gauss[y]' in fx,
           'a box downsample leaves the level at full texel bandwidth, which the reconstruction then shows')
 
-    # The tail of a real Pro-Mist is slightly warm while the core stays neutral: beads and flecks scatter the long end of
-    # the spectrum a little less. Normalised to unit luma so the tint moves colour rather than exposure, and applied to
-    # the tail terms only - tinting the core would tint the whole frame on a flat surface.
-    check('the scattered tail carries the warmth and the core does not',
-          'float3(1.04, 1.00, 0.94)' in fx and 'core + kTailTint * (kn * near + kf * far)' in fx,
-          'the tail is achromatic again, or the tint has spread to the core')
+    # Every float4 diffusion table is indexed by DiffMode - 1, so a mode added to one table and forgotten in another
+    # fails silently as the previous mode's row. Count the rows in all four before any new mode is added.
+    _modes = int(re.search(r'#define DIFF_MODES\s+(\d+)', fx).group(1))
+    def _rows(name):
+        blk = re.search(r'static const float4 ' + name + r'\[DIFF_MODES\]\s*=\s*\{(.*?)\n\};', fx, re.S)
+        return [tuple(float(v) for v in r.split(',')) for r in re.findall(r'float4\(([^)]*)\)', blk.group(1))]
+    for _name in ('DIFF_WEIGHT', 'DIFF_TRAIT', 'DIFF_TINT_NEAR', 'DIFF_TINT_FAR'):
+        _n = len(_rows(_name))
+        check('%s has one row per mode' % _name, _n == _modes, '%d rows against DIFF_MODES %d' % (_n, _modes))
+
+    # Neutral diffusion carries no tint: multi-wavelength bench data (468/550/650 nm) shows Black Pro-Mist scatter
+    # independent of wavelength, because clear beads and carbon specks are macroscopic - Mie/geometric, not Rayleigh.
+    # The amber tail the shader used to carry on every mode was an unverified fiction.
+    _near, _far = _rows('DIFF_TINT_NEAR'), _rows('DIFF_TINT_FAR')
+    check('neutral diffusion carries no tint',
+          all(abs(c - 1.0) < 1e-6 for r in (_near[0], _near[1], _near[3], _far[0], _far[1], _far[3]) for c in r[:3]),
+          'the 468-650 nm data says a neutral filter scatters achromatically')
+    check('glimmerglass keeps its faint cool cast',
+          _far[2][2] > _far[2][0] and abs(sum(_far[2][:3]) - 3.0) < 0.06, str(_far[2]))
+    check('the tint cannot tint a flat wall',
+          'const float3 den = (w.x + w.y).xxx' in fx and 'tf * (w.w * kf + t.w * kf)' in fx,
+          'a tinted numerator over a scalar denominator shifts flat white per channel')
+
+    # The combo order is the table order: a mode appended to the combo but not the tables (or the reverse) indexes the
+    # wrong row silently. Pin the count against the combo string itself.
+    _combo = re.search(r'uniform int DiffMode <.*?ui_items = "([^"]*)"', fx, re.S).group(1)
+    _items = [x for x in _combo.split(chr(92) + '0') if x != '']
+    check('the diffusion combo has one item per mode plus Off',
+          len(_items) == _modes + 1, '%d items against DIFF_MODES %d' % (len(_items), _modes))
+
+    # Protocol check 1, in the form a source harness can verify: with every octave carrying the same value V the
+    # recombine has to return V exactly, per channel. That is the whole reason the denominator is a vector - a tinted
+    # numerator over a scalar denominator returns V tinted, an exposure change wearing a filter's name.
+    _flat_worst = 0.0
+    for _m in range(_modes):
+        _w, _tr = weights[_m], traits[_m]
+        _kn, _kf = 1.0 - _tr[0], 1.0 - _tr[1]
+        _wf = _tr[3]
+        for _V in (0.0, 0.18, 0.5, 1.0, 4.0):
+            for _c in range(3):
+                _num = (_V * (_w[0] + _w[1]) + _near[_m][_c] * (_V * _w[2] * _kn)
+                        + _far[_m][_c] * (_V * _w[3] * _kf + _V * _wf * _kf))
+                _den = ((_w[0] + _w[1]) + _near[_m][_c] * (_w[2] * _kn)
+                        + _far[_m][_c] * (_w[3] * _kf + _wf * _kf))
+                _flat_worst = max(_flat_worst, abs(_num / max(_den, 1e-5) - _V))
+    check('a flat field survives the recombine in every mode, per channel', _flat_worst < 1e-9,
+          'worst drift %.2e' % _flat_worst)
+
+    # Protocol check 7: the far-tail weight is the integral of the measured 1/theta^2.12 law over the band the four
+    # octaves miss, so it can be recomputed rather than trusted. Band energy goes as r^(2+b).
+    _b = -2.12
+    _e = 2.0 + _b
+    _core = (40.0 ** _e - 2.0 ** _e) / _e
+    _tail = (400.0 ** _e - 40.0 ** _e) / _e
+    _wfar_derived = 1.90 * _tail / _core
+    check('the far-tail weight is the integrated straylight law, not a taste',
+          abs(_wfar_derived - traits[0][3]) < 0.01 and abs(traits[1][3] - traits[0][3]) < 1e-9,
+          'derived %.4f, shader %.3f' % (_wfar_derived, traits[0][3]))
+    check('the tail scales with focal length and frame height',
+          '(HCCam_FocalMm() / 50.0) * ((float)BUFFER_HEIGHT / 1080.0)' in fx,
+          'a fixed pixel stride would not hold its angle across lenses or resolutions')
+
+
+    # ---------------------------------------------------------------- the glass state, across effects
+
+    # The veil a front filter already adds is published as a 2 x 1 texel and read by the glow effects, because Performance
+    # Mode bakes uniforms per effect and a uniform could never carry another effect's state. The contract has four parts,
+    # and each one fails silently if it breaks: the declaration, the stamp check, the publish before the early return, and
+    # the consumers actually reading it.
+    cam = find_shader('HC_Camera.fxh').read_text(encoding='utf-8')
+    check('the glass state is declared once, in the header',
+          'texture HC_FilterState { Width = 2; Height = 1; Format = RGBA32F; }' in cam
+          and cam.count('texture HC_FilterState') == 1)
+    check('the glass reader checks the stamp',
+          '(HC_FRAMECOUNT - stamp) & HC_FILTER_STAMP_MASK' in cam and 'float HCFilterVeil()' in cam)
+    check('the glass reader reports no glass rather than a stale one',
+          '(age <= 1u) ? saturate(s.z) : 0.0' in cam, 'a stale stamp must attenuate nothing')
+    _pub = fx.index('tex2Dstore(stHC_FilterState')
+    _early = fx.index('if (!ScatterActive())')
+    check('the glass is published before the pass can return early',
+          _pub < _early, 'a frame with the filter off must publish zeroes, not leave the last veil in place')
+
+    bloom = find_shader('HC_FFTBloom_Common.fxh').read_text(encoding='utf-8')
+    check('the blooms back their veil off behind front glass',
+          'float VeilWithGlass()' in bloom and 'HCFilterVeil()' in bloom
+          and 'GlareAt(uv) * VeilWithGlass()' in bloom,
+          'two veils at full strength read as two fogs')
+    for name, what in (('HC_Halation.fx', 'HaloTint * Amount * glassTail'),
+                       ('HC_LensCoating.fx', '* Amount * glassStack')):
+        src = find_shader(name).read_text(encoding='utf-8')
+        check('%s backs off behind front glass' % name, what in src and 'HCFilterVeil()' in src)
+    check('the far field is restored beyond the widest octave',
+          '0.64 * ringA + 0.42 * ringD' in fx and '2.75 * farScale' in fx and '4.75 * farScale' in fx,
+          '40 px is half a degree at 1080p; without the wide taps the measured tail is truncated')
 
     check('the grade ladder rises',
           all(grades[i] < grades[i + 1] for i in range(len(grades) - 1)), str(grades))
@@ -2944,11 +3044,29 @@ def test_lens_filters():
         for b in range(a + 1, len(outs)):
             d = sorted(abs(outs[a][i] - outs[b][i]) * 255 for i in range(MIRW * MIRH))
             pairs.append((sum(d) / len(d), d[int(0.99 * len(d))], a, b))
+    # The mirror renders luminance only, and Warm Pro-Mist is deliberately luminance-identical to Pro-Mist - the pair is
+    # meant to differ in tint, not in shape. So a pair has to differ in one or the other, and there must be exactly one
+    # pair that differs only in tint, or a mode has been duplicated by accident.
+    _tfar_txt = fx[fx.index('static const float4 DIFF_TINT_FAR'):]
+    _tfar_txt = _tfar_txt[:_tfar_txt.index('};')]
+    _tfar = []
+    for _line in _tfar_txt.splitlines():
+        if 'float4(' in _line:
+            _vals = _line.split('float4(')[1].split(')')[0].split(',')
+            _tfar.append(tuple(float(v) for v in _vals))
+    def _tint_delta(a, b):
+        return max(abs(_tfar[a][c] - _tfar[b][c]) for c in range(3))
     mean_worst = min(pairs, key=lambda p: p[0])
     p99_worst = min(pairs, key=lambda p: p[1])
-    check('every pair of modes is a different picture', mean_worst[0] >= 0.5,
+    luma_same = [p for p in pairs if p[0] < 0.5]
+    check('the only luminance-identical pair is pro-mist and warm pro-mist',
+          len(luma_same) == 1 and luma_same[0][2] == 0 and luma_same[0][3] == 4,
+          str([(p[2], p[3]) for p in luma_same]))
+    check('every pair of modes differs in shape or in tint',
+          all(p[0] >= 0.5 or _tint_delta(p[2], p[3]) >= 0.02 for p in pairs),
           'closest pair %d/%d at %.2f display levels' % (mean_worst[2], mean_worst[3], mean_worst[0]))
-    check('... and differs where the eye looks, not only on average', p99_worst[1] >= 4.0,
+    check('... and differs where the eye looks, not only on average',
+          all(p[1] >= 4.0 or _tint_delta(p[2], p[3]) >= 0.02 for p in pairs),
           'closest pair %d/%d p99 %.2f' % (p99_worst[2], p99_worst[3], p99_worst[1]))
 
     # The ordering the research gives for the real glass - Black Pro-Mist halates most, Glimmerglass less, Black
@@ -2962,7 +3080,7 @@ def test_lens_filters():
         halo.append((mir_srgb(mir_base[i] + (f[i] - mir_base[i]) * a) - mir_srgb(mir_base[i])) * 255)
     check('the halo ordering is the one the research describes',
           halo[0] > halo[1] > halo[2] and halo[2] > 2.0 * halo[3],
-          'pro-mist %+.3f, black pm %+.3f, glimmerglass %+.3f, black dfx %+.3f' % tuple(halo))
+          'pro-mist %+.3f, black pm %+.3f, glimmerglass %+.3f, black dfx %+.3f' % tuple(halo[:4]))
 
     def mir_mean_delta(m):
         return sum(abs(outs[m][i] - ref[i]) * 255 for i in range(MIRW * MIRH)) / (MIRW * MIRH)
@@ -3012,8 +3130,16 @@ def test_lens_filters():
 
     # The two things a reviewer had to find that this section should have: the octave chain only runs when its
     # result is used, and the child-to-parent tap positions are exact even when the parent is an odd size.
+    # The window is 420 characters rather than 200 because the first octave now publishes the glass state before its
+    # own gate, which is deliberate: the publish has to happen on frames where the chain does nothing.
+    # Line-based rather than character-based, because the first octave publishes the glass state before its own
+    # gate - deliberately, since the publish has to happen on frames where the chain does nothing - and a
+    # character window just measures how long that comment is.
+    def _gate_in_head(n):
+        body = fx.split('void Scatter%dCS' % n)[1]
+        return 'if (!ScatterActive())' in '\n'.join(body.splitlines()[:16])
     check('the octave chain has its own gate', 'bool ScatterActive()' in fx
-          and all('if (!ScatterActive())' in fx.split('void Scatter%dCS' % n)[1][:200] for n in range(4)))
+          and all(_gate_in_head(n) for n in range(4)))
     # Only the 2x first octave uses the exact child-to-parent mapping; the wider steps are not 2x ratios, so they sample
     # at the child centre and average with a tent sized to the footprint. Both facts are checked, because either one
     # alone would let the other drift back.
@@ -3041,17 +3167,68 @@ def test_lens_filters():
     check('the scatter views run the chain even with the mode off',
           'DebugView == 1 || DebugView == 2' in fx, 'ScatterActive lost its debug clause, or its indices are off by one')
 
-    # Narrow-band (variable ND) X: the off-axis term has to be normalized by its own corner value, or the strength
-    # control tops out at a few percent at any normal focal length and reads as broken.
-    check('the variable ND cross is normalized to the corner',
-          'sin2 / sin2c' in fx and 'CornerMm()' in fx,
-          'raw sin^2 caps the X at about 5% at 50 mm')
+    # The variable ND is a crossed-polariser projection: q sits *inside* a shifted sinusoid, so the dark arm is where
+    # q = 2 sin delta / sin^2 theta_mat rather than where q^2 peaks. That is what puts a zero on the measured ~22-23.5
+    # degrees of air angle at OD3, lets the arm split past it, and removes the old widen <= 3 cap that froze wide lenses.
+    check('the variable ND projects the pair instead of squaring a quadrupole',
+          'sinD - halfSin2 * q' in fx and 'widen' not in fx,
+          'q^2 gives four equal arms, and the corner normalisation capped the X at 50 mm')
+    check('the variable ND fades in over the two stops its tooltip promises',
+          'saturate((stops - CrossStart) * 0.5)' in fx, 'a one-stop onset contradicts the control')
+    _n, _tdark = 1.52, 1e-3
+    _sin2mat = 2.0 * math.sqrt(_tdark) * _n * _n
+    _aoi = math.degrees(math.asin(math.sqrt(min(_sin2mat, 1.0))))
+    check('the variable ND zero crossing lands where a real one does',
+          22.0 <= _aoi <= 23.5, 'zero at %.2f degrees AOI' % _aoi)
 
     # A compensated ND hides the cast it should leave behind unless the infrared leak is amplified by the same
     # shutter lengthening the visible light got.
+    # ...and the law exists once. The live path and the ND Cast preview both call IrLeak, so the preview cannot drift
+    # away from what the pass actually does - the previous shape duplicated the expression in both places and counted
+    # the copies.
     check('the IR leak is compensated with the visible light',
-          fx.count('leak /= max(T.g, 1e-3);') == 2,
-          'the leak is added after compensation in both the live path and the ND Cast preview, or not at all')
+          fx.count('IrLeak(NdStops, T.g)') == 2 and 'leak /= max(tGreen, 1e-4)' in fx,
+          'the leak is not shared between the live path and the ND Cast preview, or its compensation is gone')
+    # A floor set by the camera's hot mirror, not a linear ramp in stops: 1.5e-4 of scene luma past 800 nm
+    # [ESTIMATE], which the compensation multiplies by 1/T.g. The linear law it replaces reached 100x at 10 stops.
+    check('the IR leak is a hot-mirror floor, not a linear ramp',
+          '* 1.5e-4' in fx and 'max(NdStops - IrStart, 0.0) * 0.02' not in fx,
+          'the linear law reaches 100x scene luma at 10 stops on resin')
+
+    # The graduated ND is physical in millimetres rather than in screen fractions, so zooming keeps the seam the same
+    # size on the glass. Widths are the workshop figures for soft/medium/hard [ESTIMATE]; the ramp is a smoothstep
+    # because a real edge is soft in the resin, not a step - and it is applied per tap, before any averaging, because
+    # attenuating after the pyramid would darken the halos as if the glass had scattered the light.
+    check('the graduated ND ramps in gate millimetres',
+          'GND_WIDTH[3] = { 18.0, 9.0, 3.0 }' in fx and 'smoothstep(seam - 0.5 * w, seam + 0.5 * w, s)' in fx,
+          'a screen-fraction ramp changes size with the lens')
+    check('the graduated ND attenuates per tap before the chain',
+          'ApplyGnd(ApplyNd(ScatterToLinear(' in fx,
+          'a filter applied after the average darkens halos as if it had scattered them')
+    check('a graduated ND alone keeps the effect running',
+          'GndStops > 0.0 ||' in fx, 'a GND-only frame would fall through FilterActive and do nothing')
+
+    # Conversion and contrast glass: one multiplicative layer, transmittance exp2(-eps) with every eps >= 0 so no row
+    # can amplify a channel. 85B and 80A are inverse mired shifts, so their rows must mirror each other across R and
+    # B; didymium must leave blue untouched, because the notch sits at ~580 nm and blue is nowhere near it.
+    _gmodes = int(re.search(r'#define GLASS_MODES\s+(\d+)', fx).group(1))
+    _grows = [tuple(float(v) for v in r.split(',')) for r in re.findall(r'float3\(([^)]*)\)',
+              re.search(r'static const float3 GLASS_EPS\[GLASS_MODES\]\s*=\s*\{(.*?)\n\};', fx, re.S).group(1))]
+    check('the glass table has one row per combo item', len(_grows) == _gmodes,
+          '%d rows, GLASS_MODES %d' % (len(_grows), _gmodes))
+    check('no glass row amplifies a channel', all(min(r) >= 0.0 for r in _grows), str(_grows[:3]))
+    check('85B and 80A are inverse mired shifts',
+          abs(_grows[1][0] - _grows[2][2]) < 1e-6 and abs(_grows[1][2] - _grows[2][0]) < 1e-6,
+          '%s vs %s' % (_grows[1], _grows[2]))
+    check('didymium leaves blue alone',
+          _grows[6][2] == 0.0 and _grows[6][0] > 0.0 and _grows[6][1] > 0.0, str(_grows[6]))
+    check('the front glass chain is applied per tap', 'ApplyGlass(ApplySpot(ApplyGnd(ApplyNd(' in fx,
+          'attenuating after the average darkens halos as if the glass had scattered them')
+    check('the center filter is radial in gate millimetres',
+          'length(FieldMm(uv))' in fx and 'SpotStops * t * t * t * t' in fx,
+          'a screen-relative radius changes with the lens')
+    check('a center filter alone keeps the effect running', 'SpotStops > 0.0 ||' in fx)
+    check('conversion glass alone keeps the effect running', 'GlassType != 0 ||' in fx)
     check('the difference view is the amplified delta around mid-gray',
           'saturate(0.5 + 4.0 * d)' in fx, 'the difference view is gone')
     check('the ND cast view is a cast, not a black rectangle',
@@ -3083,10 +3260,21 @@ def test_lens_filters():
     # denser than the rating and the other two thinner, which is why a real VND shows bright lobes beside the dark
     # X. Measured 6-stop corners: -0.63 EV dark, +0.51 EV bright at 50 mm, -1.27/+0.86 at 35 mm, -0.22/+0.21 at
     # 85 mm; the zero crossing at lobe^2 = 0.55 reproduces all three.
-    check('the ND cross is a quadrupole about the nominal density',
-          'lobe * lobe - 0.55' in fx and 'exp2(ev)' in fx,
-          'a one-way 1 - x term cannot produce the bright lobes')
-    check('the cross grows with the corner angle', 'sin2c / sin2ref' in fx)
+    def _cross_T(aoi_deg, q, stops, n=1.52, smin=1.32, ext=2.5e-4):
+        sind = math.sqrt(2.0 ** (-max(stops - smin, 0.0)))
+        half = 0.5 * (math.sin(math.radians(aoi_deg)) / n) ** 2
+        t0 = sind - half * q
+        return max(t0 * t0 / max(sind * sind, 1e-4), ext)
+
+    # Checked numerically now, because the projection is a shifted sinusoid rather than a closed-form quadrupole: the
+    # properties that must hold are that the bright lobes survive either side of the dark arms, and that a wider lens
+    # darkens more. Both follow from the sin^2 theta_mat shift, and neither is expressible as `lobe^2 - k`.
+    _dark, _mid, _bright = _cross_T(23.4, 1.0, 6.0), _cross_T(23.4, 0.0, 6.0), _cross_T(23.4, -1.0, 6.0)
+    check('the crossed pair keeps bright lobes beside the dark arms', _bright > _mid > _dark,
+          'dark %.4f, mid %.4f, bright %.4f at 6 stops / 23.4 degrees' % (_dark, _mid, _bright))
+    check('the darkening grows with the off-axis angle',
+          _cross_T(23.4, 1.0, 6.0) < _cross_T(12.0, 1.0, 6.0),
+          'a wider lens has to darken more; that is the sin^2 theta_mat shift')
     check('the cross intensity default matches a 50 mm at 6 stops',
           abs(default_of('VndIntensity') - 0.60) < 0.02, str(default_of('VndIntensity')))
 
@@ -4132,6 +4320,23 @@ def test_lens_flare():
           'HCColor_BufferToLinear' in code and 'HCColor_LinearToBuffer' in code
           and 'FLARE_PQ' not in code)
 
+def test_perf_baseline():
+    # perf.py's regression gate has its own test, because it once compared every measurement against itself and
+    # reported "no regression" at +85%. Running it from here means the one command the push gate calls covers it.
+    print('\nperf.py baseline gate')
+    script = Path(__file__).with_name('test_perf_baseline.py')
+    if not script.exists() or not (script.parents[1] / 'perf.py').exists():
+        # perf.py is a local tool and its test sits beside it; a checkout without either is not a failure, the same way
+        # a missing rescheck is not one. Skipped out loud so it never reads as a check that passed.
+        print('  skipped: perf.py and test_perf_baseline.py are not both present here')
+        return
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    output = (result.stdout + result.stderr).strip()
+    check('the baseline gate fires on a regression and stays quiet otherwise', result.returncode == 0,
+          output.splitlines()[-1] if output else 'no output')
+
+
+
 
 def main():
 
@@ -4168,6 +4373,7 @@ def main():
     test_fft_lds()
     test_digital_sensor()
     test_lens_flare()
+    test_perf_baseline()
     print()
     if failures:
         print('%d passed, %d FAILED' % (passes, len(failures)))

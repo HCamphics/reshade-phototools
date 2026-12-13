@@ -221,7 +221,12 @@ float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
 
     // Additive, because it is light that arrived at the sensor a second time. The tint is applied here rather
     // than to the blur so the threshold stays a luminance decision.
-    scene += halo * HaloTint * Amount;
+    // A diffusion filter in front of the lens already scatters a wide veil; leaving halation at full strength
+    // on top of it reads as a second fog. The red core stays - halation happens at the emulsion, behind
+    // everything in front of the glass - so only the broad tail backs off.
+    const float glassTail = lerp(1.0, 0.40, saturate(HCFilterVeil() * 2.0));
+
+    scene += halo * HaloTint * Amount * glassTail;
 
     return float4(HCColor_LinearToBuffer(max(scene, 0.0)), 1.0);
 }
@@ -249,4 +254,3 @@ technique HC_Halation <
     pass HaloBlurV  { ComputeShader = HaloBlurVCS<8, 8, 1>; DispatchSizeX = (HALO_W + 7) / 8; DispatchSizeY = (HALO_H + 7) / 8; DispatchSizeZ = 1; }
     pass HaloMix    { VertexShader = PostProcessVS; PixelShader = HaloComposite_PS; }
 }
-

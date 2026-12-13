@@ -275,7 +275,11 @@ float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) :
     float3 scene = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
 
     CoatingParams cp = GetCoatingParams();
-    float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount;
+    // A filter on the front is another surface scattering light, so the coating's own veil backs off rather
+    // than stacking on top of it.
+    const float glassStack = lerp(1.0, 0.60, saturate(HCFilterVeil() * 2.0));
+
+    float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount * glassStack;
 
     if (DebugView == 1)
         return float4(HCColor_LinearToBuffer(veil), 1.0);
@@ -322,4 +326,3 @@ technique HC_LensCoating <
     pass CoatingScatter    { ComputeShader = CoatingScatterCS<8, 8, 1>;    DispatchSizeX = (COAT_GRID + 7) / 8; DispatchSizeY = (COAT_GRID + 7) / 8; DispatchSizeZ = 1; }
     pass CoatingComposite  { VertexShader = PostProcessVS; PixelShader = CoatingComposite_PS; }
 }
-

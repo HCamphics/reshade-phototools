@@ -1857,6 +1857,14 @@ float3 BloomAtFiltered(float2 gridUV)
 }
 
 // Four box taps at half a source texel: a plain 2x reduction, so level i is twice the width of level i-1.
+// The veil this effect should add after any front glass has already scattered one of its own: a diffusion filter and the
+// lens's own glare are the same kind of light, so leaving both at full strength reads as two fogs. The diffraction core
+// and the ghost chain are untouched - this only backs off the far wing. See HCFilterVeil in HC_Camera.fxh.
+float VeilWithGlass()
+{
+    return VeilingGlare * lerp(1.0, 0.35, saturate(HCFilterVeil() * 2.0));
+}
+
 float3 GlareBox(sampler src, float2 uv, float2 texel)
 {
     return 0.25 * (tex2Dlod(src, float4(uv + float2(-0.5, -0.5) * texel, 0.0, 0.0)).rgb
@@ -1947,7 +1955,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         // Glare does not need the bloom's chain, so it still applies here. The scene is linear and the
         // swapchain is not, which this path used to forget.
         if (VeilingGlare > 0.0)
-            scene += GlareTint * (GlareAt(uv) * VeilingGlare);
+            scene += GlareTint * (GlareAt(uv) * VeilWithGlass());
 
         o = float4(LinearToDisplay(scene), 1.0);
         return;
@@ -2089,7 +2097,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     // Veiling glare is light the lens scattered, not part of the glow, so it does not belong in the
     // Blend Mode choice - added in linear light, after the blend, and never over a debug view.
     if (VeilingGlare > 0.0 && DebugView == 0)
-        outc += GlareTint * (GlareAt(uv) * VeilingGlare);
+        outc += GlareTint * (GlareAt(uv) * VeilWithGlass());
 
     outc = max(outc, 0.0);
     outc = LinearToDisplay(outc);

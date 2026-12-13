@@ -107,7 +107,7 @@ for shape, amount in (('hexagon', 0.0), ('hexagon', 0.5), ('hexagon', 1.0),
 sheet = np.zeros((260, 260 * len(cells), 3), dtype=np.uint8)
 for i, im in enumerate(cells):
     sheet[:, i * 260:(i + 1) * 260] = np.asarray(im)
-Image.fromarray(sheet).save('_dev/loca_preview.png')
-print('wrote _dev/loca_preview.png (hex 0/0.5/1, circle 0/1)')
+Image.fromarray(sheet).save('_dev/artefacts/loca_preview.png')
+print('wrote _dev/artefacts/loca_preview.png (hex 0/0.5/1, circle 0/1)')
 print('PASS' if ok else 'FAIL')
 sys.exit(0 if ok else 1)

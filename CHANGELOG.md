@@ -1,6 +1,70 @@
 # Changelog
 
+## 2026-12-12 - the glass
+
+The lens filters were rebuilt against measurement instead of intuition. Six changes alter how an existing preset
+renders, so read the first list before loading an old one. Every number below is either arithmetic from the code, a
+sourced figure, or explicitly tagged `[ESTIMATE]`.
+
+### Check these first
+
+- **Neutral diffusion carries no tint any more.** Pro-Mist, Black Pro-Mist and Black Diffusion FX were scattering
+  through an amber veil; multi-wavelength bench data (468 / 550 / 650 nm) shows Black Pro-Mist scatter independent of
+  wavelength, because clear beads and carbon specks are macroscopic against the visible spectrum. A warm halo is now a
+  *mode* (`Warm Pro-Mist`), not a bias every neutral preset carried unseen. If your preset looked slightly golden, it
+  will look neutral now.
+- **The far field of the halo is back.** Four octaves reached 40 px, which at 1080p is only one degree - and the one
+  measured law for these filters (a `theta^-2.12` straylight fit over 4-30 degrees) says the tail keeps going. Eight taps on
+  the 1/40 level now put back the share the pyramid was truncating, weighted 1.06 by integration rather than by taste.
+  Highlights will look softer *around* the source and less like a hard-edged disc.
+- **The variable ND is a polariser projection now.** It was a symmetric quadrupole, which cannot produce the measured
+  behaviour: a crossed pair is a two-arm dark bowtie whose arm sits on the rotation axis below the zero crossing and
+  splits past it, reaching zero transmission near 24 degrees of angle of incidence at OD3. The model reproduces that
+  (22.0-23.4 degrees across substrate indices) and no longer caps out for lenses wider than 22.8 mm. `Cross Intensity`
+  means "how far the pair is crossed", so a wide-angle preset will show a stronger X than before at the same number.
+- **A variable-density leak no longer eats the frame.** The compensated infrared term was linear in stops and reached
+  roughly 100x scene luma at 10 stops; it is now a hot-mirror floor scaled by the compensation (`1/T.g`), which puts a
+  10-stop uncoated filter at a 0.15x red shadow floor instead of a saturated frame.
+- **New glass.** Graduated ND (soft / medium / hard, ramped in gate millimetres), a conversion-glass combo (85B, 80A,
+  #8 yellow, #11 green, #25 red, didymium) and a centre filter for ultra-wides. All three are zero-cost: they are
+  attenuations inside the tap the effect already made.
+- **Four new diffusion families.** Warm Pro-Mist, Soft/FX, Ultra Con and Black Glimmerglass, appended so no existing
+  preset's mode index moves.
+
+### Every value that moved
+
+| Where | Was | Now | Why |
+|---|---|---|---|
+| `DIFF_TINT_NEAR` / `DIFF_TINT_FAR`, neutral modes | `(1.018, 0.998, 0.968)` / `(1.053, 0.993, 0.914)` | **`(1,1,1)`** | 468-650 nm says the scatter is achromatic; the warm tail was an unverified fiction |
+| `DIFF_TINT_*`, Glimmerglass | warm pair | faint cool, `[ESTIMATE]` | surface-relief sparkle is the least evidenced family; its users describe a cool cast |
+| `DIFF_TRAIT`, Black Pro-Mist | `0.10 / 0.95 / 1.00` | **`0.15 / 0.45 / 0.90`** | the specks take half the tail, not seventeen times it; BPM itself follows the measured law |
+| Far tail | absent | eight taps, weight **1.06** | `0.5581 x 1.90`, from integrating `r^-2.12` over [40..400] against [2..40] px |
+| `ScatterField` normalisation | scalar denominator | **vector**, per channel | a tinted numerator over a scalar denominator pulled flat white 1.5 % yellow |
+| `IrLeak` | `(stops - IrStart) * 0.02`, `/max(T.g, 1e-3)` | **`saturate(stops - IrStart) * 1.5e-4`**, `/max(T.g, 1e-4)` | a hot-mirror floor is a property of the camera, not a ramp; bracket 5e-5 to 1e-3 `[ESTIMATE]` |
+| `CrossFactor` | `exp2(gate * 1.9 * (q^2 - 0.55) * off * widen)` | **`(sin delta - 1/2 sin^2 theta_mat * q)² / sin^2 delta`**, floored `2.5e-4` | `q` inside a shifted sinusoid is the projection; `q^2` is a symmetric cross |
+| `CrossFactor` onset | one stop | **two stops** | the tooltip promised two, and a crossed pair has no threshold |
+| `CrossFactor` cap | `widen <= 3` (bound at 22.8 mm) | gone | the projection approaches `1/(2n^2)` as the field widens and needs no clamp |
+| Soft/FX weights | `(0.80, 0.20, 0, 0)` | **`(0.55, 0.45, 0, 0)`** | a Softar is a 50/50 blend with a small blur, and the first pair was indistinguishable from Black Diffusion FX |
+| `DIFF_MODES` | 4 | **8** | four new families, appended |
+
+### New controls
+
+`Graduated ND`: density, edge (soft/medium/hard), rotation, position. `Conversion Glass`: one combo of six dyed
+filters. `Center ND`: density. The diffusion combo grows from four modes to eight.
+
+### Fixed
+
+- **The ND-cast preview duplicated the infrared law.** Sharing one helper now, so
+  the preview and the pass could drift; there is one `IrLeak()` now and both call it.
+- **`ChildUV` assumed the first octave was exactly half** while the divisor is a define. It derives from `SCR_DIV0`
+  now, behind an `#error`, so changing the divisor fails the build instead of misaligning the level.
+- **The cell integration's documentation described a shader that no longer existed** - a quarter/eighth/1/16 chain with
+  2x2 boxes and a 9-tap tent, where the code is 2/6/16/40 with a 5-tap binomial. Six comment blocks corrected, and the
+  grade ladder tagged `[ESTIMATE]` because no manufacturer publishes one.
+- **A dead test in the scatter gate**: `ScatterAmount() > 0.0` could never be false.
+
 ## 2026-12-09 - the optics audit
+
 
 A pass over every physical default, cross-checked against published lens tests and two independent literature
 reviews, plus a set of correctness fixes that came out of the same work. The short version: **several defaults
