@@ -81,6 +81,7 @@ that a favourite preset can be put back.
 | HC Digital Sensor | Fuji X-H2S colour noise | 1 px quantum, 0.85 chroma scale | **3 px, 2.1** | from Adobe's own 6x6 X-Trans tile: green repeats every 3 px and red and blue every 6, against Bayer's 2 for every channel. It had the *finest* colour quantum in the table, which is the one thing X-Trans is not - it colour-mottles at high ISO for exactly the opposite reason |
 | HC Mastering | `AgX` inset | a near-symmetric 20 % compression toward D65 | **Blender's measured inset** | its blue column weights green (0.10144) above red (0.04825), which is what takes a saturated blue toward cyan-white instead of letting the Abney shift pull it to magenta. Neon and sky highlights are the visible difference |
 | HC Digital Sensor | column streaks | offset only, so they showed in the shadows and nowhere else | **plus a per-column gain term** | a column-parallel readout leaves both: a fixed offset in electrons, which only matters against a small signal, and a gain error, which only matters against a large one. Subtle on preset bodies because the CMOS residuals are 0.01-0.03; visible on a Manual body at 0.2 |
+| HC Digital Sensor | Sony FX3, Panasonic, Pixel 9 colour | full colour resolution | **4:2:2 - a 2 px horizontal chroma average** | their delivered 10-bit video is 4:2:2, so colour bleeds sideways while brightness stays sharp. The exception was argued for 4K camera footage, where lens MTF hides it; a game frame is the sharp-synthetic-edge case where it shows. The rule is now pinned: chroma sampling and bit depth describe one pipeline, so every row at 10 bits or fewer is subsampled and every row at 12 or more is not |
 | HC Digital Sensor | VX1000 and C300 colour | full colour resolution | **4:1:1 on the camcorder, 4:2:2 on the C300** | the format's own colour resolution, which is the artifact a DV camcorder actually shows in daylight: one Cb and one Cr per four luma samples, so colour bleeds sideways while brightness stays as sharp as the detail circuit left it. It is the difference between DV footage reading as soft in colour and crisp in edges, and reading as a noisy sensor |
 | HC Digital Sensor | resolution on a low-megapixel body | every body rendered at the frame's resolution | **the body's own photosite count** | a 0.41 MP camcorder was exactly as sharp as a 102 MP medium-format back, which no amount of correct colour and noise could hide. A body coarser than the frame now integrates each photosite over its footprint, draws its grain, photo-response and column offsets at that pitch, and runs its ISP sharpening at it, so 1080p behind a VX1000 is 854 x 480 of detail rebuilt to the frame - the VX1000, and the D16 from 1440p up. Nothing at or above the frame's own count moves at all |
 
@@ -94,14 +95,28 @@ If you liked the old look, the values in the "was" column are what to type back 
 | HC Digital Sensor | `Stack Frames` | 1 | averages N exposures the way a phone's night mode does, cutting noise by the square root. 1 is a single shot |
 | HC Camera Link | `Camera Model` | Neutral | emulates a whole camera: colour, tone, sensor figures and the glass that body is sold with. One control, and HC Digital Sensor follows it |
 | HC Camera Link | `Lens Preset` -> *From Camera* | From Camera | the bundled lens. Pick any other lens to put that glass on this body, which is what an interchangeable-lens camera is |
-| HC Digital Sensor | `Camera Preset` | From Camera Link | **a fallback now, not an override**: with a link running the camera model owns the body, and this is what a suite with no `HC Camera Link` renders as |
+| HC Digital Sensor | `Camera Preset` | From Camera Link | **From Camera Link by default, an override when you pick a body.** Previously every item past Manual followed the hub instead, which made the combo dead code |
 | HC Camera Link | `Lens Preset` -> *Phone 7.1*, *Camcorder 5.9*, *Cine 32* | - | three lenses the fixed-lens bodies needed, and two are measured rather than chosen: the Pixel's own 7.1 mm f/1.68 (no iris, so a round pupil at every stop) and the VX1000's 10x 5.9-59 mm f/1.6. Plus an Ultra Prime-class cine prime for the cinema bodies |
+| HC Digital Sensor | `Clip Knee` on five bodies | ARRI, C300, Venice, RED and FX3 all at 0.55, the softest setting in the table | **derived from each body's headroom** | the knee is now `0.15 + 0.05 x stops of highlight above metered grey`, anchored on ARRI's +4/-8 (8 stops) and the VX1000's verified harsh clip (2). The C300 moves furthest, 0.55 to 0.275: it shared the knee of a body that keeps eight stops above grey while being documented as clipping faster than any other here. Venice and FX3 go to 0.35, RED 0.40, Panasonic 0.35. The other nine do not move |
+| HC Digital Sensor | `Camera Preset` | ignored whenever `HC Camera Link` had a body, so thirteen of its fourteen items did nothing | **an explicit body overrides the link** | From Camera Link is still the default, so a suite that never touches the combo is unchanged - but picking a body there now wins, which is the only reading that makes the other items do anything |
 | HC Digital Sensor | `Matrix Calibration` | 0 | blends the body's matrix from the manufacturer's published gamut toward Adobe's measured sensor response. The two are different objects - three idealised primaries against a fit to broadband spectral sensitivity - and over the four bodies both sources cover they sit 0.16 to 0.31 rms apart. Off by default: it is for judging which one a body should be, not a look |
 | HC Digital Sensor | `Sensor Megapixels` | 0 (the body's own) | the photosite count the frame's pixel grid is built from. Lower it to see what a smaller sensor does to the same lens: 0.4 MP leaves 480 lines of detail in a 1080p frame. 0 reads the body's own count, which is what every preset uses |
 
 At their defaults a frame is byte-identical to before, except for the look changes above.
 
 ### Fixed
+
+- **The preset combo was dead code whenever a link was running.** `ProfileIndex()` returned the link's body for
+  *every* item past Manual, before it ever compared against From Camera Link, so `Camera Preset` could not override
+  anything - which is every preset, since the link is not optional. Manual, From Camera Link and an explicit body now
+  each do what they say, in that order.
+- **A disabled sensor kept publishing a body.** `HC Digital Sensor` is the only writer of the shared `HC_SensorBody`
+  texel, and ReShade does not clear a shared texture when a technique is switched off. The texel therefore held either
+  an uninitialised `(0, 0, 0, 0)` - which readers took as **Neutral row 0**, not as "no body" - or the last body that
+  was live, for the rest of the session. Both consumers then used Neutral's metering headroom or a dead body's gate
+  size without knowing. The row is published plus one, so 0 now means "no sensor", and the shared reader returns -1
+  unless the row is present *and* its frame stamp is at most one frame old - one being the normal case, because
+  Camera Link and Auto Exposure run before the sensor and read what it wrote on the previous frame.
 
 - **The colour matrices have a measured counterpart now, and getting there took two corrections.** Adobe's DNG
   `ColorMatrix` is D50-relative and scaled by the as-shot neutral, neither of which ours is; and the neutral is
@@ -359,11 +374,36 @@ At their defaults a frame is byte-identical to before, except for the look chang
   as a stub at every setting.
 - **The variable ND** is a real crossed-polariser pattern: the corners on the diagonals go denser than the filter's
   rating and the other two go lighter, which is why a real one shows bright lobes beside the dark X.
+- **The smear measured its threshold against the wrong knee.** The wells clip at the body's own `clipKnee`, but the
+  smear pass computed its white point from the Manual `ClipKnee` slider, which is 0.35 for every body. On a CCD whose
+  dark row sets a different knee - the D16 at 0.20, the VX1000 at 0.25 - the threshold was therefore somebody else's
+  sensor: the streak either triggered against a well top the pixels never reached, or arrived only after they had
+  already rolled off. It reads the body it already resolves for the gate now, which is the same figure the pixel clip
+  uses.
+- **DV colour bleed lifted luma on dark edges.** The 4:1:1 stage averages colour difference across four pixels and
+  rebuilds the third channel from the luma identity; beside a saturated edge that average is large enough to push green
+  or blue negative, and clamping the negative to zero kept the positive red lobe - a coloured fringe brighter than the
+  dark pixel it sat on. A subsampling stage may not move luma at all, so the reconstruction is rescaled to the luma the
+  pixel arrived with. The factor is exactly 1 when nothing was clamped, so 1:1 bodies and every pixel away from an edge
+  come out bit-identical.
+- **FFT bloom would not compile on a compiler that enforces barrier uniformity.** The horizontal FFT pass returned
+  early for the rows the frame does not cover - a test on `SV_DispatchThreadID` - and the group barrier came after
+  it, so a `GroupMemoryBarrierWithGroupSync()` sat inside thread-varying flow. Microsoft's `D3DCompile` rejects that
+  outright (`error X3663: thread sync operation found in varying flow control`) and Wine's `vkd3d-shader` rejects the
+  same shader a different way (`E5017: Store to indexed TGSM`), so the effect failed to load on those runtimes while
+  working on drivers that tolerate it. The early-out is gone: an empty row transforms to an empty row anyway, since
+  the per-sample screen test already yields zero outside the band. That also makes the pass symmetric with the
+  vertical one, which never had the shortcut. Recovering the 61% of rows it used to skip needs the dispatch narrowed
+  to the content band from uniforms, not a branch inside the shader.
 - **Smaller correctness fixes:** the autofocus window is square on a widescreen frame; longitudinal CA defocuses red
   and blue together instead of splitting them sideways; ISO push and the ADC level count follow their formulas; the
   tone toe is safe on HDR; the SDR headroom pair round-trips instead of costing white a tenth of its brightness;
   halation's blur uses its own tap-count units; the exposure ceiling is applied before compensation; auto-crop
-  desqueezes; `HC Camera Link` no longer allocates a 3.7 MB banner it can never draw.
+  desqueezes; `HC Camera Link` no longer allocates a 3.7 MB banner it can never draw; the sensor's sharpening taps
+  interpolate rather than snapping, because a fractional cell puts them between texels; a 2.1 MP body in a 1080p frame
+  integrates its photosite in four taps instead of sixteen, and a 3 px photosite - a DV grid in a 1440p frame - in nine
+  that are exact there where sixteen were approximate; the noise pass resolves the body once, for both its publish
+  and its pixels; and the delivered-chroma read rounds before it casts instead of truncating.
 
 ### Presets
 

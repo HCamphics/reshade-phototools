@@ -668,8 +668,8 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
             // The body publishes its own index, and HC_CAM_GATE is one row per body - gate width, gate height,
             // pitch. What it is *not* is the sensor's photosite count: HC Digital Sensor takes that from its own
             // HC_CAM_MP row, so the lens geometry and the pixel grid are separate figures that cannot be derived
-            // from each other and cannot disagree. With no body published the index reads zero, which is the
-            // Neutral full-frame row, so this degrades to the old default rather than to garbage.
+            // from each other and cannot disagree. With no sensor running the index reads -1 and the clamp below takes
+            // the Neutral full-frame row, so this degrades to the old default rather than to a stale body's gate.
             const int body = clamp((int)(HC_SensorBodyIndex() + 0.5), 0, HC_CAM_PROFILE_COUNT - 1);
             gate = HC_CAM_GATE[body];
         }

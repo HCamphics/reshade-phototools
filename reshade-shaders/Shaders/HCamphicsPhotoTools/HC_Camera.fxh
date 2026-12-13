@@ -130,6 +130,17 @@ bool HCBloomTwice(int own)
     return peer.y > 0.5 && age == 0u;
 }
 
+// The body HC Digital Sensor is rendering, or -1 when it is not rendering one.
+//
+// The published value is the body row plus one, so an unwritten texel - (0, 0, 0, 0) - means "no sensor", not "body
+// row 0". Both matter: row 0 is Neutral, which a suite can genuinely choose, and -1 is Manual. With a plain row in .x
+// a technique that had never run was indistinguishable from a Neutral one, and a reader metered with Neutral's
+// headroom or took Neutral's gate without saying so.
+//
+// The stamp window is one frame rather than none because this effect and HC Auto Exposure run *before* HC Digital
+// Sensor: on frame N they read what it wrote on N - 1. One frame of slack is the normal case; a technique that has
+// been switched off stops advancing the stamp and drops to -1 immediately after, which is the point - ReShade does
+// not clear a shared texture on disable, so the texel otherwise keeps the last body it saw for ever.
 float HC_SensorBodyIndex()
 {
     const float2 v = tex2Dfetch(sHC_SensorBody, int2(0, 0)).xy;
@@ -137,7 +148,7 @@ float HC_SensorBodyIndex()
     const uint stamp = (uint)max(v.y, 0.0);
     const uint age   = (HC_FRAMECOUNT - stamp) & HC_CAM_STAMP_MASK;
 
-    return (v.y > 0.0 && age <= 2u) ? v.x : 0.0;
+    return (v.x > 0.5 && age <= 1u) ? (v.x - 1.0) : -1.0;
 }
 
 
