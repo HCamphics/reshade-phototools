@@ -122,10 +122,12 @@ void HaloBrightCS(uint3 tid : SV_DispatchThreadID)
 
     // Four taps of the full-resolution frame: the halo is a low-frequency thing, so there is nothing to lose.
     float2 t = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * 2.0;
-    float3 c = HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5, -0.5) * t, 0, 0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5, -0.5) * t, 0, 0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5,  0.5) * t, 0, 0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5,  0.5) * t, 0, 0)).rgb);
+    // The buffer transfer, not the sRGB curve: on an HDR10 or scRGB frame the raw pair reads a PQ or linear signal
+    // as sRGB codes and the threshold then fires on the wrong numbers entirely.
+    float3 c = HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5, -0.5) * t, 0, 0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5, -0.5) * t, 0, 0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-0.5,  0.5) * t, 0, 0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( 0.5,  0.5) * t, 0, 0)).rgb);
     c *= 0.25;
 
     // Soft knee above the threshold, so a highlight does not switch the halo on at an edge: the weight reaches 1 at
@@ -197,7 +199,7 @@ void HaloBlurVCS(uint3 tid : SV_DispatchThreadID)
 
 float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
     float3 tight = tex2Dlod(sHaloA, float4(uv, 0.0, 0.0)).rgb;
 
     // Two lobes, because a stock that strikes the film base throws a tight rim and a wide spill from the pressure
@@ -212,16 +214,16 @@ float4 HaloCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
     float3 halo = tight + spill * 0.28;
 
     if (DebugView == 1)
-        return float4(HCColor_LinearToSRGB(halo * Amount), 1.0);
+        return float4(HCColor_LinearToBuffer(halo * Amount), 1.0);
 
     if (DebugView == 2)
-        return float4(HCColor_LinearToSRGB(halo), 1.0);
+        return float4(HCColor_LinearToBuffer(halo), 1.0);
 
     // Additive, because it is light that arrived at the sensor a second time. The tint is applied here rather
     // than to the blur so the threshold stays a luminance decision.
     scene += halo * HaloTint * Amount;
 
-    return float4(HCColor_LinearToSRGB(max(scene, 0.0)), 1.0);
+    return float4(HCColor_LinearToBuffer(max(scene, 0.0)), 1.0);
 }
 
 float4 HaloComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target

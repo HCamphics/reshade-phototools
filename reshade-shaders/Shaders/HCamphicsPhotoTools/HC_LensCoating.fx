@@ -203,10 +203,12 @@ void CoatingDownsampleCS(uint3 tid : SV_DispatchThreadID)
     float2 sub = float2(0.25, 0.25) * RCP_COAT_GRID;
 
     // Four stratified taps per cell, so a small specular cannot fall between grid samples.
-    float3 c = HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
+    // The buffer transfer, not the sRGB curve: an HDR10 or scRGB frame is PQ or already linear, and reading it as
+    // sRGB codes puts the veil's luma on the wrong scale.
+    float3 c = HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
     c *= 0.25;
 
     // Oblique rays near the frame edge meet the curved front element at a steeper angle and reflect more of
@@ -270,13 +272,13 @@ void CoatingScatterCS(uint3 tid : SV_DispatchThreadID)
 
 float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
 
     CoatingParams cp = GetCoatingParams();
     float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount;
 
     if (DebugView == 1)
-        return float4(HCColor_LinearToSRGB(veil), 1.0);
+        return float4(HCColor_LinearToBuffer(veil), 1.0);
 
     if (DebugView == 2)
     {
@@ -295,7 +297,7 @@ float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) :
 
     float3 outLinear = scene * trans * atten + veil;
 
-    return float4(HCColor_LinearToSRGB(max(outLinear, 0.0)), 1.0);
+    return float4(HCColor_LinearToBuffer(max(outLinear, 0.0)), 1.0);
 }
 
 float4 CoatingComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
