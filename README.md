@@ -6,9 +6,6 @@ emulation suite underneath them.
 
 This is also pretty much a full digital camera emulation stack now.
 
-**Updating?** Read [CHANGELOG.md](CHANGELOG.md) first - defaults move between versions, and a saved preset
-will look different even when no control was renamed.
-
 ## Disclaimer
 
 This is made with AI - vibecoded, slop, whatever you want to call it. I am not a graphics programmer. I have only experience programming in Python, and as such I don't have the expertise required to make this myself. AI is not a
