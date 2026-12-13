@@ -118,7 +118,7 @@ Neutral bundles - or with no link at all, all four fall back to their sliders.
 
 ## Requirements
 
-- ReShade 6.8 or newer.
+- ReShade 6.8 or newer (6.9.0 tested).
 - Any API with compute shader support: D3D11, D3D12, Vulkan, OpenGL 4.3+.
 - D3D9 and D3D10 are not supported - they have no compute shaders.
 
