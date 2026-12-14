@@ -88,7 +88,6 @@ struct state
 
     std::vector<resolved_control> dirt;            // the Lens Dirt section, resolved from kDirtControls
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
-    bool                          dirt_preview = true;
     int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
     std::vector<hc::body_gate>    body_gates;        // HC_CAM_GATE, one row per body
     std::vector<int>              body_lenses;       // HC_BODY_LENS, body row -> lens row
@@ -119,7 +118,6 @@ struct state
     effect_uniform_variable lens_k1 {}, lens_k2 {};
     effect_uniform_variable ca_amount {};        // HC_ChromaticAberration Amount
     effect_uniform_variable read_noise {}, full_well {};
-    effect_texture_variable  psf_kernel {};      // a shipped bloom kernel, previewed as the point spread
 
 };
 
@@ -543,7 +541,6 @@ void rebuild(effect_runtime *runtime)
     g.osd_focal = g.osd_fstop = g.osd_iso = g.osd_comp = {};
     g.focus_distance = g.lens_amount = g.lens_k1 = g.lens_k2 = {};
     g.ca_amount = g.read_noise = g.full_well = {};
-    g.psf_kernel = {};
     g.igcs_fov = {};
     g.techniques.clear();
     g.look_controls.clear();   // cleared here, not in rebuild_controls(): the early return below leaves it otherwise
@@ -615,7 +612,6 @@ void rebuild(effect_runtime *runtime)
     g.ca_amount      = lookup_uniform("HC_ChromaticAberration.fx",  "Amount");
     g.read_noise     = lookup_uniform("HC_DigitalSensor.fx",        "ReadNoise");
     g.full_well      = lookup_uniform("HC_DigitalSensor.fx",        "FullWell");
-    g.psf_kernel     = lookup_texture("HC_FFTBloom.fx",             "TexBloomKernel0");
 
     // IGCS Connector publishes its camera uniforms from whichever shader declares them, so they are found by name
     // across every loaded effect instead of by guessing an effect file that may not be installed. Nothing else in
@@ -1227,27 +1223,13 @@ float content_width()
 // The preview is a resource view handed to the overlay, not a readback: `get_texture_binding` is an effect_runtime
 // call, so this stays inside the one architectural rule (no command list, no copy, no staging buffer) and shows
 // exactly the texels the bloom, the depth of field and the flare sample this frame.
-void draw_dirt_preview(effect_runtime *runtime)
-{
-    (void)runtime;
-
-    if (g.dirt_field == 0)
-    {
-        text_wrapped(kNotice, "The link has not baked the field yet: enable HC Camera Link, or reload it.");
-        return;
-    }
-
-    text_dim_wrapped("The link's pupil field is bound: the shaders are sampling it this frame.");
-}
-
 
 // One section, as a tab in the add-on's own window and as a collapsing header on ReShade's add-on settings
 // page - that page is a narrow scrolling column with no room for a tab bar, so the same sections appear in the
 // form that fits each surface. `EndSection` is only called when this returned true.
-bool begin_section(const char *name, bool tabs, bool open)
+bool begin_section(const char *name, bool open)
 {
-    const bool shown = tabs ? ImGui::BeginTabItem(name)
-                            : ImGui::CollapsingHeader(name, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    const bool shown = ImGui::CollapsingHeader(name, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
 
     // ImGui puts a widget's label to the right of it, and a full-width widget leaves that label no room at all -
     // "Highlight Rolloff" printed as "Highlight Rollof". The label column is reserved here, once, rather than at
@@ -1258,12 +1240,9 @@ bool begin_section(const char *name, bool tabs, bool open)
     return shown;
 }
 
-void end_section(bool tabs)
+void end_section()
 {
     ImGui::PopItemWidth();
-
-    if (tabs)
-        ImGui::EndTabItem();
 }
 
 // Sub-sections: a label and a rule inside a group, not a thirteenth collapsing header. `sub_section` always
@@ -1294,11 +1273,6 @@ void draw_dirt(effect_runtime *runtime)
     }
     else
     {
-        ImGui::Checkbox("Show preview", &g.dirt_preview);
-
-        if (g.dirt_preview)
-            draw_dirt_preview(runtime);
-
         ImGui::Spacing();
 
         for (const resolved_control &control : g.dirt)
@@ -1779,28 +1753,7 @@ void draw_body(effect_runtime *runtime)
         const int index = read_int_default(runtime, model, -1);
         const std::string items = annotation_text(runtime, model, "ui_items");
 
-        std::string resolved;
-        if (!items.empty() && index >= 0)
-        {
-            int at = 0;
-            std::string item;
-            for (const char letter : items)
-            {
-                if (letter != '\0')
-                {
-                    item.push_back(letter);
-                    continue;
-                }
-                if (at++ == index)
-                {
-                    resolved = item;
-                    break;
-                }
-                item.clear();
-            }
-            if (resolved.empty() && at == index)
-                resolved = item;
-        }
+        const std::string resolved = item_at(items, index);
 
         if (!resolved.empty())
             text_dim_wrapped(("Following the camera link: " + resolved + ".").c_str());
@@ -2571,7 +2524,7 @@ void draw_status(effect_runtime *runtime)
     sub_end();
 }
 
-void draw_panel(effect_runtime *runtime, bool tabs)
+void draw_panel(effect_runtime *runtime)
 {
     if (runtime == nullptr)
         return;
@@ -2587,16 +2540,11 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     }
 
 
-    if (tabs)
-        ImGui::BeginTabBar("hc_sections");
-
     // Every handle this panel reads is dead until rebuild() has re-resolved it, and rebuild() is driven from the
     // present hook, not from here. Drawing in between is what a post-reload crash looks like.
     if (g.dirty)
     {
         ImGui::TextDisabled("The effects reloaded: re-reading them...");
-        if (tabs)
-            ImGui::EndTabBar();
         return;
     }
 
@@ -2606,43 +2554,43 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     // Five groups, in the order the frame travels: the rig, what it sees, the glass, the filters, the grade, then
     // the machinery. Thirteen collapsing headers made a person hunt through accordions, and a selector one group
     // away from its own preview was the same problem wearing a different hat.
-    if (begin_section("Body and Sensor", tabs, true))
+    if (begin_section("Body and Sensor", true))
     {
         ImGui::PushID("body_sensor");
         draw_body(runtime);
         draw_sensor(runtime, panel_w);
         ImGui::PopID();
-        end_section(tabs);
+        end_section();
     }
 
-    if (begin_section("Lens and Optics", tabs, true))
+    if (begin_section("Lens and Optics", true))
     {
         ImGui::PushID("lens_optics");
         draw_lens_section(runtime, panel_w);
         draw_optics(runtime);
         ImGui::PopID();
-        end_section(tabs);
+        end_section();
     }
 
-    if (begin_section("Filters and Dirt", tabs, false))
+    if (begin_section("Filters and Dirt", false))
     {
         ImGui::PushID("filters_dirt");
         draw_lens_filters(runtime);
         draw_dirt(runtime);
         ImGui::PopID();
-        end_section(tabs);
+        end_section();
     }
 
-    if (begin_section("Mastering and Looks", tabs, true))
+    if (begin_section("Mastering and Looks", true))
     {
         ImGui::PushID("mastering_looks");
         draw_mastering(runtime);
         draw_looks(runtime);
         ImGui::PopID();
-        end_section(tabs);
+        end_section();
     }
 
-    if (begin_section("Diagnostics", tabs, false))
+    if (begin_section("Diagnostics", false))
     {
         ImGui::PushID("diagnostics");
         draw_stack_check(runtime);
@@ -2650,12 +2598,8 @@ void draw_panel(effect_runtime *runtime, bool tabs)
         draw_status(runtime);
         draw_reflection(runtime);
         ImGui::PopID();
-        end_section(tabs);
+        end_section();
     }
-
-    if (tabs)
-        ImGui::EndTabBar();
-
 
     // The footer is outside the tabs on purpose: every section above writes uniforms, and since ReShade 5.8 a
     // write from an add-on does not mark the preset dirty, so a look that lives only in this panel evaporates on
@@ -2708,14 +2652,14 @@ void on_reloaded_effects(effect_runtime *runtime)
 // ReShade's add-on settings page: a narrow scrolling column, so the sections stay collapsing headers there.
 void draw_settings(effect_runtime *runtime)
 {
-    draw_panel(runtime, false);
+    draw_panel(runtime);
 }
 
 // The add-on's own window (Overlay -> HC Phototools): one scrolling column of the same sections ReShade's settings
 // page shows, which is the layout the mockup draws.
 void draw_window(effect_runtime *runtime)
 {
-    draw_panel(runtime, false);
+    draw_panel(runtime);
 }
 
 // One line of camera state in ReShade's OSD. Read-only, silent unless the link is loaded, and switchable, because

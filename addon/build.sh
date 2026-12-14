@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # than the one the runtime uses, and the mismatch is silent: ordinary widgets work, while the cursor accessors
 # return nothing and the screen-position call takes the game down. That is exactly what this add-on did.
 REF="${RESHADE_REF:-dc744a0c73d8a0b98e99e88199b9b341f0830833}"
-IMGUI_SHA="${IMGUI_SHA:-144727fa...}"
+IMGUI_SHA="${IMGUI_SHA:-}"
 DEPS="$ROOT/deps"
 CXX="${CXX:-clang++}"
 
@@ -56,6 +56,13 @@ fetch_reshade() {
 fetch_imgui() {
     if [ -f "$DEPS/imgui/imgui.h" ]; then
         return
+    fi
+
+    if [ -z "$IMGUI_SHA" ]; then
+        echo "no ImGui headers: neither $DEPS/imgui nor $SKILL_REF/imgui exists." >&2
+        echo "Point RESHADE_SKILL at the reshade-addon skill's references/, or set IMGUI_SHA to the FULL" >&2
+        echo "40-character commit ReShade pins (a short sha does not resolve over raw.githubusercontent)." >&2
+        exit 1
     fi
 
     if [ -f "$SKILL_REF/imgui/imgui.h" ]; then

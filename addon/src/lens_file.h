@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <cmath>
+
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -149,6 +151,11 @@ inline bool to_number(const std::string &text, double &out)
     char *end = nullptr;
     const double value = std::strtod(text.c_str(), &end);
     if (end == text.c_str() || (end != nullptr && *end != '\0'))
+        return false;
+
+    // strtod accepts "inf", "nan" and "1e999": the first two pass every later comparison, and an infinity reaching
+    // the pupil or CoC maths renders black or NaN, while the float->int cast downstream is undefined.
+    if (!std::isfinite(value))
         return false;
 
     out = value;
