@@ -1394,6 +1394,11 @@ float read_float_default(effect_runtime *runtime, effect_uniform_variable var, f
 
 // The seven gates `SensorGate` offers, in millimetres and in the shader's order. The last entry follows the sensor
 // body, whose gate the link keeps in a texture rather than a uniform, so full frame stands in for it here.
+//
+// This is a copy of `HC_GATES` in HC_CameraLink.fx, and copies drift: APS-C and Medium Format were both wrong here
+// (23.60x15.70 and 53.40x40.00 against the shader's 23.50x15.60 and 43.80x32.90), which made the sensor diagram's
+// millimetre labels and the "stops under full frame" line disagree with the shader that renders the frame. The
+// shader is the source: when a gate changes there, this table changes in the same commit.
 struct gate_size
 {
     float width_mm;
@@ -1406,9 +1411,9 @@ gate_size gate_mm(int index)
     {
         { 36.00f, 24.00f },   // Full Frame 36x24
         { 24.89f, 18.66f },   // Super 35
-        { 23.60f, 15.70f },   // APS-C
+        { 23.50f, 15.60f },   // APS-C
         { 17.30f, 13.00f },   // Micro Four Thirds
-        { 53.40f, 40.00f },   // Medium Format
+        { 43.80f, 32.90f },   // Medium Format
         { 12.52f,  7.41f },   // Super 16
         { 36.00f, 24.00f },   // From Sensor Body
     };
