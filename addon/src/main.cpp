@@ -110,6 +110,10 @@ struct state
     // shaders hold rather than a second copy that can drift: `setup` is the only one that is purely the add-on's.
     int setup_idx     = 0;   // Custom, Deakins Open Gate, 70s Soviet Street, Sci-Fi Anamorphic
 
+    // The panel's only ImDrawList path, and therefore its only unproven one. Deliberately not persisted: a setting
+    // that can take a game down should be one click away from off, not remembered across sessions.
+    bool draw_diagram = false;
+
     // The Optics section reads three more uniforms; every one falls back when the effect is not installed.
     effect_uniform_variable focus_distance {};
     effect_uniform_variable lens_amount {};      // HC_LensDistortion Amount
@@ -1355,6 +1359,31 @@ bool draw_choice(effect_runtime *runtime, const char *effect, const char *unifor
     return true;
 }
 
+// The third widget the pack's annotations describe: a bool with a label and a tooltip, which a checkbox draws.
+// ReShade stores a bool uniform in four bytes, so it is read and written as one.
+bool draw_toggle(effect_runtime *runtime, const char *effect, const char *uniform)
+{
+    const effect_uniform_variable var = lookup_uniform(effect, uniform);
+    if (var == 0)
+        return false;
+
+    const std::string label = annotation_text(runtime, var, "ui_label");
+    if (label.empty())
+        return false;
+
+    bool value = false;
+    runtime->get_uniform_value_bool(var, &value, 1);
+
+    if (ImGui::Checkbox(label.c_str(), &value))
+        runtime->set_uniform_value_bool(var, &value, 1);
+
+    const std::string tip = annotation_text(runtime, var, "ui_tooltip");
+    if (!tip.empty())
+        ImGui::SetItemTooltip("%s", tip.c_str());
+
+    return true;
+}
+
 void write_int_at(effect_runtime *runtime, const char *effect, const char *uniform, int value)
 {
     const effect_uniform_variable var = lookup_uniform(effect, uniform);
@@ -1446,14 +1475,76 @@ void draw_bar(const char *label, float from, float to)
     ImGui::TextDisabled("%-6s [%s]", label, bar.c_str());
 }
 
-// The gate drawing from the mockup: a dark housing, the reference bezel inside it, and the sensor rect scaled to the
-// millimetres the gate actually is, with its own dimensions written beside it. It is drawn from ImDrawList rather
-// than from a texture because there is no texture to read - the link keeps the gate shape, not a picture of it.
+// The gate from the mockup: a 156x108 canvas holding the camera housing, the reference bezel and the active area
+// scaled to the millimetres it really is, with its dimensions written under it. Vectors rather than a texture,
+// because the link keeps the gate as numbers and there is no picture of it to sample.
+//
+// This is also the panel's first drawing, so it is the experiment the code has been avoiding: it needs
+// `GetCursorScreenPos`, the one call in ReShade's table that returns a struct *by value*. Everything else here
+// (`Dummy`, `AddRectFilled`, `AddText`, `AddLine`) is handed over by reference, which is just a pointer. If that
+// by-value return crossed a different ABI the whole overlay would go down with it, so a capture of this panel is
+// what keeps the claim honest - a log cannot see a window.
 void draw_gate_diagram(gate_size gate, float canvas_w)
 {
-    (void)canvas_w;
+    constexpr float kBaseWidth  = 156.0f;
+    constexpr float kBaseHeight = 108.0f;
+    constexpr float kHousing    = 0.45f;   // fraction of the base inset for the housing
 
-    draw_bar("gate width", 0.0f, std::clamp(gate.width_mm / 54.0f, 0.0f, 1.0f));
+    // Never wider than the column, never small enough that the label is unreadable.
+    const float scale  = std::clamp(canvas_w / kBaseWidth, 0.7f, 1.5f);
+    const float width  = kBaseWidth * scale;
+    const float height = kBaseHeight * scale;
+
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(width, height));
+
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    if (list == nullptr)
+        return;
+
+    const ImU32 housing_col = IM_COL32(18, 20, 25, 255);
+    const ImU32 bezel_col   = IM_COL32(96, 102, 112, 255);
+    const ImU32 sensor_col  = IM_COL32(226, 213, 184, 255);   // warm beige: the active area
+    const ImU32 sensor_edge = IM_COL32(158, 147, 122, 255);
+    const ImU32 tick_col    = IM_COL32(120, 128, 138, 255);
+    const ImU32 label_col   = ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f);
+    const float rounding    = 3.0f * scale;
+
+    const ImVec2 outer_min = origin;
+    const ImVec2 outer_max = ImVec2(origin.x + width, origin.y + height);
+    list->AddRectFilled(outer_min, outer_max, housing_col, rounding);
+    list->AddRect(outer_min, outer_max, bezel_col, rounding, 0, std::max(1.0f, scale));
+
+    // The opening the lens projects through, with a band cut out beneath it for the dimensions.
+    const float  band        = 18.0f * scale;
+    const float  inset       = kHousing * 12.0f * scale;
+    const ImVec2 opening_min = ImVec2(origin.x + inset, origin.y + inset);
+    const ImVec2 opening_max = ImVec2(outer_max.x - inset, outer_max.y - band - inset * 0.67f);
+    list->AddRect(opening_min, opening_max, IM_COL32(60, 66, 74, 255), 1.0f, 0, 1.0f);
+
+    const float opening_w = std::max(opening_max.x - opening_min.x, 1.0f);
+    const float opening_h = std::max(opening_max.y - opening_min.y, 1.0f);
+
+    // Fit by the tight side, so a scope gate and a 65 mm gate both stay inside the opening.
+    const float fit    = std::min(opening_w / std::max(gate.width_mm, 1.0f),
+                                  opening_h / std::max(gate.height_mm, 1.0f));
+    const float gate_w = gate.width_mm * fit;
+    const float gate_h = gate.height_mm * fit;
+
+    const ImVec2 gate_min = ImVec2(opening_min.x + (opening_w - gate_w) * 0.5f,
+                                   opening_min.y + (opening_h - gate_h) * 0.5f);
+    const ImVec2 gate_max = ImVec2(gate_min.x + gate_w, gate_min.y + gate_h);
+
+    list->AddRectFilled(gate_min, gate_max, sensor_col, 1.0f);
+    list->AddRect(gate_min, gate_max, sensor_edge, 1.0f, 0, 1.0f);
+
+    // A measure line under the gate: the eye reads the rectangle and the number as one thing.
+    list->AddLine(ImVec2(gate_min.x, gate_max.y + 2.0f * scale),
+                  ImVec2(gate_max.x, gate_max.y + 2.0f * scale), tick_col, 1.0f);
+
+    char label[48] = {};
+    std::snprintf(label, sizeof(label), "%.2f x %.2f mm", gate.width_mm, gate.height_mm);
+    list->AddText(ImVec2(origin.x + 6.0f * scale, origin.y + height - band + 3.0f * scale), label_col, label);
 }
 
 // The aperture / psf preview from the mockup. Aperture comes from the link's baked pupil field when it has one - the
@@ -1692,12 +1783,63 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
     const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
 
     ImGui::Spacing();
-    draw_gate_diagram(gate, panel_w);
+
+    // The vector diagram is the one call path in this panel that returns a struct by value (`GetCursorScreenPos`).
+    // Everything else is passed by reference, which is a pointer and cannot disagree about a calling convention.
+    // Until somebody has seen it draw, it is opt-in: the bar is the path that is known to work, and a crash here
+    // is one checkbox away from gone.
+    ImGui::Checkbox("Vector Gate Diagram", &g.draw_diagram);
+    ImGui::SetItemTooltip("Draws the gate to scale instead of as a bar. Off by default: it is the panel's only "
+                          "draw-list path and has not been seen drawing yet.");
+
+    if (g.draw_diagram)
+        draw_gate_diagram(gate, panel_w);
+    else
+        draw_bar("gate width", 0.0f, std::clamp(gate.width_mm / 54.0f, 0.0f, 1.0f));
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
 
     ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
                        gate.width_mm, gate.height_mm, diagonal, std::log2(43.2666f / diagonal));
+
+    end_section(tabs);
+}
+
+// The glass in front of the lens: diffusion and the ND stack. Every control is drawn from the shader's own
+// annotations, so a filter the pack adds appears here without an edit, and a retuned range cannot be drawn stale.
+void draw_lens_filters(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Lens Filters - Advanced", tabs, false))
+        return;
+
+    if (lookup_uniform("HC_LensFilters.fx", "DiffMode") == 0)
+    {
+        text_wrapped(kBad, "HC Lens Filters is not loaded, so there is no glass in front of this lens.");
+        end_section(tabs);
+        return;
+    }
+
+    ImGui::TextDisabled("Diffusion");
+    draw_choice(runtime, "HC_LensFilters.fx", "DiffMode");
+    draw_choice(runtime, "HC_LensFilters.fx", "DiffGrade");
+
+    if (read_int_default(runtime, lookup_uniform("HC_LensFilters.fx", "DiffMode"), 0) == 0)
+        text_dim_wrapped("Mode is Off, so Grade is not doing anything yet.");
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("Neutral Density");
+    draw_slider(runtime, "HC_LensFilters.fx", "NdStops");
+    draw_toggle(runtime, "HC_LensFilters.fx", "NdCompensate");
+    draw_choice(runtime, "HC_LensFilters.fx", "NdPreset");
+    draw_slider(runtime, "HC_LensFilters.fx", "VndIntensity");
+    draw_slider(runtime, "HC_LensFilters.fx", "VndRotation");
+    draw_slider(runtime, "HC_LensFilters.fx", "SpotStops");
+
+    // The variable ND's X only exists once there is density to make it, and saying so beats a slider that
+    // appears to do nothing.
+    if (read_float_default(runtime, lookup_uniform("HC_LensFilters.fx", "NdStops"), 0.0f) <= 0.0f
+        && read_float_default(runtime, lookup_uniform("HC_LensFilters.fx", "VndIntensity"), 0.0f) > 0.0f)
+        text_dim_wrapped("Density is 0, so the cross has nothing to darken against.");
 
     end_section(tabs);
 }
@@ -1844,6 +1986,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     draw_body(runtime, tabs);
     draw_lens_section(runtime, tabs, panel_w);
     draw_sensor(runtime, tabs, panel_w);
+    draw_lens_filters(runtime, tabs);
     draw_mastering(runtime, tabs);
     draw_optics(runtime, tabs);
 
