@@ -33,6 +33,7 @@
 
 #include "hc_controls.h"
 #include "lens_file.h"
+#include "shader_source.h"
 
 namespace {
 
@@ -89,6 +90,8 @@ struct state
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
     bool                          dirt_preview = true;
     int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
+    std::vector<hc::body_gate>    body_gates;        // HC_CAM_GATE, one row per body
+    std::vector<int>              body_lenses;       // HC_BODY_LENS, body row -> lens row
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -545,6 +548,14 @@ void rebuild(effect_runtime *runtime)
     g.techniques.clear();
     g.look_controls.clear();   // cleared here, not in rebuild_controls(): the early return below leaves it otherwise
 
+    // The two profile tables, read from the pack's own shader source: a uniform cannot carry a table, and the index
+    // the link resolves from lives in a texture an add-on cannot read. If the file cannot be found the vectors stay
+    // empty and the panel keeps saying "gate from body" instead of inventing a number.
+    if (const std::filesystem::path profiles = hc::find_shader_file(runtime, "HC_SensorProfiles.fxh"); !profiles.empty())
+        hc::read_body_gates(hc::read_whole_file(profiles), g.body_gates);
+    if (const std::filesystem::path link = hc::find_shader_file(runtime, "HC_CameraLink.fx"); !link.empty())
+        hc::read_body_lenses(hc::read_whole_file(link), g.body_lenses);
+
     // Set, not cleared: this pass may well return before it has rebuilt anything (see below), and the flag is what
     // makes the next present try again.
     g.dirty = true;
@@ -740,7 +751,11 @@ bool apply_look(effect_runtime *runtime, const std::vector<hc::preset_entry> &en
         uint32_t length = 1;
         runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
 
-        const uint32_t count  = std::max<uint32_t>(rows * cols * length, 1);
+        // `length` is zero for a non-array uniform, so it needs the same max() the scan uses, and the result is
+        // capped at the four floats `components` actually has: a key that names a matrix would otherwise make the
+        // setter read past the array.
+        const uint32_t count  = std::min<uint32_t>(
+            std::max<uint32_t>(rows * cols * std::max<uint32_t>(length, 1), 1), 4);
         const bool     floats = is_float_format(base) || base == format::unknown;
 
         if (floats)
@@ -1095,6 +1110,33 @@ std::string pack_items(const std::string &items)
 
     packed.push_back('\0');
     return packed;
+}
+
+// The nth entry of a `ui_items` list, or empty. The list is NUL-separated; the name of a combo item is the only
+// place the pack spells a body or a lens out, so resolving an index means asking the shader for its own words.
+std::string item_at(const std::string &items, int index)
+{
+    if (index < 0)
+        return std::string();
+
+    int at = 0;
+    std::string item;
+
+    for (const char letter : items)
+    {
+        if (letter != '\0')
+        {
+            item.push_back(letter);
+            continue;
+        }
+
+        if (at++ == index)
+            return item;
+
+        item.clear();
+    }
+
+    return at == index ? item : std::string();
 }
 
 float dirt_value(effect_runtime *runtime, const char *uniform, float fallback)
@@ -1685,6 +1727,22 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 // ---------------------------------------------------------------------------------------- main sections
 
 
+// Which body row the camera is really on: the sensor's own choice, or the link's model when the sensor follows it.
+// Both mappings are the shader's, not guesses: HC_BODY_ROW_FROM_ITEM(i) is (i - 2) in HC_DigitalSensor.fx, and the
+// link's CameraModel is one-based over the same rows.
+int resolved_body_row(effect_runtime *runtime)
+{
+    const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), -1);
+
+    if (preset == 1)
+    {
+        const int model = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "CameraModel"), -1);
+        return model >= 1 ? model - 1 : -1;
+    }
+
+    return preset >= 2 ? preset - 2 : -1;
+}
+
 void draw_body(effect_runtime *runtime)
 {
     if (!sub_section("Camera Body"))
@@ -1770,6 +1828,26 @@ void draw_lens_section(effect_runtime *runtime, float panel_w)
     // controls.
     draw_choice(runtime, "HC_CameraLink.fx", "LensPreset");
 
+    // "From Camera" is the glass the body is sold with. HC_BODY_LENS maps the body row to a lens row, and a lens row
+    // names an item in the combo directly above, so the panel can say which lens is actually on the camera instead
+    // of leaving the selector pointing at itself. Both tables come from the pack's source.
+    if (read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0) == 1)
+    {
+        const int body_row = resolved_body_row(runtime);
+        if (body_row >= 0 && body_row < static_cast<int>(g.body_lenses.size()))
+        {
+            const std::string items = annotation_text(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), "ui_items");
+            // Row 0 is the manual lens, whose combo item (index 0) is "Manual" - row + 1 would name "From Camera",
+            // i.e. the selector pointing at itself, which this line exists to avoid.
+            const int row = g.body_lenses[body_row];
+            const std::string lens = row > 0 ? item_at(items, row + 1) : std::string();
+            if (!lens.empty())
+                text_dim_wrapped(("Following the body: " + lens + ".").c_str());
+            else if (row == 0)
+                text_dim_wrapped("Following the body: its manual lens, driven by the sliders below.");
+        }
+    }
+
     draw_aperture_widget(runtime, panel_w);
 
     ImGui::Spacing();
@@ -1822,11 +1900,21 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
 
     const int gate_index = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0);
 
-    // "From Sensor Body" is the one gate with no size to draw: the link takes it from the body's published index in
-    // a texture an add-on cannot read. Drawing full frame instead is what made the diagram look stale whenever the
-    // body was changed anywhere else - it was showing a number that had stopped being true.
-    const bool gate_known = (gate_index != 6);
-    const gate_size gate  = gate_mm(gate_index);
+    // "From Sensor Body" is not a size the runtime publishes as a uniform: the link resolves it from the sensor's
+    // body row and its own HC_CAM_GATE table, both compile-time. That table is read from the pack's source, so the
+    // diagram draws the body's real gate. Without the file it says "gate from body" instead of standing a full frame
+    // in for it - which is what made the drawing look stale every time the body changed.
+    const bool from_body = (gate_index == 6);
+    const int  body_row  = from_body ? resolved_body_row(runtime) : -1;
+
+    gate_size gate       = gate_mm(gate_index);
+    bool      gate_known = !from_body;
+
+    if (from_body && body_row >= 0 && body_row < static_cast<int>(g.body_gates.size()))
+    {
+        gate = { g.body_gates[body_row].width_mm, g.body_gates[body_row].height_mm };
+        gate_known = true;
+    }
 
     ImGui::Spacing();
 
@@ -1849,8 +1937,6 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
     else
         text_dim_wrapped("Gate follows the body: its size is in a texture the add-on cannot read, so pick a named gate "
                          "to see it drawn. The optics below still use the numbers the link publishes.");
-
-    text_dim_wrapped("Same millimetre scale as the 36x24 box; the selector above switches it.");
 
     sub_end();
 }
@@ -2153,7 +2239,6 @@ void draw_reflection(effect_runtime *runtime)
 
 void draw_stack_check(effect_runtime *runtime)
 {
-    (void)runtime;
     sub_section("Stack Check - Advanced");
 
     const int link = link_index();
@@ -2178,7 +2263,11 @@ void draw_stack_check(effect_runtime *runtime)
     // hunting for HC_DoF in a list of forty effects is the reason this exists.
     for (technique_row &row : g.techniques)
     {
-        bool enabled = row.enabled;
+        // Read the live state, not the one captured at rebuild: a technique can be switched in ReShade's own list or
+        // by a preset load, and a checkbox showing the old value would restore it on the next click.
+        bool enabled = runtime->get_technique_state(row.handle);
+        row.enabled = enabled;
+
         const std::string label = technique_label(row.name);
         if (ImGui::Checkbox(label.c_str(), &enabled))
         {
@@ -2192,18 +2281,19 @@ void draw_stack_check(effect_runtime *runtime)
     if (ImGui::Button("Apply Recommended Order"))
         apply_recommended_order(runtime);
     ImGui::EndDisabled();
+
+    // The tooltip belongs to the button it describes; placed after SameLine it attaches to Re-check instead.
+    ImGui::SetItemTooltip("Reorders only the HC techniques, inside the slots they already occupy.");
+
     ImGui::SameLine();
     if (ImGui::Button("Re-check"))
         g.dirty = true;
-
-    ImGui::SetItemTooltip("Reorders only the HC techniques, inside the slots they already occupy.");
     sub_end();
 
 }
 
 void draw_lens_presets(effect_runtime *runtime)
 {
-    (void)runtime;
     sub_section("Lens Presets - Advanced");
 
     if (g.lens.empty())
@@ -2283,7 +2373,12 @@ void draw_lens_presets(effect_runtime *runtime)
 
         // The FOV link lives here rather than in the status section because it *drives* the lens: with it on,
         // the focal length above is no longer the user's to set.
-        ImGui::BeginDisabled(g.igcs_fov == 0);
+        // The link publishes a preset lens from its own table and ignores FocalLength while it does, so a FOV link
+        // that only writes FocalLength cannot move the image. It is offered only in Manual.
+        const int lens_row = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
+        const bool fov_can_drive = (lens_row == 0);
+
+        ImGui::BeginDisabled(g.igcs_fov == 0 || !fov_can_drive);
         if (ImGui::Checkbox("Follow the game's FOV", &g.fov_follow))
         {
             // Re-calibrate to whatever the lens is at the moment it is switched on, whichever direction.
@@ -2294,6 +2389,10 @@ void draw_lens_presets(effect_runtime *runtime)
         ImGui::SetItemTooltip("Ties the focal length to the field of view IGCS Connector reports, so zooming "
                               "the game's camera zooms the optics. The lens as it stands when this is switched "
                               "on is the reference; the Focal Length control is driven while it is on.");
+
+        if (!fov_can_drive)
+            text_dim_wrapped("Lens Preset is not Manual: the link publishes its own lens, so the FOV link cannot "
+                             "drive it. Choose Manual to use this.");
 
         float degrees = 0.0f;
         if (g.igcs_fov == 0)
@@ -2306,14 +2405,13 @@ void draw_lens_presets(effect_runtime *runtime)
         else
             ImGui::TextDisabled("%.1f deg.", degrees);
 
-        sub_end();
     }
 
+    sub_end();
 }
 
 void draw_looks(effect_runtime *runtime)
 {
-    (void)runtime;
     sub_section("Looks - Advanced");
 
     // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
@@ -2391,7 +2489,6 @@ void draw_looks(effect_runtime *runtime)
 
 void draw_status(effect_runtime *runtime)
 {
-    (void)runtime;
     sub_section("Status - Advanced");
 
     for (const resolved_control &control : g.status)
@@ -2465,43 +2562,52 @@ void draw_panel(effect_runtime *runtime, bool tabs)
 
 
     // Five groups, in the order the frame travels: the rig, what it sees, the glass, the filters, the grade, then
-    // the machinery. Thirteen collapsing headers made a person hunt through accordions for a control they could
-    // through accordions, and a selector one group away from its own preview was the same problem wearing a
-    // different hat.
+    // the machinery. Thirteen collapsing headers made a person hunt through accordions, and a selector one group
+    // away from its own preview was the same problem wearing a different hat.
     if (begin_section("Body and Sensor", tabs, true))
     {
+        ImGui::PushID("body_sensor");
         draw_body(runtime);
         draw_sensor(runtime, panel_w);
+        ImGui::PopID();
         end_section(tabs);
     }
 
     if (begin_section("Lens and Optics", tabs, true))
     {
+        ImGui::PushID("lens_optics");
         draw_lens_section(runtime, panel_w);
         draw_optics(runtime);
+        ImGui::PopID();
         end_section(tabs);
     }
 
     if (begin_section("Filters and Dirt", tabs, false))
     {
+        ImGui::PushID("filters_dirt");
         draw_lens_filters(runtime);
         draw_dirt(runtime);
+        ImGui::PopID();
         end_section(tabs);
     }
 
     if (begin_section("Mastering and Looks", tabs, true))
     {
+        ImGui::PushID("mastering_looks");
         draw_mastering(runtime);
         draw_looks(runtime);
+        ImGui::PopID();
         end_section(tabs);
     }
 
     if (begin_section("Diagnostics", tabs, false))
     {
+        ImGui::PushID("diagnostics");
         draw_stack_check(runtime);
         draw_lens_presets(runtime);
         draw_status(runtime);
         draw_reflection(runtime);
+        ImGui::PopID();
         end_section(tabs);
     }
 
@@ -2572,6 +2678,11 @@ void draw_osd(effect_runtime *runtime)
     if (!g.osd || g.osd_focal == 0)
         return;
 
+    // These handles were resolved for one runtime and die on a reload or a device reset. Until rebuild() has
+    // re-resolved them, reading one is a call on an opaque id that no longer means anything.
+    if (g.dirty || g.runtime != runtime)
+        return;
+
     float focal = 0.0f, fstop = 0.0f, comp = 0.0f;
     int32_t iso = 0;
 
@@ -2620,6 +2731,10 @@ bool game_fov(effect_runtime *runtime, float &degrees)
 void update_fov_link(effect_runtime *runtime)
 {
     if (!g.fov_follow || g.osd_focal == 0)
+        return;
+
+    // Same rule as the OSD: a handle that has not been re-resolved for this runtime is not a handle.
+    if (g.dirty || g.runtime != runtime)
         return;
 
     float degrees = 0.0f;
