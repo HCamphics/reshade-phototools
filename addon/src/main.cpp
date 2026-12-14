@@ -1320,7 +1320,10 @@ bool draw_slider(effect_runtime *runtime, const char *effect, const char *unifor
         const float lo = annotation_float(runtime, var, "ui_min", 0.0f);
         const float hi = annotation_float(runtime, var, "ui_max", 1.0f);
 
-        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.3f"))
+        // Two decimals unless the range is too fine to read at that: a gain of 1.00 is a number, +0.0030 is not,
+        // and three decimals on every slider made multiplicative controls look like signed offsets.
+        const char *format = (hi - lo) > 0.5f ? "%.2f" : "%.3f";
+        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, format))
         {
             runtime->set_uniform_value_float(var, &value, 1);
             changed = true;
@@ -2055,7 +2058,8 @@ void draw_reflected_control(effect_runtime *runtime, const look_control &control
         float value = 0.0f;
         runtime->get_uniform_value_float(control.var, &value, 1);
 
-        const bool moved = has_range ? ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.3f")
+        const bool moved = has_range ? ImGui::SliderFloat(label.c_str(), &value, lo, hi,
+                                                          (hi - lo) > 0.5f ? "%.2f" : "%.3f")
                                      : ImGui::DragFloat(label.c_str(), &value, 0.001f);
         if (moved)
             runtime->set_uniform_value_float(control.var, &value, 1);
