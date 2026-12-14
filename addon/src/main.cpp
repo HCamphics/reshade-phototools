@@ -1463,7 +1463,7 @@ gate_size gate_mm(int index)
     return kGates[std::clamp(index, 0, kCount - 1)];
 }
 
-void draw_gate_diagram(gate_size gate, float canvas_w)
+void draw_gate_diagram(gate_size gate, float canvas_w, bool known = true)
 {
     constexpr float kBaseWidth  = 156.0f;
     constexpr float kBaseHeight = 108.0f;
@@ -1506,9 +1506,12 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
                            std::min(gate.height_mm * ppm, canvas.y - band - 2.0f * inset));
     const ImVec2 gate_pos(centre.x - gate_size.x * 0.5f, centre.y - gate_size.y * 0.5f);
 
-    ImVec4 sensor = fill;
-    sensor.w = 0.82f;
-    rect("##gate", gate_pos, gate_size, sensor);
+    if (known)
+    {
+        ImVec4 sensor = fill;
+        sensor.w = 0.82f;
+        rect("##gate", gate_pos, gate_size, sensor);
+    }
 
     // The 36x24 reference as four hairlines, after the gate so a gate that fills the frame cannot hide it.
     const float thin = std::max(1.0f, scale);
@@ -1518,7 +1521,10 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     rect("##ref_right",  ImVec2(ref_pos.x + ref_size.x - thin, ref_pos.y), ImVec2(thin, ref_size.y), outline);
 
     ImGui::SetCursorPos(ImVec2(inset, canvas.y - band + 1.0f * scale));
-    ImGui::TextDisabled("%.2f x %.2f mm", gate.width_mm, gate.height_mm);
+    if (known)
+        ImGui::TextDisabled("%.2f x %.2f mm", gate.width_mm, gate.height_mm);
+    else
+        ImGui::TextDisabled("gate from body");
 
     ImGui::SetCursorPos(ImVec2(inset, canvas.y - band - 11.0f * scale));
     ImGui::TextDisabled("36x24 ref");
@@ -1573,11 +1579,49 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
         return;
     }
 
-    // The iris is a read-out, not a drawing: a polygon needs screen coordinates and this runtime does not answer the
-    // calls that hand them out. The spec's answer is better than either - HC_CameraLink bakes its pupil into a
-    // texture, and a texture is an `ImGui::Image` away from being scroll-correct and theme-correct for free.
-    ImGui::Text("%.0f mm  f/%.1f  %d blades", focal, fstop, sides);
-    ImGui::TextDisabled("curvature %.2f, cat eye %.2f", curve, catseye);
+    // The iris, drawn the way the shader builds it: `sides` blades whose edges bow toward the circumscribed circle by
+    // the blade curvature, narrowed by the cat's eye the way mechanical vignetting closes an off-axis pupil.
+    const float  size   = std::clamp(panel_w * 0.46f, 96.0f, 140.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    if (list == nullptr)
+        return;
+
+    const ImVec2 centre(origin.x + size * 0.5f, origin.y + size * 0.5f);
+    const float  radius = size * 0.42f;
+
+    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size),
+                        ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f), 3.0f);
+
+    const int steps = std::clamp(sides * 12, 36, 320);
+    std::vector<ImVec2> points;
+    points.reserve(static_cast<std::size_t>(steps));
+
+    const float half   = 3.14159265f / static_cast<float>(sides);
+    const float squash = 1.0f - 0.28f * catseye;
+
+    for (int step = 0; step < steps; ++step)
+    {
+        const float turn  = (static_cast<float>(step) / static_cast<float>(steps)) * 2.0f * 3.14159265f;
+        const float blade = std::fmod(turn, 2.0f * half) - half;
+
+        // A straight blade is the regular polygon's apothem form; curve = 1 bows it out to the full circle.
+        const float flat  = std::cos(half) / std::max(std::cos(blade), 1e-3f);
+        const float bowed = flat + (1.0f - flat) * curve;
+        const float r     = radius * bowed;
+
+        points.push_back(ImVec2(centre.x + std::cos(turn) * r, centre.y + std::sin(turn) * r * squash));
+    }
+
+    ImVec4 iris = ImGui::GetStyle().Colors[ImGuiCol_Text];
+    iris.w = 0.82f;
+    list->AddConvexPolyFilled(points.data(), steps, ImGui::GetColorU32(iris));
+    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size),
+                  ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 3.0f, 0, 1.0f);
+
+    ImGui::TextDisabled("%.0f mm  f/%.1f  %d blades  curve %.2f  cat eye %.2f", focal, fstop, sides, curve, catseye);
 }
 
 
@@ -1675,6 +1719,44 @@ void draw_body(effect_runtime *runtime)
     draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
 
     const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), -1);
+
+    // "From Camera Link" is an indirection, not an answer: the sensor is following whatever HC_CameraLink.CameraModel
+    // holds, and that uniform is readable. So the panel says which body is actually on the camera instead of naming
+    // the pointer. The name comes from the link's own ui_items, so a body added there appears here unedited.
+    if (preset == 1)
+    {
+        const effect_uniform_variable model = lookup_uniform("HC_CameraLink.fx", "CameraModel");
+        const int index = read_int_default(runtime, model, -1);
+        const std::string items = annotation_text(runtime, model, "ui_items");
+
+        std::string resolved;
+        if (!items.empty() && index >= 0)
+        {
+            int at = 0;
+            std::string item;
+            for (const char letter : items)
+            {
+                if (letter != '\0')
+                {
+                    item.push_back(letter);
+                    continue;
+                }
+                if (at++ == index)
+                {
+                    resolved = item;
+                    break;
+                }
+                item.clear();
+            }
+            if (resolved.empty() && at == index)
+                resolved = item;
+        }
+
+        if (!resolved.empty())
+            text_dim_wrapped(("Following the camera link: " + resolved + ".").c_str());
+        else if (index >= 0)
+            text_dim_wrapped("Following the camera link. HC Camera Link is not loaded to say which body that is.");
+    }
     if (preset < 0)
     {
         text_wrapped(kBad, "HC Digital Sensor is not loaded, so there is no body to describe.");
@@ -1764,13 +1846,19 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
         return;
     }
 
-    const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
+    const int gate_index = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0);
+
+    // "From Sensor Body" is the one gate with no size to draw: the link takes it from the body's published index in
+    // a texture an add-on cannot read. Drawing full frame instead is what made the diagram look stale whenever the
+    // body was changed anywhere else - it was showing a number that had stopped being true.
+    const bool gate_known = (gate_index != 6);
+    const gate_size gate  = gate_mm(gate_index);
 
     ImGui::Spacing();
 
     // Drawn at one millimetre scale with the 36x24 reference inside it, so a larger gate visibly overflows the frame
     // it is being compared with. The anchor is assembled without `GetCursorScreenPos`, which this build cannot call.
-    draw_gate_diagram(gate, panel_w);
+    draw_gate_diagram(gate, panel_w, gate_known);
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
 
@@ -1781,8 +1869,12 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
     const float stops_vs_full_frame = 2.0f * std::log2(diagonal / 43.2666f);
     const float stops_shown = std::fabs(stops_vs_full_frame) < 0.005f ? 0.0f : stops_vs_full_frame;
 
-    ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %+.2f stops vs full frame",
-                       gate.width_mm, gate.height_mm, diagonal, stops_shown);
+    if (gate_known)
+        ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %+.2f stops vs full frame",
+                           gate.width_mm, gate.height_mm, diagonal, stops_shown);
+    else
+        text_dim_wrapped("Gate follows the body: its size is in a texture the add-on cannot read, so pick a named gate "
+                         "to see it drawn. The optics below still use the numbers the link publishes.");
 
     text_dim_wrapped("Same millimetre scale as the 36x24 box; the selector above switches it.");
 
