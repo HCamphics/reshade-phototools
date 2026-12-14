@@ -1737,32 +1737,12 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 // ---------------------------------------------------------------------------------------- main sections
 
 
-// The master selector is not a preset this add-on invents. It is the three lists the pack already publishes, side
-// by side: the body from HC_DigitalSensor, the glass from HC_CameraLink, and the gate from the link. That is what
-// makes them one rig rather than three unrelated menus - both the body and the lens default to following the link,
-// so the sensible thing happens before anyone touches them, and every name here is the pack's own.
-//
-// An earlier version offered four invented combinations ("Deakins Open Gate", "70s Soviet Street", ...), which
-// meant the panel held a fifth vocabulary for the same idea and could not name a lens the pack ships.
-void draw_setup(effect_runtime *runtime)
-{
-    if (!sub_section("Camera Setup"))
-        return;
-
-    const bool body = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
-    const bool lens = draw_choice(runtime, "HC_CameraLink.fx", "LensPreset");
-    const bool gate = draw_choice(runtime, "HC_CameraLink.fx", "SensorGate");
-
-    if (!body && !lens && !gate)
-        text_wrapped(kBad, "Neither the camera link nor the digital sensor is loaded, so there is no rig to describe.");
-
-    sub_end();
-}
-
 void draw_body(effect_runtime *runtime)
 {
     if (!sub_section("Camera Body"))
         return;
+
+    draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
 
     const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), -1);
     if (preset < 0)
@@ -1845,17 +1825,16 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
     if (!sub_section("Sensor"))
         return;
 
-    const effect_uniform_variable gate_var = lookup_uniform("HC_CameraLink.fx", "SensorGate");
-    if (gate_var == 0)
+    // The selector sits directly above the diagram it changes. It used to live in a separate group, which is the
+    // pairing problem: a control one floor away from the only thing that shows what it did.
+    if (!draw_choice(runtime, "HC_CameraLink.fx", "SensorGate"))
     {
         text_wrapped(kBad, "HC Camera Link is not loaded: there is no gate to draw.");
         sub_end();
         return;
     }
 
-    // The choice itself lives in Camera Setup, where the body and the lens are: one control per value, three
-    // choices that make one rig. This section is what the choice looks like.
-    const gate_size gate = gate_mm(read_int_default(runtime, gate_var, 0));
+    const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
 
     ImGui::Spacing();
 
@@ -1866,13 +1845,16 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
     draw_gate_diagram(gate, panel_w);
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
-    const float stops_under = std::log2(43.2666f / diagonal);
 
-    // A full-frame gate has nothing to say about being under full frame, and `-0.00` is what a signed zero says
-    // when the ratio lands a hair above one. Snap the noise floor to zero instead of printing its sign.
-    ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
-                       gate.width_mm, gate.height_mm, diagonal,
-                       std::fabs(stops_under) < 0.005f ? 0.0f : stops_under);
+    // Stops follow area, not diagonal: the light a gate gathers scales with the square of its size, so the ratio is
+    // doubled. Reading it from the diagonal alone (the half-strength version) reported medium format as +0.34 stops
+    // when a bigger gate at the same f-stop is worth about +0.68. Positive means "more than full frame", which is
+    // why the line no longer says "under" - a gate can be over it, and "-0.68 under" read as a double negative.
+    const float stops_vs_full_frame = 2.0f * std::log2(diagonal / 43.2666f);
+    const float stops_shown = std::fabs(stops_vs_full_frame) < 0.005f ? 0.0f : stops_vs_full_frame;
+
+    ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %+.2f stops vs full frame",
+                       gate.width_mm, gate.height_mm, diagonal, stops_shown);
 
     sub_end();
 }
@@ -1949,6 +1931,8 @@ void draw_optics(effect_runtime *runtime)
 
     const optics_snapshot optics = compute_optics(runtime);
 
+    // The equivalent is what the frame would be shot at on full frame, so it is the smaller number on a larger gate:
+    // a 50 mm on medium format frames like a 39.5 mm on 35 mm. Printing the focal twice made it look like a no-op.
     ImGui::Text("%.1f mm (%.1f mm on full frame)  f/%.1f  focus %.2f m",
                 optics.focal_mm, optics.eq35_mm, optics.fstop, optics.focus_m);
 
@@ -2481,15 +2465,10 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     const float panel_w = content_width();
 
 
-    // Six groups, in the order the frame travels: the rig, what it sees, the glass, the filters, the grade, then
+    // Five groups, in the order the frame travels: the rig, what it sees, the glass, the filters, the grade, then
     // the machinery. Thirteen collapsing headers made a person hunt through accordions for a control they could
-    // already name; the sub-labels inside a group still say which part of the pack owns what.
-    if (begin_section("Setup", tabs, true))
-    {
-        draw_setup(runtime);
-        end_section(tabs);
-    }
-
+    // through accordions, and a selector one group away from its own preview was the same problem wearing a
+    // different hat.
     if (begin_section("Body and Sensor", tabs, true))
     {
         draw_body(runtime);
