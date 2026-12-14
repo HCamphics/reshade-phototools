@@ -88,6 +88,7 @@ struct state
     std::vector<resolved_control> dirt;            // the Lens Dirt section, resolved from kDirtControls
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
     bool                          dirt_preview = true;
+    int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -108,10 +109,6 @@ struct state
 
     // The mockup's own selections. They are indexes into the pack's combo uniforms, so the panel shows what the
     // shaders hold rather than a second copy that can drift: `setup` is the only one that is purely the add-on's.
-
-    // The panel's only ImDrawList path, and therefore its only unproven one. Deliberately not persisted: a setting
-    // that can take a game down should be one click away from off, not remembered across sessions.
-    bool draw_diagram = false;
 
     // The Optics section reads three more uniforms; every one falls back when the effect is not installed.
     effect_uniform_variable focus_distance {};
@@ -1195,14 +1192,22 @@ void draw_dirt_preview(effect_runtime *runtime)
 // form that fits each surface. `EndSection` is only called when this returned true.
 bool begin_section(const char *name, bool tabs, bool open)
 {
-    if (tabs)
-        return ImGui::BeginTabItem(name);
+    const bool shown = tabs ? ImGui::BeginTabItem(name)
+                            : ImGui::CollapsingHeader(name, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
 
-    return ImGui::CollapsingHeader(name, open ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    // ImGui puts a widget's label to the right of it, and a full-width widget leaves that label no room at all -
+    // "Highlight Rolloff" printed as "Highlight Rollof". The label column is reserved here, once, rather than at
+    // every call site: 42 % of the column is text, 58 % is the control.
+    if (shown)
+        ImGui::PushItemWidth(content_width() * 0.58f);
+
+    return shown;
 }
 
 void end_section(bool tabs)
 {
+    ImGui::PopItemWidth();
+
     if (tabs)
         ImGui::EndTabItem();
 }
@@ -1524,15 +1529,22 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     const float opening_w = std::max(opening_max.x - opening_min.x, 1.0f);
     const float opening_h = std::max(opening_max.y - opening_min.y, 1.0f);
 
-    // Fit by the tight side, so a scope gate and a 65 mm gate both stay inside the opening.
-    const float fit    = std::min(opening_w / std::max(gate.width_mm, 1.0f),
-                                  opening_h / std::max(gate.height_mm, 1.0f));
-    const float gate_w = gate.width_mm * fit;
-    const float gate_h = gate.height_mm * fit;
+    // One millimetre scale for both rectangles, set by the full-frame box so the reference never moves: the gate is
+    // drawn inside the 36x24 frame it is being compared with. A medium-format gate simply overflows the box, which
+    // is the informative part - the number below says how much.
+    const float  ppm    = std::min(opening_w / 36.0f, opening_h / 24.0f) * 0.94f;
+    const ImVec2 centre = ImVec2((opening_min.x + opening_max.x) * 0.5f, (opening_min.y + opening_max.y) * 0.5f);
 
-    const ImVec2 gate_min = ImVec2(opening_min.x + (opening_w - gate_w) * 0.5f,
-                                   opening_min.y + (opening_h - gate_h) * 0.5f);
-    const ImVec2 gate_max = ImVec2(gate_min.x + gate_w, gate_min.y + gate_h);
+    const float  ref_w = 36.0f * ppm;
+    const float  ref_h = 24.0f * ppm;
+    const ImVec2 ref_min = ImVec2(centre.x - ref_w * 0.5f, centre.y - ref_h * 0.5f);
+    const ImVec2 ref_max = ImVec2(centre.x + ref_w * 0.5f, centre.y + ref_h * 0.5f);
+    list->AddRect(ref_min, ref_max, IM_COL32(96, 102, 112, 255), 0.0f, 0, 1.0f);
+
+    const float  gate_w = gate.width_mm * ppm;
+    const float  gate_h = gate.height_mm * ppm;
+    const ImVec2 gate_min = ImVec2(centre.x - gate_w * 0.5f, centre.y - gate_h * 0.5f);
+    const ImVec2 gate_max = ImVec2(centre.x + gate_w * 0.5f, centre.y + gate_h * 0.5f);
 
     list->AddRectFilled(gate_min, gate_max, sensor_col, 1.0f);
     list->AddRect(gate_min, gate_max, sensor_edge, 1.0f, 0, 1.0f);
@@ -1549,18 +1561,82 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
 // The aperture / psf preview from the mockup. Aperture comes from the link's baked pupil field when it has one - the
 // red channel is the pupil radius - and from the blade count when it does not. The psf is a kernel the pack ships,
 // which is the shape the bokeh is convolved with.
+// The iris, drawn the way the shader builds it: `sides` blades whose edges bow toward the circumscribed circle by
+// the blade curvature, narrowed by the cat's eye the way mechanical vignetting closes an off-axis pupil. It replaces
+// a bar that encoded one number and a sentence that encoded two more, in twice the height.
 void draw_aperture_widget(effect_runtime *runtime, float panel_w)
 {
-    (void)panel_w;
+    const int   sides   = std::clamp(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureSides"), 7), 3, 32);
+    const float curve   = std::clamp(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureBladeCurvature"), 0.0f), 0.0f, 1.0f);
+    const float catseye = std::clamp(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "CatEye"), 0.0f), 0.0f, 1.0f);
 
-    const int   sides  = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureSides"), 7);
-    const float curve  = read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureBladeCurvature"), 0.0f);
-    const float catseye = read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "CatEye"), 0.0f);
+    // Aperture or point spread: the two things a lens is described by, and the two the mockup put in this viewport.
+    // The PSF is the kernel the bloom actually convolves with - a shipped texture, bound by the effect, not a second
+    // drawing of it that could disagree with the frame.
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::Combo("View", &g.preview_mode, "Iris\0PSF (kernel)\0");
+    ImGui::SetItemTooltip("The iris as the shader builds it, or the point spread function the bloom convolves with.");
 
-    // The pupil as a line rather than a picture: a drawing needs screen coordinates, and the call that returns them
-    // hands back an ImVec2, which this build cannot do through ReShade's function table without crashing.
-    ImGui::TextDisabled("pupil: %d blades, curvature %.2f, cat-eye %.2f", sides, curve, catseye);
-    draw_bar("iris", 0.5f - curve * 0.5f, 0.5f + curve * 0.5f);
+    // The mockup's 140x140 viewport, shrunk to the column when the column is narrower than that.
+    const float size   = std::clamp(panel_w * 0.46f, 96.0f, 140.0f);
+
+    if (g.preview_mode == 1)
+    {
+        resource_view bound {};
+        const effect_texture_variable kernel = lookup_texture("HC_FFTBloom.fx", "TexBloomKernel0");
+        if (kernel != 0)
+            runtime->get_texture_binding(kernel, &bound, nullptr);
+
+        if (bound.handle == 0)
+        {
+            text_dim_wrapped("No bloom kernel is bound: enable HC FFT Bloom and reload to see its point spread.");
+            return;
+        }
+
+        // `Image` is safe where `GetCursorScreenPos` was not: it takes the reference and the size by reference and
+        // hands the texture back to ReShade's own renderer, which is the same one drawing every glyph here.
+        ImGui::Image(ImTextureRef(static_cast<ImTextureID>(bound.handle)), ImVec2(size, size),
+                     ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
+        ImGui::SetItemTooltip("The kernel from Textures/Kernels, sampled by the bloom this frame.");
+        return;
+    }
+
+    const ImVec2 origin = screen_anchor();
+    ImGui::Dummy(ImVec2(size, size));
+
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    if (list == nullptr)
+        return;
+
+    const ImVec2 centre = ImVec2(origin.x + size * 0.5f, origin.y + size * 0.5f);
+    const float  radius = size * 0.42f;
+
+    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size), IM_COL32(14, 16, 20, 255), 3.0f);
+
+    const int steps = std::clamp(sides * 12, 36, 320);
+    std::vector<ImVec2> points;
+    points.reserve(static_cast<std::size_t>(steps));
+
+    const float half   = 3.14159265f / static_cast<float>(sides);
+    const float squash = 1.0f - 0.28f * catseye;
+
+    for (int step = 0; step < steps; ++step)
+    {
+        const float turn  = (static_cast<float>(step) / static_cast<float>(steps)) * 2.0f * 3.14159265f;
+        float       blade = std::fmod(turn, 2.0f * half) - half;   // position along the current blade edge
+
+        // A straight blade is the regular polygon's apothem form; curve = 1 bows it out to the full circle.
+        const float flat  = std::cos(half) / std::max(std::cos(blade), 1e-3f);
+        const float bowed = flat + (1.0f - flat) * curve;
+        const float r     = radius * bowed;
+
+        points.push_back(ImVec2(centre.x + std::cos(turn) * r, centre.y + std::sin(turn) * r * squash));
+    }
+
+    list->AddConvexPolyFilled(points.data(), steps, IM_COL32(212, 204, 186, 255));
+
+    // The open aperture's own edge, so a fully closed pupil still reads as a shape rather than a dot.
+    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size), IM_COL32(60, 66, 74, 255), 3.0f, 0, 1.0f);
 }
 
 // ---------------------------------------------------------------------------------------- optics
@@ -1706,21 +1782,43 @@ void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
         return;
     }
 
+    // The lens choice belongs here, above the sliders it governs, the way the body sits above its own numbers and
+    // the gate above its diagram. It was listed under a diagnostics section, one floor away from everything it
+    // controls.
+    draw_choice(runtime, "HC_CameraLink.fx", "LensPreset");
+
     draw_aperture_widget(runtime, panel_w);
 
     ImGui::Spacing();
-    draw_slider(runtime, "HC_CameraLink.fx", "FocalLength");
-    draw_slider(runtime, "HC_CameraLink.fx", "ApertureNumber");
-    draw_slider(runtime, "HC_CameraLink.fx", "ApertureSides");
-    draw_slider(runtime, "HC_CameraLink.fx", "ApertureBladeCurvature");
-    draw_slider(runtime, "HC_CameraLink.fx", "CatEye");
 
-    // The lens preset switch is the one control that turns all of the above into suggestions: anything but Manual
-    // makes the link publish a table lens and ignore these sliders, which is worth saying where the sliders are.
-    const int preset = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
-    if (preset != 0)
-        text_wrapped(kNotice, "Lens Preset is not Manual: the link publishes its own lens and these sliders "
-                              "have no effect until it is.");
+    // A preset lens made these sliders inert while looking and feeling live: the warning underneath them was the
+    // only thing saying so, and a warning that arrives after the drag is not a warning. Dragging any of them now
+    // selects Manual first, so the control a person touched is the control that takes effect - the failure the
+    // panel was reporting instead of preventing.
+    const int before = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
+
+    bool moved = draw_slider(runtime, "HC_CameraLink.fx", "FocalLength");
+    moved = draw_slider(runtime, "HC_CameraLink.fx", "ApertureNumber") || moved;
+    moved = draw_slider(runtime, "HC_CameraLink.fx", "ApertureSides") || moved;
+    moved = draw_slider(runtime, "HC_CameraLink.fx", "ApertureBladeCurvature") || moved;
+    moved = draw_slider(runtime, "HC_CameraLink.fx", "CatEye") || moved;
+
+    if (moved && before != 0)
+    {
+        const int32_t manual = 0;
+        const effect_uniform_variable preset = lookup_uniform("HC_CameraLink.fx", "LensPreset");
+        if (preset != 0)
+            runtime->set_uniform_value_int(preset, &manual, 1);
+
+        set_message("Lens Preset is Manual now: the sliders drive the lens.");
+    }
+    else if (before != 0)
+    {
+        // While a preset is published these numbers describe the preset, not the sliders. Saying that is the whole
+        // difference between "the slider is broken" and "a preset owns this right now".
+        text_dim_wrapped("A preset lens is published: these three show what it publishes. Moving one switches to "
+                         "Manual and keeps the value you set.");
+    }
 
     end_section(tabs);
 }
@@ -1748,20 +1846,16 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
     // Everything else is passed by reference, which is a pointer and cannot disagree about a calling convention.
     // Until somebody has seen it draw, it is opt-in: the bar is the path that is known to work, and a crash here
     // is one checkbox away from gone.
-    ImGui::Checkbox("Vector Gate Diagram", &g.draw_diagram);
-    ImGui::SetItemTooltip("Draws the gate to scale instead of as a bar. Off by default: it is the panel's only "
-                          "draw-list path, and it took the game down once before it was rebuilt without the "
-                          "one ImGui call this build cannot make.");
-
-    if (g.draw_diagram)
-        draw_gate_diagram(gate, panel_w);
-    else
-        draw_bar("gate width", 0.0f, std::clamp(gate.width_mm / 54.0f, 0.0f, 1.0f));
+    draw_gate_diagram(gate, panel_w);
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
+    const float stops_under = std::log2(43.2666f / diagonal);
 
+    // A full-frame gate has nothing to say about being under full frame, and `-0.00` is what a signed zero says
+    // when the ratio lands a hair above one. Snap the noise floor to zero instead of printing its sign.
     ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
-                       gate.width_mm, gate.height_mm, diagonal, std::log2(43.2666f / diagonal));
+                       gate.width_mm, gate.height_mm, diagonal,
+                       std::fabs(stops_under) < 0.005f ? 0.0f : stops_under);
 
     end_section(tabs);
 }
@@ -1815,7 +1909,7 @@ void draw_mastering(effect_runtime *runtime, bool tabs)
 
     draw_slider(runtime, "HC_Mastering.fx", "Amount");
     draw_slider(runtime, "HC_Mastering.fx", "BleachBypass");
-    draw_slider(runtime, "HC_Mastering.fx", "GamutCompress");
+    draw_choice(runtime, "HC_Mastering.fx", "GamutCompress");
     draw_slider(runtime, "HC_Mastering.fx", "Rolloff");
 
     ImGui::Separator();
@@ -2089,11 +2183,6 @@ void draw_panel(effect_runtime *runtime, bool tabs)
 
     if (tabs)
         ImGui::BeginTabBar("hc_sections");
-    else
-    {
-        ImGui::TextUnformatted("HC Phototools Helper");
-        ImGui::Separator();
-    }
 
 
     const float panel_w = content_width();
