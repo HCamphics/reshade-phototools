@@ -1462,28 +1462,21 @@ gate_size gate_mm(int index)
     return kGates[std::clamp(index, 0, kCount - 1)];
 }
 
-// Where a distance lands on the ruler's log scale, 0 at a quarter of a metre and 1 at a hundred.
-float log_fraction(float meters)
+void dashed_rect(ImDrawList *list, const ImVec2 &min, const ImVec2 &max, ImU32 colour, float dash)
 {
-    const float clamped = std::clamp(meters, 0.25f, 100.0f);
-    return (std::log10(clamped) - std::log10(0.25f)) / (std::log10(100.0f) - std::log10(0.25f));
-}
+    for (float x = min.x; x < max.x; x += dash * 2.0f)
+    {
+        const float end = std::min(x + dash, max.x);
+        list->AddLine(ImVec2(x, min.y), ImVec2(end, min.y), colour, 1.0f);
+        list->AddLine(ImVec2(x, max.y), ImVec2(end, max.y), colour, 1.0f);
+    }
 
-// A one-line bar: the panel's graphs as a fixed-width string of characters, which is text and therefore safe to
-// draw. Twenty cells, not forty: with the label and the brackets this line was 53 characters, about 371 px in a
-// 295 px column, so the far end of every graph was cut off - which is exactly the end that carries the answer.
-void draw_bar(const char *label, float from, float to)
-{
-    constexpr int kCells = 20;
-    std::string   bar(kCells, '-');
-
-    const int first = std::clamp(static_cast<int>(from * kCells), 0, kCells - 1);
-    const int last  = std::clamp(static_cast<int>(to * kCells), first, kCells - 1);
-
-    for (int cell = first; cell <= last; ++cell)
-        bar[cell] = '#';
-
-    ImGui::TextDisabled("%-6s [%s]", label, bar.c_str());
+    for (float y = min.y; y < max.y; y += dash * 2.0f)
+    {
+        const float end = std::min(y + dash, max.y);
+        list->AddLine(ImVec2(min.x, y), ImVec2(min.x, end), colour, 1.0f);
+        list->AddLine(ImVec2(max.x, y), ImVec2(max.x, end), colour, 1.0f);
+    }
 }
 
 // The gate from the mockup: a 156x108 canvas holding the camera housing, the reference bezel and the active area
@@ -1559,7 +1552,6 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     const float  ref_h = 24.0f * ppm;
     const ImVec2 ref_min = ImVec2(centre.x - ref_w * 0.5f, centre.y - ref_h * 0.5f);
     const ImVec2 ref_max = ImVec2(centre.x + ref_w * 0.5f, centre.y + ref_h * 0.5f);
-    list->AddRect(ref_min, ref_max, IM_COL32(96, 102, 112, 255), 0.0f, 0, 1.0f);
 
     const float  gate_w = gate.width_mm * ppm;
     const float  gate_h = gate.height_mm * ppm;
@@ -1568,6 +1560,11 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
 
     list->AddRectFilled(gate_min, gate_max, sensor_col, 1.0f);
     list->AddRect(gate_min, gate_max, sensor_edge, 1.0f, 0, 1.0f);
+
+    // Drawn after the gate, so a gate that fills the reference cannot hide the comparison it is being drawn against.
+    dashed_rect(list, ref_min, ref_max, IM_COL32(96, 102, 112, 255), 3.0f * scale);
+    list->AddText(ImVec2(ref_min.x + 2.0f * scale, ref_min.y + 2.0f * scale),
+                  IM_COL32(48, 50, 54, 255), "36x24");
 
     // A measure line under the gate: the eye reads the rectangle and the number as one thing.
     list->AddLine(ImVec2(gate_min.x, gate_max.y + 2.0f * scale),
@@ -1678,6 +1675,7 @@ struct optics_snapshot
     float fov_h_deg    = 39.6f;
     float fov_v_deg    = 27.0f;
     float eq35_mm      = 50.0f;
+    float stops_vs_ff  = 0.0f;
 };
 
 optics_snapshot compute_optics(effect_runtime *runtime)
@@ -1699,6 +1697,9 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 
     out.coc_mm  = diagonal_mm / 1500.0f;
     out.eq35_mm = out.focal_mm * (full_frame / diagonal_mm);
+
+    // Area, not diameter: a bigger gate gathers more light, so the ratio is squared.
+    out.stops_vs_ff = 2.0f * std::log2(diagonal_mm / full_frame);
 
     const float focal_m = out.focal_mm * 0.001f;
     const float coc_m   = out.coc_mm   * 0.001f;
@@ -1841,10 +1842,8 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
 
     ImGui::Spacing();
 
-    // The vector diagram is the one call path in this panel that returns a struct by value (`GetCursorScreenPos`).
-    // Everything else is passed by reference, which is a pointer and cannot disagree about a calling convention.
-    // Until somebody has seen it draw, it is opt-in: the bar is the path that is known to work, and a crash here
-    // is one checkbox away from gone.
+    // Drawn at one millimetre scale with the 36x24 reference inside it, so a larger gate visibly overflows the frame
+    // it is being compared with. The anchor is assembled without `GetCursorScreenPos`, which this build cannot call.
     draw_gate_diagram(gate, panel_w);
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
@@ -1858,6 +1857,8 @@ void draw_sensor(effect_runtime *runtime, float panel_w)
 
     ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %+.2f stops vs full frame",
                        gate.width_mm, gate.height_mm, diagonal, stops_shown);
+
+    text_dim_wrapped("Same millimetre scale as the 36x24 box; the selector above switches it.");
 
     sub_end();
 }
@@ -1939,16 +1940,14 @@ void draw_optics(effect_runtime *runtime)
     ImGui::Text("%.1f mm (%.1f mm on full frame)  f/%.1f  focus %.2f m",
                 optics.focal_mm, optics.eq35_mm, optics.fstop, optics.focus_m);
 
+    ImGui::TextWrapped("%+.2f stops vs full frame", optics.stops_vs_ff);
+
     if (optics.far_infinite)
         ImGui::TextWrapped("CoC %.3f mm | hyperfocal %.2f m | depth %.2f m to infinity",
                            optics.coc_mm, optics.hyperfocal_m, optics.near_m);
     else
         ImGui::TextWrapped("CoC %.3f mm | hyperfocal %.2f m | depth %.2f to %.2f m",
                            optics.coc_mm, optics.hyperfocal_m, optics.near_m, optics.far_m);
-
-    // The graphs the mockup draws are bars here. A bar is text; the vector versions need screen coordinates, and the
-    // call that hands those back returns an ImVec2 - see the note above content_width().
-    draw_bar("depth", log_fraction(optics.near_m), log_fraction(optics.far_infinite ? 100.0f : optics.far_m));
 
     ImGui::Spacing();
 
@@ -1965,16 +1964,6 @@ void draw_optics(effect_runtime *runtime)
     const float stops  = std::clamp(std::log2(well / noise), 4.0f, 16.0f);
 
     ImGui::TextWrapped("%.1f stops at ISO %d: floor %+.1f EV, clip %+.1f EV", stops, iso, 2.5f - stops, 2.5f);
-
-    ImGui::Spacing();
-    ImGui::Separator();
-
-    // The viewport overlays are not drawn yet, and a checkbox that does nothing is worse than saying so: the draw
-    // list they need wants screen coordinates, which means an ImVec2 out of ImGui, which is the call this build
-    // cannot make. The numbers above are the same information in a form that works.
-    text_dim_wrapped("Viewport overlays (DoF ruler, frame guides) are not drawn yet: they need the ImDrawList path "
-                     "that this ImGui binding cannot call safely. The depth, distortion and latitude figures above "
-                     "are the same numbers.");
 
     sub_end();
 }
@@ -2371,7 +2360,7 @@ void draw_looks(effect_runtime *runtime)
     }
 
     ImGui::Spacing();
-    ImGui::InputText("Look name", g.look_name, sizeof(g.look_name));
+    ImGui::InputText("Save As", g.look_name, sizeof(g.look_name));
     if (ImGui::IsItemActive())
         runtime->block_input_next_frame();   // the name is typed, not played
 
@@ -2438,12 +2427,17 @@ void draw_status(effect_runtime *runtime)
                      "the lens and use their own sliders.");
 
     ImGui::Spacing();
+    ImGui::Spacing();
+
+    // Not an apology for a limitation any more: the drawing path works, these are simply not built yet.
+    text_dim_wrapped("Viewport overlays (DoF ruler, frame guides) are not built yet - the drawing path they need "
+                     "works now, so this is scheduling rather than a limitation.");
+
     ImGui::Checkbox("Camera line in the OSD", &g.osd);
     ImGui::SetItemTooltip("Adds focal length, aperture, ISO and exposure compensation to ReShade's "
                           "on-screen display. Read-only.");
 
     sub_end();
-
 }
 
 void draw_panel(effect_runtime *runtime, bool tabs)
