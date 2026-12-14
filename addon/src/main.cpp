@@ -108,7 +108,6 @@ struct state
 
     // The mockup's own selections. They are indexes into the pack's combo uniforms, so the panel shows what the
     // shaders hold rather than a second copy that can drift: `setup` is the only one that is purely the add-on's.
-    int setup_idx     = 0;   // Custom, Deakins Open Gate, 70s Soviet Street, Sci-Fi Anamorphic
 
     // The panel's only ImDrawList path, and therefore its only unproven one. Deliberately not persisted: a setting
     // that can take a game down should be one click away from off, not remembered across sessions.
@@ -1056,6 +1055,39 @@ std::string annotation_text(effect_runtime *runtime, effect_uniform_variable var
     return std::string(text, size);
 }
 
+// A `ui_items` list arrives NUL-separated and ImGui walks it until an empty string, so one trailing NUL is a read
+// past the buffer - not a hypothetical, it took the game down once. Rebuilt here as the packed string ImGui wants.
+std::string pack_items(const std::string &items)
+{
+    std::string packed;
+    std::string item;
+
+    for (const char letter : items)
+    {
+        if (letter != '\0')
+        {
+            item.push_back(letter);
+            continue;
+        }
+
+        if (!item.empty())
+        {
+            packed += item;
+            packed.push_back('\0');
+            item.clear();
+        }
+    }
+
+    if (!item.empty())
+    {
+        packed += item;
+        packed.push_back('\0');
+    }
+
+    packed.push_back('\0');
+    return packed;
+}
+
 float dirt_value(effect_runtime *runtime, const char *uniform, float fallback)
 {
     for (const resolved_control &control : g.dirt)
@@ -1313,36 +1345,7 @@ bool draw_choice(effect_runtime *runtime, const char *effect, const char *unifor
     runtime->get_uniform_value_int(var, &stored, 1);
     int value = static_cast<int>(stored);
 
-    // The list arrives NUL-separated, and ImGui walks it until an empty string: one trailing NUL is a read past the
-    // buffer, which is not a hypothetical - it took the game down. So the list is rebuilt here as a well formed
-    // packed string, ending with the double NUL ImGui's loop needs.
-    std::string packed;
-    std::string item;
-
-    for (const char letter : items)
-    {
-        if (letter != '\0')
-        {
-            item.push_back(letter);
-            continue;
-        }
-
-        if (!item.empty())
-        {
-            packed += item;
-            packed.push_back('\0');
-            item.clear();
-        }
-    }
-
-    if (!item.empty())
-    {
-        packed += item;
-        packed.push_back('\0');
-    }
-
-    packed.push_back('\0');
-
+    const std::string packed = pack_items(items);
     const bool changed = ImGui::Combo(label.c_str(), &value, packed.c_str());
     if (changed)
     {
@@ -1382,23 +1385,6 @@ bool draw_toggle(effect_runtime *runtime, const char *effect, const char *unifor
         ImGui::SetItemTooltip("%s", tip.c_str());
 
     return true;
-}
-
-void write_int_at(effect_runtime *runtime, const char *effect, const char *uniform, int value)
-{
-    const effect_uniform_variable var = lookup_uniform(effect, uniform);
-    if (var != 0)
-    {
-        const int32_t number = value;
-        runtime->set_uniform_value_int(var, &number, 1);
-    }
-}
-
-void write_float_at(effect_runtime *runtime, const char *effect, const char *uniform, float value)
-{
-    const effect_uniform_variable var = lookup_uniform(effect, uniform);
-    if (var != 0)
-        runtime->set_uniform_value_float(var, &value, 1);
 }
 
 int read_int_default(effect_runtime *runtime, effect_uniform_variable var, int fallback)
@@ -1658,69 +1644,24 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 // ---------------------------------------------------------------------------------------- main sections
 
 
-// A "setup" is a combination rather than a value the shaders know about, so the presets live here. Every number one
-// writes is a uniform of the pack: this section only decides which numbers make a recognisable rig.
-struct setup_preset
-{
-    const char *name;
-    int         camera_preset;   // -1 leaves it alone
-    int         sensor_gate;
-    float       focal;
-    float       fstop;
-    int         sides;
-    float       curvature;
-    int         iso;
-    float       read_noise;
-};
-
-constexpr setup_preset kSetups[] =
-{
-    { "Custom",            -1, -1,  0.0f, 0.0f,  0, 0.00f,   0, 0.0f },
-    { "Deakins Open Gate",  2,  0, 40.0f, 2.3f,  9, 0.45f, 800, 1.1f },   // ARRI on full frame, nine blades
-    { "70s Soviet Street",  0,  1, 58.0f, 2.0f,  8, 0.15f, 500, 2.4f },   // manual, Super 35, a coarse old iris
-    { "Sci-Fi Anamorphic",  6,  1, 65.0f, 2.0f, 10, 0.25f, 800, 1.6f },   // RED on Super 35, ten blades
-};
-
-constexpr int kSetupCount = static_cast<int>(sizeof(kSetups) / sizeof(kSetups[0]));
-
+// The master selector is not a preset this add-on invents. It is the three lists the pack already publishes, side
+// by side: the body from HC_DigitalSensor, the glass from HC_CameraLink, and the gate from the link. That is what
+// makes them one rig rather than three unrelated menus - both the body and the lens default to following the link,
+// so the sensible thing happens before anyone touches them, and every name here is the pack's own.
+//
+// An earlier version offered four invented combinations ("Deakins Open Gate", "70s Soviet Street", ...), which
+// meant the panel held a fifth vocabulary for the same idea and could not name a lens the pack ships.
 void draw_setup(effect_runtime *runtime, bool tabs)
 {
     if (!begin_section("Camera Setup", tabs, true))
         return;
 
-    // The master control gets a name. On its own the combo reads "Custom", which says neither what it
-    // configures nor that it configures three things at once.
-    ImGui::TextUnformatted("Setup");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::Combo("##setup", &g.setup_idx, "Custom\0Deakins Open Gate\00070s Soviet Street\0Sci-Fi Anamorphic\0");
-    ImGui::SetItemTooltip("One choice that sets the body, the lens and the gate together. Apply Setup commits it; "
-                          "changing any of the three afterwards leaves the numbers as they are.");
-    g.setup_idx = std::clamp(g.setup_idx, 0, kSetupCount - 1);
+    const bool body = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
+    const bool lens = draw_choice(runtime, "HC_CameraLink.fx", "LensPreset");
+    const bool gate = draw_choice(runtime, "HC_CameraLink.fx", "SensorGate");
 
-
-    ImGui::BeginDisabled(g.setup_idx <= 0);
-    if (ImGui::Button("Apply Setup"))
-    {
-        const setup_preset &setup = kSetups[g.setup_idx];
-
-        if (setup.camera_preset >= 0)   write_int_at(runtime, "HC_DigitalSensor.fx", "CameraPreset", setup.camera_preset);
-        if (setup.sensor_gate >= 0)     write_int_at(runtime, "HC_CameraLink.fx",    "SensorGate",   setup.sensor_gate);
-        if (setup.iso > 0)              write_int_at(runtime, "HC_DigitalSensor.fx", "ISO",          setup.iso);
-        if (setup.read_noise > 0.0f)    write_float_at(runtime, "HC_DigitalSensor.fx", "ReadNoise",  setup.read_noise);
-        if (setup.focal > 0.0f)         write_float_at(runtime, "HC_CameraLink.fx",   "FocalLength", setup.focal);
-        if (setup.fstop > 0.0f)         write_float_at(runtime, "HC_CameraLink.fx",   "ApertureNumber", setup.fstop);
-        if (setup.sides > 0)            write_int_at(runtime, "HC_CameraLink.fx",     "ApertureSides", setup.sides);
-        if (setup.curvature > 0.0f)     write_float_at(runtime, "HC_CameraLink.fx",   "ApertureBladeCurvature",
-                                                       setup.curvature);
-
-        set_message(std::string("Applied ") + setup.name + ".");
-    }
-    ImGui::EndDisabled();
-
-    // A disabled button with no sentence beside it is a button that looks broken. The tooltip above cannot help
-    // here: ImGui does not hover a disabled item.
-    if (g.setup_idx <= 0)
-        text_dim_wrapped("Custom is the assembled one: pick a named setup above to apply it in one go.");
+    if (!body && !lens && !gate)
+        text_wrapped(kBad, "Neither the camera link nor the digital sensor is loaded, so there is no rig to describe.");
 
     end_section(tabs);
 }
@@ -1730,13 +1671,16 @@ void draw_body(effect_runtime *runtime, bool tabs)
     if (!begin_section("Camera Body", tabs, true))
         return;
 
-    const bool loaded = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
-    if (!loaded)
-        ImGui::TextColored(kBad, "HC Digital Sensor is not loaded.");
+    const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), -1);
+    if (preset < 0)
+    {
+        text_wrapped(kBad, "HC Digital Sensor is not loaded, so there is no body to describe.");
+        end_section(tabs);
+        return;
+    }
 
     // A published body sets its own figures, so the sliders are hidden rather than shown disabled: a control that
     // cannot do anything is worse than no control.
-    const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), 0);
     if (preset == 0)
     {
         draw_slider(runtime, "HC_DigitalSensor.fx", "ISO");
@@ -1744,7 +1688,7 @@ void draw_body(effect_runtime *runtime, bool tabs)
         draw_slider(runtime, "HC_DigitalSensor.fx", "FullWell");
         draw_slider(runtime, "HC_DigitalSensor.fx", "Exposure");
     }
-    else if (loaded)
+    else
         text_dim_wrapped("A published body sets these itself. Choose Manual to edit them.");
 
     end_section(tabs);
@@ -1786,14 +1730,17 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
     if (!begin_section("Sensor", tabs, true))
         return;
 
-    if (!draw_choice(runtime, "HC_CameraLink.fx", "SensorGate"))
+    const effect_uniform_variable gate_var = lookup_uniform("HC_CameraLink.fx", "SensorGate");
+    if (gate_var == 0)
     {
-        ImGui::TextColored(kBad, "HC Camera Link is not loaded: there is no gate to draw.");
+        text_wrapped(kBad, "HC Camera Link is not loaded: there is no gate to draw.");
         end_section(tabs);
         return;
     }
 
-    const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
+    // The choice itself lives in Camera Setup, where the body and the lens are: one control per value, three
+    // choices that make one rig. This section is what the choice looks like.
+    const gate_size gate = gate_mm(read_int_default(runtime, gate_var, 0));
 
     ImGui::Spacing();
 
