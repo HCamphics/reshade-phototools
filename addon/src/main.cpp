@@ -124,6 +124,12 @@ struct state
 
 state g;
 
+// Resolve an indirection to the row the shader actually renders with: HC_DigitalSensor's body choice, the link's
+// CameraModel, and HC_BODY_LENS/HC_LENS_ROW_FROM_ITEM. Declared here because the lens capture, the optics read-out
+// and the panel sections all need them, and they are defined with the sections.
+int resolved_body_row(effect_runtime *runtime);
+int resolved_lens_row(effect_runtime *runtime);
+
 std::filesystem::path addon_directory()
 {
     if (g.module == nullptr)
@@ -961,6 +967,13 @@ hc::lens capture_current(effect_runtime *runtime, const char *name)
     hc::lens lens;
     lens.name = (name != nullptr && *name != '\0') ? name : "Untitled lens";
 
+    // While a lens preset is published the sliders hold whatever the user last dragged, not the lens on screen
+    // (`preset ? a.x : FocalLength` in HC_CameraLink). Saving those sliders produced a file that, applied, swapped a
+    // 58 mm f/2 for the 50 mm f/2.8 nobody had chosen. The published row is what gets written instead.
+    const int  published = resolved_lens_row(runtime);
+    const bool use_published = published > 0 && published < static_cast<int>(g.lens_profiles.size());
+    const hc::lens_profile shot = use_published ? g.lens_profiles[published] : hc::lens_profile{};
+
     for (const resolved_control &control : g.lens)
     {
         // A saved lens is a manual configuration: capturing the built-in preset index would produce a file that
@@ -968,6 +981,18 @@ hc::lens capture_current(effect_runtime *runtime, const char *name)
         if (std::strcmp(control.spec->uniform, "LensPreset") == 0)
         {
             lens.entries.push_back({ control.spec->uniform, "0" });
+            continue;
+        }
+
+        if (use_published && std::strcmp(control.spec->uniform, "FocalLength") == 0)
+        {
+            lens.entries.push_back({ control.spec->uniform, hc::from_float(shot.focal_mm) });
+            continue;
+        }
+
+        if (use_published && std::strcmp(control.spec->uniform, "ApertureNumber") == 0)
+        {
+            lens.entries.push_back({ control.spec->uniform, hc::from_float(shot.fnumber) });
             continue;
         }
 
@@ -1631,10 +1656,6 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
 
 // What the Optics section needs from the pack, worked out once per frame from uniforms that are all optional: a pack
 // missing an effect reads a fallback for that number and the graph still draws.
-// Defined further down with the panel sections: the optics read-out needs them before they are written.
-int resolved_body_row(effect_runtime *runtime);
-int resolved_lens_row(effect_runtime *runtime);
-
 struct optics_snapshot
 {
     float focal_mm     = 50.0f;
