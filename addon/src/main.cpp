@@ -89,7 +89,6 @@ struct state
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
     bool                          dirt_preview = true;
     int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
-    bool                          debug_anchor = false;
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -544,6 +543,7 @@ void rebuild(effect_runtime *runtime)
     g.psf_kernel = {};
     g.igcs_fov = {};
     g.techniques.clear();
+    g.look_controls.clear();   // cleared here, not in rebuild_controls(): the early return below leaves it otherwise
 
     // Set, not cleared: this pass may well return before it has rebuilt anything (see below), and the flag is what
     // makes the next present try again.
@@ -1463,136 +1463,70 @@ gate_size gate_mm(int index)
     return kGates[std::clamp(index, 0, kCount - 1)];
 }
 
-void dashed_rect(ImDrawList *list, const ImVec2 &min, const ImVec2 &max, ImU32 colour, float dash)
-{
-    for (float x = min.x; x < max.x; x += dash * 2.0f)
-    {
-        const float end = std::min(x + dash, max.x);
-        list->AddLine(ImVec2(x, min.y), ImVec2(end, min.y), colour, 1.0f);
-        list->AddLine(ImVec2(x, max.y), ImVec2(end, max.y), colour, 1.0f);
-    }
-
-    for (float y = min.y; y < max.y; y += dash * 2.0f)
-    {
-        const float end = std::min(y + dash, max.y);
-        list->AddLine(ImVec2(min.x, y), ImVec2(min.x, end), colour, 1.0f);
-        list->AddLine(ImVec2(max.x, y), ImVec2(max.x, end), colour, 1.0f);
-    }
-}
-
-// The gate from the mockup: a 156x108 canvas holding the camera housing, the reference bezel and the active area
-// scaled to the millimetres it really is, with its dimensions written under it. Vectors rather than a texture,
-// because the link keeps the gate as numbers and there is no picture of it to sample.
-//
-// ReShade hands this add-on an ImGui whose by-value struct returns do not survive the call. Measured on
-// ReShade 6.9.0.2243: ticking this diagram took the game down on the first frame, and `GetCursorScreenPos` is the
-// only call in the entire draw path that returns a struct that way. Everything by reference (`Dummy`,
-// `AddRectFilled`, `AddText`, `AddLine`) and every scalar accessor works - the panel has been drawing text through
-// the same table all along.
-//
-// So the anchor is assembled from parts that are known to work: the draw-list pointer, one plain member read of
-// its active clip rectangle (screen space), and the scalar cursor accessors.
-ImVec2 screen_anchor()
-{
-    ImDrawList *list = ImGui::GetWindowDrawList();
-    if (list == nullptr)
-        return ImVec2(0.0f, 0.0f);
-
-    const ImVec4 clip = list->_CmdHeader.ClipRect;
-    return ImVec2(clip.x + ImGui::GetCursorPosX(), clip.y + ImGui::GetCursorPosY());
-}
-
 void draw_gate_diagram(gate_size gate, float canvas_w)
 {
     constexpr float kBaseWidth  = 156.0f;
     constexpr float kBaseHeight = 108.0f;
-    constexpr float kHousing    = 0.45f;   // fraction of the base inset for the housing
 
-    // Never wider than the column, never small enough that the label is unreadable.
-    const float scale  = std::clamp(canvas_w / kBaseWidth, 0.7f, 1.5f);
-    const float width  = kBaseWidth * scale;
-    const float height = kBaseHeight * scale;
+    const float  scale  = std::clamp(canvas_w / kBaseWidth, 0.7f, 1.5f);
+    const ImVec2 canvas(kBaseWidth * scale, kBaseHeight * scale);
 
-    const ImVec2 origin = screen_anchor();
-    ImGui::Dummy(ImVec2(width, height));
-
-    ImDrawList *list = ImGui::GetWindowDrawList();
-    if (list == nullptr)
-        return;
-
-    // Temporary instrument: this panel cannot be captured from the build machine, so the anchor's four inputs are
-    // printed and read off a screenshot. A marker at the computed origin shows where it actually lands.
-    if (g.debug_anchor)
+    // Drawn with widgets, not with a draw list. Every primitive here is placed by ImGui in window-local coordinates -
+    // a child region, a cursor offset, a colour button - so the diagram scrolls with the panel, inherits the theme,
+    // and never asks this runtime for a cursor or screen position. The draw-list version asked for those: it drew
+    // over the section above it and crashed on the call that returns a position.
+    if (!ImGui::BeginChild("hc_gate", canvas, ImGuiChildFlags_Borders))
     {
-        ImGui::TextDisabled("anchor %.0f,%.0f | cursor %.0f,%.0f | clip %.0f,%.0f | scroll %.0f,%.0f | win %.0f,%.0f",
-                            origin.x, origin.y,
-                            ImGui::GetCursorPosX(), ImGui::GetCursorPosY(),
-                            list->_CmdHeader.ClipRect.x, list->_CmdHeader.ClipRect.y,
-                            ImGui::GetScrollX(), ImGui::GetScrollY(),
-                            ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
-        list->AddRectFilled(origin, ImVec2(origin.x + 6.0f, origin.y + 6.0f), IM_COL32(255, 0, 128, 255), 0.0f);
+        ImGui::EndChild();
+        return;
     }
 
-    // Every colour comes from the active ReShade style, so the diagram belongs to the theme instead of fighting it.
-    const ImU32 housing_col = ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f);
-    const ImU32 bezel_col   = ImGui::GetColorU32(ImGuiCol_Border, 1.0f);
-    const ImU32 sensor_col  = ImGui::GetColorU32(ImGuiCol_Text, 0.82f);      // the active area
-    const ImU32 sensor_edge = ImGui::GetColorU32(ImGuiCol_Text, 1.0f);
-    const ImU32 tick_col    = ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f);
-    const ImU32 label_col   = ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f);
-    const float rounding    = 3.0f * scale;
+    const ImVec4 fill    = ImGui::GetStyle().Colors[ImGuiCol_Text];
+    const ImVec4 outline = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
 
-    const ImVec2 outer_min = origin;
-    const ImVec2 outer_max = ImVec2(origin.x + width, origin.y + height);
-    list->AddRectFilled(outer_min, outer_max, housing_col, rounding);
-    list->AddRect(outer_min, outer_max, bezel_col, rounding, 0, std::max(1.0f, scale));
+    const ImGuiColorEditFlags flat = ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop;
 
-    // The opening the lens projects through, with a band cut out beneath it for the dimensions.
-    const float  band        = 18.0f * scale;
-    const float  inset       = kHousing * 12.0f * scale;
-    const ImVec2 opening_min = ImVec2(origin.x + inset, origin.y + inset);
-    const ImVec2 opening_max = ImVec2(outer_max.x - inset, outer_max.y - band - inset * 0.67f);
-    list->AddRect(opening_min, opening_max, ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 1.0f, 0, 1.0f);
+    const auto rect = [](const char *id, ImVec2 pos, ImVec2 size, ImVec4 colour)
+    {
+        ImGui::SetCursorPos(pos);
+        ImGui::ColorButton(id, colour, flat, size);
+    };
 
-    const float opening_w = std::max(opening_max.x - opening_min.x, 1.0f);
-    const float opening_h = std::max(opening_max.y - opening_min.y, 1.0f);
+    const float  band  = 16.0f * scale;
+    const float  inset = 5.0f * scale;
 
-    // One millimetre scale for both rectangles, sized by the LARGEST gate the pack ships rather than by the 36x24
-    // reference. Sizing to the reference looked right for five of the six gates and drew medium format 35 px past
-    // the housing and out of the panel; sizing to medium format keeps every gate inside while still letting it
-    // overflow the reference box, which is the comparison the diagram exists to show.
-    constexpr float kLargestGateW = 43.80f;   // HC_GATES medium format
-    constexpr float kLargestGateH = 32.90f;
+    const float  ppm = std::min((canvas.x - 2.0f * inset) / 43.80f,
+                                (canvas.y - band - 2.0f * inset) / 32.90f) * 0.92f;
+    const ImVec2 centre(canvas.x * 0.5f, (canvas.y - band) * 0.5f);
 
-    const float  ppm    = std::min(opening_w / kLargestGateW, opening_h / kLargestGateH) * 0.94f;
-    const ImVec2 centre = ImVec2((opening_min.x + opening_max.x) * 0.5f, (opening_min.y + opening_max.y) * 0.5f);
+    const ImVec2 ref_size(36.0f * ppm, 24.0f * ppm);
+    const ImVec2 ref_pos(centre.x - ref_size.x * 0.5f, centre.y - ref_size.y * 0.5f);
 
-    const float  ref_w = 36.0f * ppm;
-    const float  ref_h = 24.0f * ppm;
-    const ImVec2 ref_min = ImVec2(centre.x - ref_w * 0.5f, centre.y - ref_h * 0.5f);
-    const ImVec2 ref_max = ImVec2(centre.x + ref_w * 0.5f, centre.y + ref_h * 0.5f);
+    const ImVec2 gate_size(std::min(gate.width_mm * ppm, canvas.x - 2.0f * inset),
+                           std::min(gate.height_mm * ppm, canvas.y - band - 2.0f * inset));
+    const ImVec2 gate_pos(centre.x - gate_size.x * 0.5f, centre.y - gate_size.y * 0.5f);
 
-    const float  gate_w = gate.width_mm * ppm;
-    const float  gate_h = gate.height_mm * ppm;
-    const ImVec2 gate_min = ImVec2(centre.x - gate_w * 0.5f, centre.y - gate_h * 0.5f);
-    const ImVec2 gate_max = ImVec2(centre.x + gate_w * 0.5f, centre.y + gate_h * 0.5f);
+    ImVec4 sensor = fill;
+    sensor.w = 0.82f;
+    rect("##gate", gate_pos, gate_size, sensor);
 
-    list->AddRectFilled(gate_min, gate_max, sensor_col, 1.0f);
-    list->AddRect(gate_min, gate_max, sensor_edge, 1.0f, 0, 1.0f);
+    // The 36x24 reference as four hairlines, after the gate so a gate that fills the frame cannot hide it.
+    const float thin = std::max(1.0f, scale);
+    rect("##ref_top",    ImVec2(ref_pos.x, ref_pos.y),                     ImVec2(ref_size.x, thin), outline);
+    rect("##ref_bottom", ImVec2(ref_pos.x, ref_pos.y + ref_size.y - thin), ImVec2(ref_size.x, thin), outline);
+    rect("##ref_left",   ImVec2(ref_pos.x, ref_pos.y),                     ImVec2(thin, ref_size.y), outline);
+    rect("##ref_right",  ImVec2(ref_pos.x + ref_size.x - thin, ref_pos.y), ImVec2(thin, ref_size.y), outline);
 
-    // Drawn after the gate, so a gate that fills the reference cannot hide the comparison it is being drawn against.
-    dashed_rect(list, ref_min, ref_max, ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f), 3.0f * scale);
-    list->AddText(ImVec2(ref_min.x + 2.0f * scale, ref_min.y + 2.0f * scale),
-                  ImGui::GetColorU32(ImGuiCol_WindowBg, 0.85f), "36x24");
+    ImGui::SetCursorPos(ImVec2(inset, canvas.y - band + 1.0f * scale));
+    ImGui::TextDisabled("%.2f x %.2f mm", gate.width_mm, gate.height_mm);
 
-    // A measure line under the gate: the eye reads the rectangle and the number as one thing.
-    list->AddLine(ImVec2(gate_min.x, gate_max.y + 2.0f * scale),
-                  ImVec2(gate_max.x, gate_max.y + 2.0f * scale), tick_col, 1.0f);
+    ImGui::SetCursorPos(ImVec2(inset, canvas.y - band - 11.0f * scale));
+    ImGui::TextDisabled("36x24 ref");
 
-    char label[48] = {};
-    std::snprintf(label, sizeof(label), "%.2f x %.2f mm", gate.width_mm, gate.height_mm);
-    list->AddText(ImVec2(origin.x + 6.0f * scale, origin.y + height - band + 3.0f * scale), label_col, label);
+    ImGui::EndChild();
 }
+
+
 
 // The aperture / psf preview from the mockup. Aperture comes from the link's baked pupil field when it has one - the
 // red channel is the pupil radius - and from the blade count when it does not. The psf is a kernel the pack ships,
@@ -1605,75 +1539,48 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
     const int   sides   = std::clamp(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureSides"), 7), 3, 32);
     const float curve   = std::clamp(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureBladeCurvature"), 0.0f), 0.0f, 1.0f);
     const float catseye = std::clamp(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "CatEye"), 0.0f), 0.0f, 1.0f);
+    const float fstop   = std::max(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "ApertureNumber"), 2.8f), 0.1f);
+    const float focal   = std::max(read_float_default(runtime, lookup_uniform("HC_CameraLink.fx", "FocalLength"), 50.0f), 1.0f);
 
-    // Aperture or point spread: the two things a lens is described by, and the two the mockup put in this viewport.
-    // The PSF is the kernel the bloom actually convolves with - a shipped texture, bound by the effect, not a second
-    // drawing of it that could disagree with the frame.
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::Combo("View", &g.preview_mode, "Iris\0PSF (kernel)\0");
-    ImGui::SetItemTooltip("The iris as the shader builds it, or the point spread function the bloom convolves with.");
-
-    // The mockup's 140x140 viewport, shrunk to the column when the column is narrower than that.
-    const float size   = std::clamp(panel_w * 0.46f, 96.0f, 140.0f);
+    ImGui::SetItemTooltip("The point spread function the bloom convolves with, or the iris read-out.");
 
     if (g.preview_mode == 1)
     {
-        resource_view bound {};
+        const float size = std::clamp(panel_w * 0.46f, 96.0f, 140.0f);
+
+        // Both views are written by the runtime, so both need somewhere to go.
+        resource_view bound {}, bound_srgb {};
         const effect_texture_variable kernel = lookup_texture("HC_FFTBloom.fx", "TexBloomKernel0");
         if (kernel != 0)
-            runtime->get_texture_binding(kernel, &bound, nullptr);
+            runtime->get_texture_binding(kernel, &bound, &bound_srgb);
 
         if (bound.handle == 0)
         {
-            text_dim_wrapped("No bloom kernel is bound: enable HC FFT Bloom and reload to see its point spread.");
+            if (kernel == 0)
+                text_dim_wrapped("No TexBloomKernel0 in the loaded effects: HC FFT Bloom is not in this preset.");
+            else
+                text_dim_wrapped("The bloom declares its kernel but has bound no view this frame: enable the bloom's "
+                                 "technique, then reload.");
             return;
         }
 
-        // `Image` is safe where `GetCursorScreenPos` was not: it takes the reference and the size by reference and
-        // hands the texture back to ReShade's own renderer, which is the same one drawing every glyph here.
+        // `Image` is a widget: ImGui positions it, so it scrolls with the panel and needs no coordinates at all.
         ImGui::Image(ImTextureRef(static_cast<ImTextureID>(bound.handle)), ImVec2(size, size),
                      ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
         ImGui::SetItemTooltip("The kernel from Textures/Kernels, sampled by the bloom this frame.");
         return;
     }
 
-    const ImVec2 origin = screen_anchor();
-    ImGui::Dummy(ImVec2(size, size));
-
-    ImDrawList *list = ImGui::GetWindowDrawList();
-    if (list == nullptr)
-        return;
-
-    const ImVec2 centre = ImVec2(origin.x + size * 0.5f, origin.y + size * 0.5f);
-    const float  radius = size * 0.42f;
-
-    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size), ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f), 3.0f);
-
-    const int steps = std::clamp(sides * 12, 36, 320);
-    std::vector<ImVec2> points;
-    points.reserve(static_cast<std::size_t>(steps));
-
-    const float half   = 3.14159265f / static_cast<float>(sides);
-    const float squash = 1.0f - 0.28f * catseye;
-
-    for (int step = 0; step < steps; ++step)
-    {
-        const float turn  = (static_cast<float>(step) / static_cast<float>(steps)) * 2.0f * 3.14159265f;
-        float       blade = std::fmod(turn, 2.0f * half) - half;   // position along the current blade edge
-
-        // A straight blade is the regular polygon's apothem form; curve = 1 bows it out to the full circle.
-        const float flat  = std::cos(half) / std::max(std::cos(blade), 1e-3f);
-        const float bowed = flat + (1.0f - flat) * curve;
-        const float r     = radius * bowed;
-
-        points.push_back(ImVec2(centre.x + std::cos(turn) * r, centre.y + std::sin(turn) * r * squash));
-    }
-
-    list->AddConvexPolyFilled(points.data(), steps, ImGui::GetColorU32(ImGuiCol_Text, 0.82f));
-
-    // The open aperture's own edge, so a fully closed pupil still reads as a shape rather than a dot.
-    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size), ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 3.0f, 0, 1.0f);
+    // The iris is a read-out, not a drawing: a polygon needs screen coordinates and this runtime does not answer the
+    // calls that hand them out. The spec's answer is better than either - HC_CameraLink bakes its pupil into a
+    // texture, and a texture is an `ImGui::Image` away from being scroll-correct and theme-correct for free.
+    ImGui::Text("%.0f mm  f/%.1f  %d blades", focal, fstop, sides);
+    ImGui::TextDisabled("curvature %.2f, cat eye %.2f", curve, catseye);
 }
+
+
 
 // ---------------------------------------------------------------------------------------- optics
 
@@ -2446,10 +2353,6 @@ void draw_status(effect_runtime *runtime)
                      "the lens and use their own sliders.");
 
     ImGui::Spacing();
-    ImGui::Checkbox("Anchor Readout", &g.debug_anchor);
-    ImGui::SetItemTooltip("Prints the numbers the gate diagram's position is built from, and marks where it lands. "
-                          "Temporary: it exists to settle which coordinate the drawing is missing.");
-
     ImGui::Spacing();
 
     // Not an apology for a limitation any more: the drawing path works, these are simply not built yet.
@@ -2482,6 +2385,15 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     if (tabs)
         ImGui::BeginTabBar("hc_sections");
 
+    // Every handle this panel reads is dead until rebuild() has re-resolved it, and rebuild() is driven from the
+    // present hook, not from here. Drawing in between is what a post-reload crash looks like.
+    if (g.dirty)
+    {
+        ImGui::TextDisabled("The effects reloaded: re-reading them...");
+        if (tabs)
+            ImGui::EndTabBar();
+        return;
+    }
 
     const float panel_w = content_width();
 
