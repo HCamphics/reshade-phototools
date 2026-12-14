@@ -1022,18 +1022,29 @@ void text_dim_wrapped(const char *text)
 // contract. The fallbacks only cover a uniform that somehow lost its annotations, which harness section 3 forbids.
 float annotation_float(effect_runtime *runtime, effect_uniform_variable var, const char *name, float fallback)
 {
+    if (var == 0)
+        return fallback;
+
     float value = fallback;
     return runtime->get_annotation_float_from_uniform_variable(var, name, &value, 1) ? value : fallback;
 }
 
 int annotation_int(effect_runtime *runtime, effect_uniform_variable var, const char *name, int fallback)
 {
+    if (var == 0)
+        return fallback;
+
     int32_t value = fallback;
     return runtime->get_annotation_int_from_uniform_variable(var, name, &value, 1) ? static_cast<int>(value) : fallback;
 }
 
 std::string annotation_text(effect_runtime *runtime, effect_uniform_variable var, const char *name)
 {
+    // A handle that lookup never found is 0, and asking the runtime about it dereferences nothing. Every other read
+    // in this file checks; this one did not, and it is now called on a uniform the link may not declare.
+    if (var == 0)
+        return std::string();
+
     char        text[1024] = {};
     std::size_t size = sizeof(text);
 
@@ -1579,49 +1590,12 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
         return;
     }
 
-    // The iris, drawn the way the shader builds it: `sides` blades whose edges bow toward the circumscribed circle by
-    // the blade curvature, narrowed by the cat's eye the way mechanical vignetting closes an off-axis pupil.
-    const float  size   = std::clamp(panel_w * 0.46f, 96.0f, 140.0f);
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(size, size));
-
-    ImDrawList *list = ImGui::GetWindowDrawList();
-    if (list == nullptr)
-        return;
-
-    const ImVec2 centre(origin.x + size * 0.5f, origin.y + size * 0.5f);
-    const float  radius = size * 0.42f;
-
-    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size),
-                        ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f), 3.0f);
-
-    const int steps = std::clamp(sides * 12, 36, 320);
-    std::vector<ImVec2> points;
-    points.reserve(static_cast<std::size_t>(steps));
-
-    const float half   = 3.14159265f / static_cast<float>(sides);
-    const float squash = 1.0f - 0.28f * catseye;
-
-    for (int step = 0; step < steps; ++step)
-    {
-        const float turn  = (static_cast<float>(step) / static_cast<float>(steps)) * 2.0f * 3.14159265f;
-        const float blade = std::fmod(turn, 2.0f * half) - half;
-
-        // A straight blade is the regular polygon's apothem form; curve = 1 bows it out to the full circle.
-        const float flat  = std::cos(half) / std::max(std::cos(blade), 1e-3f);
-        const float bowed = flat + (1.0f - flat) * curve;
-        const float r     = radius * bowed;
-
-        points.push_back(ImVec2(centre.x + std::cos(turn) * r, centre.y + std::sin(turn) * r * squash));
-    }
-
-    ImVec4 iris = ImGui::GetStyle().Colors[ImGuiCol_Text];
-    iris.w = 0.82f;
-    list->AddConvexPolyFilled(points.data(), steps, ImGui::GetColorU32(iris));
-    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size),
-                  ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 3.0f, 0, 1.0f);
-
-    ImGui::TextDisabled("%.0f mm  f/%.1f  %d blades  curve %.2f  cat eye %.2f", focal, fstop, sides, curve, catseye);
+    // The iris is a read-out, not a drawing. The polygon needs a screen position, and `GetCursorScreenPos` takes the
+    // game down on this runtime even with the matching table. The drawing waits for the answer the pack already has
+    // in mind: HC_CameraLink bakes its pupil into a texture (spec 3.3), and a texture is one `ImGui::Image` away
+    // from being correct for free.
+    ImGui::Text("%.0f mm  f/%.1f  %d blades", focal, fstop, sides);
+    ImGui::TextDisabled("curvature %.2f, cat eye %.2f", curve, catseye);
 }
 
 
