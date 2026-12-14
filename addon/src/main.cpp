@@ -1479,11 +1479,24 @@ void draw_bar(const char *label, float from, float to)
 // scaled to the millimetres it really is, with its dimensions written under it. Vectors rather than a texture,
 // because the link keeps the gate as numbers and there is no picture of it to sample.
 //
-// This is also the panel's first drawing, so it is the experiment the code has been avoiding: it needs
-// `GetCursorScreenPos`, the one call in ReShade's table that returns a struct *by value*. Everything else here
-// (`Dummy`, `AddRectFilled`, `AddText`, `AddLine`) is handed over by reference, which is just a pointer. If that
-// by-value return crossed a different ABI the whole overlay would go down with it, so a capture of this panel is
-// what keeps the claim honest - a log cannot see a window.
+// ReShade hands this add-on an ImGui whose by-value struct returns do not survive the call. Measured on
+// ReShade 6.9.0.2243: ticking this diagram took the game down on the first frame, and `GetCursorScreenPos` is the
+// only call in the entire draw path that returns a struct that way. Everything by reference (`Dummy`,
+// `AddRectFilled`, `AddText`, `AddLine`) and every scalar accessor works - the panel has been drawing text through
+// the same table all along.
+//
+// So the anchor is assembled from parts that are known to work: the draw-list pointer, one plain member read of
+// its active clip rectangle (screen space), and the scalar cursor accessors.
+ImVec2 screen_anchor()
+{
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    if (list == nullptr)
+        return ImVec2(0.0f, 0.0f);
+
+    const ImVec4 clip = list->_CmdHeader.ClipRect;
+    return ImVec2(clip.x + ImGui::GetCursorPosX(), clip.y + ImGui::GetCursorPosY());
+}
+
 void draw_gate_diagram(gate_size gate, float canvas_w)
 {
     constexpr float kBaseWidth  = 156.0f;
@@ -1495,7 +1508,7 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     const float width  = kBaseWidth * scale;
     const float height = kBaseHeight * scale;
 
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 origin = screen_anchor();
     ImGui::Dummy(ImVec2(width, height));
 
     ImDrawList *list = ImGui::GetWindowDrawList();
@@ -1790,7 +1803,8 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
     // is one checkbox away from gone.
     ImGui::Checkbox("Vector Gate Diagram", &g.draw_diagram);
     ImGui::SetItemTooltip("Draws the gate to scale instead of as a bar. Off by default: it is the panel's only "
-                          "draw-list path and has not been seen drawing yet.");
+                          "draw-list path, and it took the game down once before it was rebuilt without the "
+                          "one ImGui call this build cannot make.");
 
     if (g.draw_diagram)
         draw_gate_diagram(gate, panel_w);
