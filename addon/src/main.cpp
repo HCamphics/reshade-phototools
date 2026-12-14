@@ -89,6 +89,7 @@ struct state
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
     bool                          dirt_preview = true;
     int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
+    bool                          debug_anchor = false;
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -1519,11 +1520,25 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     if (list == nullptr)
         return;
 
-    const ImU32 housing_col = IM_COL32(18, 20, 25, 255);
-    const ImU32 bezel_col   = IM_COL32(96, 102, 112, 255);
-    const ImU32 sensor_col  = IM_COL32(226, 213, 184, 255);   // warm beige: the active area
-    const ImU32 sensor_edge = IM_COL32(158, 147, 122, 255);
-    const ImU32 tick_col    = IM_COL32(120, 128, 138, 255);
+    // Temporary instrument: this panel cannot be captured from the build machine, so the anchor's four inputs are
+    // printed and read off a screenshot. A marker at the computed origin shows where it actually lands.
+    if (g.debug_anchor)
+    {
+        ImGui::TextDisabled("anchor %.0f,%.0f | cursor %.0f,%.0f | clip %.0f,%.0f | scroll %.0f,%.0f | win %.0f,%.0f",
+                            origin.x, origin.y,
+                            ImGui::GetCursorPosX(), ImGui::GetCursorPosY(),
+                            list->_CmdHeader.ClipRect.x, list->_CmdHeader.ClipRect.y,
+                            ImGui::GetScrollX(), ImGui::GetScrollY(),
+                            ImGui::GetWindowWidth(), ImGui::GetWindowHeight());
+        list->AddRectFilled(origin, ImVec2(origin.x + 6.0f, origin.y + 6.0f), IM_COL32(255, 0, 128, 255), 0.0f);
+    }
+
+    // Every colour comes from the active ReShade style, so the diagram belongs to the theme instead of fighting it.
+    const ImU32 housing_col = ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f);
+    const ImU32 bezel_col   = ImGui::GetColorU32(ImGuiCol_Border, 1.0f);
+    const ImU32 sensor_col  = ImGui::GetColorU32(ImGuiCol_Text, 0.82f);      // the active area
+    const ImU32 sensor_edge = ImGui::GetColorU32(ImGuiCol_Text, 1.0f);
+    const ImU32 tick_col    = ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f);
     const ImU32 label_col   = ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f);
     const float rounding    = 3.0f * scale;
 
@@ -1537,7 +1552,7 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     const float  inset       = kHousing * 12.0f * scale;
     const ImVec2 opening_min = ImVec2(origin.x + inset, origin.y + inset);
     const ImVec2 opening_max = ImVec2(outer_max.x - inset, outer_max.y - band - inset * 0.67f);
-    list->AddRect(opening_min, opening_max, IM_COL32(60, 66, 74, 255), 1.0f, 0, 1.0f);
+    list->AddRect(opening_min, opening_max, ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 1.0f, 0, 1.0f);
 
     const float opening_w = std::max(opening_max.x - opening_min.x, 1.0f);
     const float opening_h = std::max(opening_max.y - opening_min.y, 1.0f);
@@ -1566,9 +1581,9 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     list->AddRect(gate_min, gate_max, sensor_edge, 1.0f, 0, 1.0f);
 
     // Drawn after the gate, so a gate that fills the reference cannot hide the comparison it is being drawn against.
-    dashed_rect(list, ref_min, ref_max, IM_COL32(96, 102, 112, 255), 3.0f * scale);
+    dashed_rect(list, ref_min, ref_max, ImGui::GetColorU32(ImGuiCol_TextDisabled, 1.0f), 3.0f * scale);
     list->AddText(ImVec2(ref_min.x + 2.0f * scale, ref_min.y + 2.0f * scale),
-                  IM_COL32(48, 50, 54, 255), "36x24");
+                  ImGui::GetColorU32(ImGuiCol_WindowBg, 0.85f), "36x24");
 
     // A measure line under the gate: the eye reads the rectangle and the number as one thing.
     list->AddLine(ImVec2(gate_min.x, gate_max.y + 2.0f * scale),
@@ -1632,7 +1647,7 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
     const ImVec2 centre = ImVec2(origin.x + size * 0.5f, origin.y + size * 0.5f);
     const float  radius = size * 0.42f;
 
-    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size), IM_COL32(14, 16, 20, 255), 3.0f);
+    list->AddRectFilled(origin, ImVec2(origin.x + size, origin.y + size), ImGui::GetColorU32(ImGuiCol_FrameBg, 1.0f), 3.0f);
 
     const int steps = std::clamp(sides * 12, 36, 320);
     std::vector<ImVec2> points;
@@ -1654,10 +1669,10 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
         points.push_back(ImVec2(centre.x + std::cos(turn) * r, centre.y + std::sin(turn) * r * squash));
     }
 
-    list->AddConvexPolyFilled(points.data(), steps, IM_COL32(212, 204, 186, 255));
+    list->AddConvexPolyFilled(points.data(), steps, ImGui::GetColorU32(ImGuiCol_Text, 0.82f));
 
     // The open aperture's own edge, so a fully closed pupil still reads as a shape rather than a dot.
-    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size), IM_COL32(60, 66, 74, 255), 3.0f, 0, 1.0f);
+    list->AddRect(origin, ImVec2(origin.x + size, origin.y + size), ImGui::GetColorU32(ImGuiCol_Border, 1.0f), 3.0f, 0, 1.0f);
 }
 
 // ---------------------------------------------------------------------------------------- optics
@@ -2431,6 +2446,10 @@ void draw_status(effect_runtime *runtime)
                      "the lens and use their own sliders.");
 
     ImGui::Spacing();
+    ImGui::Checkbox("Anchor Readout", &g.debug_anchor);
+    ImGui::SetItemTooltip("Prints the numbers the gate diagram's position is built from, and marks where it lands. "
+                          "Temporary: it exists to settle which coordinate the drawing is missing.");
+
     ImGui::Spacing();
 
     // Not an apology for a limitation any more: the drawing path works, these are simply not built yet.
