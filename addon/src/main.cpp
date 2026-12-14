@@ -91,6 +91,7 @@ struct state
     int                           preview_mode = 0;   // 0 iris, 1 the bloom's kernel
     std::vector<hc::body_gate>    body_gates;        // HC_CAM_GATE, one row per body
     std::vector<int>              body_lenses;       // HC_BODY_LENS, body row -> lens row
+    std::vector<hc::lens_profile> lens_profiles;     // HC_PROFILE_A, one row per lens: focal and f-number
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -551,7 +552,11 @@ void rebuild(effect_runtime *runtime)
     if (const std::filesystem::path profiles = hc::find_shader_file(runtime, "HC_SensorProfiles.fxh"); !profiles.empty())
         hc::read_body_gates(hc::read_whole_file(profiles), g.body_gates);
     if (const std::filesystem::path link = hc::find_shader_file(runtime, "HC_CameraLink.fx"); !link.empty())
-        hc::read_body_lenses(hc::read_whole_file(link), g.body_lenses);
+    {
+        const std::string source = hc::read_whole_file(link);
+        hc::read_body_lenses(source, g.body_lenses);
+        hc::read_lens_profiles(source, g.lens_profiles);
+    }
 
     // Set, not cleared: this pass may well return before it has rebuilt anything (see below), and the flag is what
     // makes the next present try again.
@@ -1626,6 +1631,10 @@ void draw_aperture_widget(effect_runtime *runtime, float panel_w)
 
 // What the Optics section needs from the pack, worked out once per frame from uniforms that are all optional: a pack
 // missing an effect reads a fallback for that number and the graph still draws.
+// Defined further down with the panel sections: the optics read-out needs them before they are written.
+int resolved_body_row(effect_runtime *runtime);
+int resolved_lens_row(effect_runtime *runtime);
+
 struct optics_snapshot
 {
     float focal_mm     = 50.0f;
@@ -1650,6 +1659,16 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 
     out.focal_mm = std::max(read_float_default(runtime, g.osd_focal,       50.0f), 1.0f);
     out.fstop    = std::max(read_float_default(runtime, g.osd_fstop,        2.8f), 0.1f);
+
+    // A published lens row is what the shader renders with, and the sliders below it are ignored while it is active
+    // (`preset ? a.x : FocalLength` in HC_CameraLink). Reading the sliders anyway is how the OSD, the equivalent
+    // focal and the depth window ended up describing a 50 mm f/2.8 lens while the frame was a 58 mm f/2.
+    const int lens_row = resolved_lens_row(runtime);
+    if (lens_row > 0 && lens_row < static_cast<int>(g.lens_profiles.size()))
+    {
+        out.focal_mm = std::max(g.lens_profiles[lens_row].focal_mm, 1.0f);
+        out.fstop    = std::max(g.lens_profiles[lens_row].fnumber, 0.1f);
+    }
     out.focus_m  = std::max(read_float_default(runtime, g.focus_distance,   3.0f), 0.05f);
 
     const gate_size gate = gate_mm(read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "SensorGate"), 0));
@@ -1733,6 +1752,24 @@ bool effect_active(effect_runtime *runtime, const char *technique)
             return runtime->get_technique_state(row.handle);
 
     return false;
+}
+
+// Which lens row is in force, using the shader's own mapping: LensPreset item 0 is Manual (row 0), item 1 is the
+// body's bundled lens (HC_BODY_LENS), and every later item names a row directly. Returns -1 when it cannot say.
+int resolved_lens_row(effect_runtime *runtime)
+{
+    const int item = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
+
+    if (item == 1)
+    {
+        const int body_row = resolved_body_row(runtime);
+        if (body_row < 0 || body_row >= static_cast<int>(g.body_lenses.size()))
+            return -1;
+
+        return g.body_lenses[body_row];
+    }
+
+    return item >= 2 ? item - 1 : 0;   // HC_LENS_ROW_FROM_ITEM(i) = i - 1
 }
 
 void draw_body(effect_runtime *runtime)

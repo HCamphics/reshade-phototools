@@ -139,6 +139,49 @@ inline bool read_body_gates(const std::string &source, std::vector<body_gate> &o
     return !out.empty();
 }
 
+struct lens_profile
+{
+    float focal_mm = 0.0f;
+    float fnumber = 0.0f;
+};
+
+// `static const float4 HC_PROFILE_A[N] = { float4(focal, f-number, max, cat-eye), ... };` - the first two floats of
+// each row, which are the numbers the link publishes for that lens. Row 0 is Manual, so it matches the sliders.
+inline bool read_lens_profiles(const std::string &source, std::vector<lens_profile> &out)
+{
+    out.clear();
+
+    const std::size_t table = source.find("HC_PROFILE_A[");
+    if (table == std::string::npos)
+        return false;
+
+    const std::size_t end = source.find("};", table);
+    std::size_t at = source.find('{', table);
+    if (end == std::string::npos || at == std::string::npos)
+        return false;
+
+    while (at < end)
+    {
+        at = source.find("float4(", at);
+        if (at == std::string::npos || at > end)
+            break;
+
+        const std::size_t close = source.find(')', at);
+        if (close == std::string::npos || close > end)
+            break;
+
+        const std::string row = source.substr(at + 7, close - at - 7);
+
+        float focal = 0.0f, fnumber = 0.0f;
+        if (std::sscanf(row.c_str(), " %f , %f", &focal, &fnumber) == 2 && focal > 0.0f && fnumber > 0.0f)
+            out.push_back({ focal, fnumber });
+
+        at = close;
+    }
+
+    return !out.empty();
+}
+
 // `static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] = { 0, 1, ... };` - one lens row per body row.
 inline bool read_body_lenses(const std::string &source, std::vector<int> &out)
 {
