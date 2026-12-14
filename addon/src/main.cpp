@@ -1542,10 +1542,14 @@ void draw_gate_diagram(gate_size gate, float canvas_w)
     const float opening_w = std::max(opening_max.x - opening_min.x, 1.0f);
     const float opening_h = std::max(opening_max.y - opening_min.y, 1.0f);
 
-    // One millimetre scale for both rectangles, set by the full-frame box so the reference never moves: the gate is
-    // drawn inside the 36x24 frame it is being compared with. A medium-format gate simply overflows the box, which
-    // is the informative part - the number below says how much.
-    const float  ppm    = std::min(opening_w / 36.0f, opening_h / 24.0f) * 0.94f;
+    // One millimetre scale for both rectangles, sized by the LARGEST gate the pack ships rather than by the 36x24
+    // reference. Sizing to the reference looked right for five of the six gates and drew medium format 35 px past
+    // the housing and out of the panel; sizing to medium format keeps every gate inside while still letting it
+    // overflow the reference box, which is the comparison the diagram exists to show.
+    constexpr float kLargestGateW = 43.80f;   // HC_GATES medium format
+    constexpr float kLargestGateH = 32.90f;
+
+    const float  ppm    = std::min(opening_w / kLargestGateW, opening_h / kLargestGateH) * 0.94f;
     const ImVec2 centre = ImVec2((opening_min.x + opening_max.x) * 0.5f, (opening_min.y + opening_max.y) * 0.5f);
 
     const float  ref_w = 36.0f * ppm;
