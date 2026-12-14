@@ -1346,13 +1346,16 @@ void draw_dirt(effect_runtime *runtime)
 // Every section below is the same shape: one of the pack's own uniforms, drawn with the range, the label and the
 // tooltip the shader declared. A uniform that is not loaded draws nothing and says nothing, because a control for
 // an effect that is not installed is a control that lies about what the frame will look like.
-bool draw_slider(effect_runtime *runtime, const char *effect, const char *uniform)
+bool draw_slider(effect_runtime *runtime, const char *effect, const char *uniform, const char *label_override = nullptr)
 {
     const effect_uniform_variable var = lookup_uniform(effect, uniform);
     if (var == 0)
         return false;
 
-    const std::string label = annotation_text(runtime, var, "ui_label");
+    // A panel label can be clearer than the shader's own, and one is: HC_Mastering's "Amount" blends the whole
+    // grade, so this panel calls it Master Mix rather than leaving it ambiguous next to a Look control.
+    const std::string label = label_override != nullptr ? label_override
+                                                        : annotation_text(runtime, var, "ui_label");
     if (label.empty())
         return false;
 
@@ -1377,7 +1380,10 @@ bool draw_slider(effect_runtime *runtime, const char *effect, const char *unifor
         // Two decimals unless the range is too fine to read at that: a gain of 1.00 is a number, +0.0030 is not,
         // and three decimals on every slider made multiplicative controls look like signed offsets.
         const char *format = (hi - lo) > 0.5f ? "%.2f" : "%.3f";
-        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, format))
+
+        // ClampOnInput: Ctrl+Click turns a slider into an entry box, and typed input is NOT clamped by default, so
+        // 45000 into a 0..1000 control would reach the uniform and the shader would render nonsense.
+        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, format, ImGuiSliderFlags_ClampOnInput))
         {
             runtime->set_uniform_value_float(var, &value, 1);
             changed = true;
@@ -1743,6 +1749,18 @@ int resolved_body_row(effect_runtime *runtime)
     return preset >= 2 ? preset - 2 : -1;
 }
 
+// Whether a pack effect's technique is on right now. The handle comes from the reload scan and the state is asked of
+// the runtime every time: a technique can be switched in ReShade's own list, so a cached copy is what makes a panel
+// claim a section is live when it has been off for an hour.
+bool effect_active(effect_runtime *runtime, const char *technique)
+{
+    for (const technique_row &row : g.techniques)
+        if (row.name == technique)
+            return runtime->get_technique_state(row.handle);
+
+    return false;
+}
+
 void draw_body(effect_runtime *runtime)
 {
     if (!sub_section("Camera Body"))
@@ -1955,6 +1973,13 @@ void draw_lens_filters(effect_runtime *runtime)
         return;
     }
 
+    // A section whose effect is switched off in ReShade is still worth configuring - the values apply the moment the
+    // technique is enabled - so it is dimmed and explained rather than hidden.
+    const bool filters_live = effect_active(runtime, "HC_LensFilters");
+    if (!filters_live)
+        text_dim_wrapped("HC Lens Filters is switched off: these values apply when you enable it.");
+    ImGui::BeginDisabled(!filters_live);
+
     ImGui::TextDisabled("Diffusion");
     draw_choice(runtime, "HC_LensFilters.fx", "DiffMode");
     draw_choice(runtime, "HC_LensFilters.fx", "DiffGrade");
@@ -1977,6 +2002,7 @@ void draw_lens_filters(effect_runtime *runtime)
         && read_float_default(runtime, lookup_uniform("HC_LensFilters.fx", "VndIntensity"), 0.0f) > 0.0f)
         text_dim_wrapped("Density is 0, so the cross has nothing to darken against.");
 
+    ImGui::EndDisabled();
     sub_end();
 }
 
@@ -1985,10 +2011,15 @@ void draw_mastering(effect_runtime *runtime)
     if (!sub_section("Mastering"))
         return;
 
+    const bool mastering_live = effect_active(runtime, "HC_Mastering");
+    if (!mastering_live)
+        text_dim_wrapped("HC Mastering is switched off: these values apply when you enable it.");
+    ImGui::BeginDisabled(!mastering_live);
+
     if (!draw_choice(runtime, "HC_Mastering.fx", "WorkingSpace"))
         ImGui::TextColored(kBad, "HC Mastering is not loaded.");
 
-    draw_slider(runtime, "HC_Mastering.fx", "Amount");
+    draw_slider(runtime, "HC_Mastering.fx", "Amount", "Master Mix");
     draw_slider(runtime, "HC_Mastering.fx", "BleachBypass");
     draw_choice(runtime, "HC_Mastering.fx", "GamutCompress");
     draw_slider(runtime, "HC_Mastering.fx", "Rolloff");
@@ -1999,6 +2030,7 @@ void draw_mastering(effect_runtime *runtime)
     draw_slider(runtime, "HC_DigitalSensor.fx", "Contrast");
     draw_slider(runtime, "HC_DigitalSensor.fx", "Saturation");
 
+    ImGui::EndDisabled();
     sub_end();
 }
 
@@ -2423,26 +2455,36 @@ void draw_looks(effect_runtime *runtime)
 
     ImGui::TextDisabled("%d controls across %d effects", static_cast<int>(g.look_controls.size()), effect_count);
 
-    const int chosen_look = file_combo("File##look", g.look_files, g.selected_look);
-    if (chosen_look >= 0)
-        g.selected_look = chosen_look;
+    // A look applies when it is chosen, like every other selector in this panel. The explicit None is index 0, so
+    // "apply nothing" is a choice a person can make rather than a file they have to avoid. The separate Apply
+    // button is gone with it: two clicks for one state change was the inconsistency.
+    std::vector<std::string> look_options;
+    look_options.push_back("None");
+    look_options.insert(look_options.end(), g.look_files.begin(), g.look_files.end());
 
-    ImGui::BeginDisabled(g.selected_look < 0);
-    if (ImGui::Button("Apply Look"))
+    const int chosen_look = file_combo("File##look", look_options, g.selected_look + 1);
+    if (chosen_look >= 0 && chosen_look != g.selected_look + 1)
     {
-        std::vector<hc::preset_entry> entries;
-        std::string name;
-        std::string error;
-        const std::filesystem::path path = look_directory() / g.look_files[g.selected_look];
+        g.selected_look = chosen_look - 1;
 
-        if (!hc::load_preset(path, entries, name, error))
-            set_message(error);
+        if (chosen_look == 0)
+        {
+            set_message("No look applied: the pack is as the shaders hold it.");
+        }
         else
-            apply_look(runtime, entries);
-    }
-    ImGui::EndDisabled();
+        {
+            std::vector<hc::preset_entry> entries;
+            std::string name;
+            std::string error;
+            const std::filesystem::path path = look_directory() / g.look_files[g.selected_look];
 
-    ImGui::SameLine();
+            if (!hc::load_preset(path, entries, name, error))
+                set_message(error);
+            else
+                apply_look(runtime, entries);
+        }
+    }
+
     if (ImGui::Button("Reload List##look"))
     {
         refresh_look_files();
@@ -2620,6 +2662,14 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     // the next preset switch. `save_current_preset` is the only way to make it stick, and it has to be the user's
     // decision - silently writing their preset file on every slider drag would be worse than forgetting.
     ImGui::Separator();
+
+    // Which file the button is about to write. Without it, "save" is an act of faith in a folder full of .ini files.
+    char preset_path[512] = {};
+    runtime->get_current_preset_path(preset_path);
+    const std::filesystem::path preset_file(preset_path);
+    ImGui::TextDisabled("Preset: %s", preset_file.empty() ? "(none loaded)"
+                                                          : preset_file.filename().string().c_str());
+
     ImGui::BeginDisabled(g.runtime == nullptr);
     if (ImGui::Button("Save ReShade Preset"))
     {
