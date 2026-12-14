@@ -88,7 +88,6 @@ struct state
     std::vector<resolved_control> dirt;            // the Lens Dirt section, resolved from kDirtControls
     effect_texture_variable       dirt_field {};   // HC_PupilField: previewed, never re-implemented
     bool                          dirt_preview = true;
-    int                           dirt_channel = 0;   // 0 dirt (G), 1 pupil radius (R), 2 both
 
     // The OSD line's numbers, resolved like every other handle so a reload cannot leave one dangling.
     effect_uniform_variable osd_focal {}, osd_fstop {}, osd_iso {}, osd_comp {};
@@ -110,7 +109,6 @@ struct state
     // The mockup's own selections. They are indexes into the pack's combo uniforms, so the panel shows what the
     // shaders hold rather than a second copy that can drift: `setup` is the only one that is purely the add-on's.
     int setup_idx     = 0;   // Custom, Deakins Open Gate, 70s Soviet Street, Sci-Fi Anamorphic
-    int preview_mode  = 0;   // 0 aperture, 1 psf
 
     // The Optics section reads three more uniforms; every one falls back when the effect is not installed.
     effect_uniform_variable focus_distance {};
@@ -120,13 +118,6 @@ struct state
     effect_uniform_variable read_noise {}, full_well {};
     effect_texture_variable  psf_kernel {};      // a shipped bloom kernel, previewed as the point spread
 
-    // Viewfinder overlays. Off by default: this is an add-on for a photography pack, not a HUD for a shooter.
-    bool  hud_dof_ruler = false;
-    bool  hud_guides = false;
-    int   hud_aspect = 0;
-    int   hud_grid = 1;
-    float hud_opacity = 0.55f;
-    float hud_scale = 1.0f;
 };
 
 state g;
@@ -188,6 +179,39 @@ std::string sanitise_name(const char *typed)
         out.pop_back();
 
     return out.empty() ? std::string("My lens") : out;
+}
+
+// A technique identifier is not a label. `HC_CameraLink` reads as code; the pack's own list calls it
+// "Camera Link", and UI-STYLE.md asks for Title Case noun phrases. Underscores become spaces and the camel
+// humps become word breaks - including the acronym-to-word one, so `HC_FFTBloom` is "FFT Bloom" while `HC_DoF`
+// stays "DoF" instead of becoming "Do F".
+std::string technique_label(const std::string &name)
+{
+    std::string text = has_prefix(name, "HC_") ? name.substr(3) : name;
+    std::string label;
+
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        const char current = text[i];
+        if (current == '_')
+        {
+            label.push_back(' ');
+            continue;
+        }
+
+        const bool upper           = current >= 'A' && current <= 'Z';
+        const bool next_lower      = i + 1 < text.size() && text[i + 1] >= 'a' && text[i + 1] <= 'z';
+        const bool prev_lower      = !label.empty() && label.back() >= 'a' && label.back() <= 'z';
+        const bool prev_upper      = !label.empty() && label.back() >= 'A' && label.back() <= 'Z';
+        const bool word_start      = upper && next_lower && (prev_lower || prev_upper);
+
+        if (word_start && !label.empty())
+            label.push_back(' ');
+
+        label.push_back(current);
+    }
+
+    return label;
 }
 
 // A lens file is a manual configuration by definition, so the link has to be on Manual or its built-in table
@@ -970,6 +994,26 @@ const ImVec4 kBad    = ImVec4(1.00f, 0.45f, 0.40f, 1.00f);
 const ImVec4 kNotice = ImVec4(1.00f, 0.80f, 0.35f, 1.00f);
 const ImVec4 kGood   = ImVec4(0.55f, 0.90f, 0.60f, 1.00f);
 
+// Wrapped, coloured prose. `TextColored` does not wrap and this panel is a ~295 px column, so any sentence past
+// about 42 characters was clipped rather than read - and the clipped ones are the explanations of why a control
+// looks inert. A warning nobody can finish reading is the worst possible thing to clip.
+//
+// The disabled colour is read through `GetStyle().Colors` rather than `GetStyleColorVec4`: the accessor returns a
+// struct, and this build only makes the reference-returning calls (see content_width()).
+void text_wrapped(const ImVec4 &colour, const char *text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, colour);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+void text_dim_wrapped(const char *text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
 // ---------------------------------------------------------------------------------------- dirt
 
 // A control's label, range and tooltip come from the annotations in the shader that declares it, never from a copy
@@ -1102,11 +1146,11 @@ void draw_dirt_preview(effect_runtime *runtime)
 
     if (g.dirt_field == 0)
     {
-        ImGui::TextColored(kNotice, "The link has not baked the field yet: enable HC Camera Link, or reload it.");
+        text_wrapped(kNotice, "The link has not baked the field yet: enable HC Camera Link, or reload it.");
         return;
     }
 
-    ImGui::TextDisabled("The link's pupil field is bound: the shaders are sampling it this frame.");
+    text_dim_wrapped("The link's pupil field is bound: the shaders are sampling it this frame.");
 }
 
 
@@ -1129,19 +1173,16 @@ void end_section(bool tabs)
 
 void draw_dirt(effect_runtime *runtime, bool tabs)
 {
-    if (!begin_section("Advanced: lens dirt", tabs, true))
+    if (!begin_section("Lens Dirt - Advanced", tabs, false))
         return;
 
     if (g.dirt.empty())
     {
-        ImGui::TextColored(kBad, "HC Camera Link is not loaded, so the dirt has nowhere to be baked.");
+        text_wrapped(kBad, "HC Camera Link is not loaded, so the dirt has nowhere to be baked.");
     }
     else
     {
         ImGui::Checkbox("Show preview", &g.dirt_preview);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(150.0f);
-        ImGui::Combo("Channel", &g.dirt_channel, "Dirt (green)\0Pupil radius (red)\0Both\0");
 
         if (g.dirt_preview)
             draw_dirt_preview(runtime);
@@ -1152,7 +1193,7 @@ void draw_dirt(effect_runtime *runtime, bool tabs)
             draw_dirt_control(runtime, control);
 
         ImGui::Spacing();
-        if (ImGui::Button("New seed"))
+        if (ImGui::Button("New Seed"))
         {
             // A different pattern with every other control where it is. Mixed from the host clock and a local
             // counter, so two presses cannot land on the same value and nothing needs a random device.
@@ -1171,7 +1212,7 @@ void draw_dirt(effect_runtime *runtime, bool tabs)
 
         // Two settings make this section look broken rather than subtle, and each is one line to say so.
         if (dirt_value(runtime, "LensDirtStrength", 1.0f) <= 0.0f)
-            ImGui::TextColored(kNotice, "Lens Dirt is 0: the map bakes, but nothing is applied to the pupil.");
+            text_wrapped(kNotice, "Lens Dirt is 0: the map bakes, but nothing is applied to the pupil.");
 
         const float layers = dirt_value(runtime, "LensDirtDensity", 1.0f)
                            + dirt_value(runtime, "LensDirtSmudge", 1.0f)
@@ -1181,7 +1222,7 @@ void draw_dirt(effect_runtime *runtime, bool tabs)
                            + dirt_value(runtime, "LensDirtWipe", 1.0f);
 
         if (layers <= 0.0f)
-            ImGui::TextColored(kNotice, "Every layer is at 0, so the preview is clean glass.");
+            text_wrapped(kNotice, "Every layer is at 0, so the preview is clean glass.");
     }
 
     end_section(tabs);
@@ -1383,10 +1424,12 @@ float log_fraction(float meters)
     return (std::log10(clamped) - std::log10(0.25f)) / (std::log10(100.0f) - std::log10(0.25f));
 }
 
-// A one-line bar: the panel's graphs as a fixed-width string of characters, which is text and therefore safe to draw.
+// A one-line bar: the panel's graphs as a fixed-width string of characters, which is text and therefore safe to
+// draw. Twenty cells, not forty: with the label and the brackets this line was 53 characters, about 371 px in a
+// 295 px column, so the far end of every graph was cut off - which is exactly the end that carries the answer.
 void draw_bar(const char *label, float from, float to)
 {
-    constexpr int kCells = 40;
+    constexpr int kCells = 20;
     std::string   bar(kCells, '-');
 
     const int first = std::clamp(static_cast<int>(from * kCells), 0, kCells - 1);
@@ -1395,7 +1438,7 @@ void draw_bar(const char *label, float from, float to)
     for (int cell = first; cell <= last; ++cell)
         bar[cell] = '#';
 
-    ImGui::TextDisabled("%-10s [%s]", label, bar.c_str());
+    ImGui::TextDisabled("%-6s [%s]", label, bar.c_str());
 }
 
 // The gate drawing from the mockup: a dark housing, the reference bezel inside it, and the sensor rect scaled to the
@@ -1536,13 +1579,18 @@ void draw_setup(effect_runtime *runtime, bool tabs)
     if (!begin_section("Camera Setup", tabs, true))
         return;
 
+    // The master control gets a name. On its own the combo reads "Custom", which says neither what it
+    // configures nor that it configures three things at once.
+    ImGui::TextUnformatted("Setup");
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::Combo("##setup", &g.setup_idx, "Custom\0Deakins Open Gate\00070s Soviet Street\0Sci-Fi Anamorphic\0");
+    ImGui::SetItemTooltip("One choice that sets the body, the lens and the gate together. Apply Setup commits it; "
+                          "changing any of the three afterwards leaves the numbers as they are.");
     g.setup_idx = std::clamp(g.setup_idx, 0, kSetupCount - 1);
 
 
     ImGui::BeginDisabled(g.setup_idx <= 0);
-    if (ImGui::Button("Apply setup"))
+    if (ImGui::Button("Apply Setup"))
     {
         const setup_preset &setup = kSetups[g.setup_idx];
 
@@ -1560,12 +1608,17 @@ void draw_setup(effect_runtime *runtime, bool tabs)
     }
     ImGui::EndDisabled();
 
+    // A disabled button with no sentence beside it is a button that looks broken. The tooltip above cannot help
+    // here: ImGui does not hover a disabled item.
+    if (g.setup_idx <= 0)
+        text_dim_wrapped("Custom is the assembled one: pick a named setup above to apply it in one go.");
+
     end_section(tabs);
 }
 
 void draw_body(effect_runtime *runtime, bool tabs)
 {
-    if (!begin_section("Camera body", tabs, true))
+    if (!begin_section("Camera Body", tabs, true))
         return;
 
     const bool loaded = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
@@ -1583,19 +1636,19 @@ void draw_body(effect_runtime *runtime, bool tabs)
         draw_slider(runtime, "HC_DigitalSensor.fx", "Exposure");
     }
     else if (loaded)
-        ImGui::TextDisabled("A published body sets these itself. Choose Manual to edit them.");
+        text_dim_wrapped("A published body sets these itself. Choose Manual to edit them.");
 
     end_section(tabs);
 }
 
 void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
 {
-    if (!begin_section("Lens & aperture", tabs, true))
+    if (!begin_section("Lens and Aperture", tabs, true))
         return;
 
     if (g.lens.empty())
     {
-        ImGui::TextColored(kBad, "HC Camera Link is not loaded: there is no lens to drive.");
+        text_wrapped(kBad, "HC Camera Link is not loaded: there is no lens to drive.");
         end_section(tabs);
         return;
     }
@@ -1613,8 +1666,8 @@ void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
     // makes the link publish a table lens and ignore these sliders, which is worth saying where the sliders are.
     const int preset = read_int_default(runtime, lookup_uniform("HC_CameraLink.fx", "LensPreset"), 0);
     if (preset != 0)
-        ImGui::TextColored(kNotice, "Lens Preset is not Manual: the link publishes its own lens and these sliders "
-                                    "have no effect until it is.");
+        text_wrapped(kNotice, "Lens Preset is not Manual: the link publishes its own lens and these sliders "
+                              "have no effect until it is.");
 
     end_section(tabs);
 }
@@ -1638,8 +1691,8 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
 
     const float diagonal = std::sqrt(gate.width_mm * gate.width_mm + gate.height_mm * gate.height_mm);
 
-    ImGui::TextDisabled("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
-                        gate.width_mm, gate.height_mm, diagonal, std::log2(43.2666f / diagonal));
+    ImGui::TextWrapped("%.2f x %.2f mm | %.2f mm diagonal | %.2f stops under full frame",
+                       gate.width_mm, gate.height_mm, diagonal, std::log2(43.2666f / diagonal));
 
     end_section(tabs);
 }
@@ -1681,11 +1734,11 @@ void draw_optics(effect_runtime *runtime, bool tabs)
                 optics.focal_mm, optics.eq35_mm, optics.fstop, optics.focus_m);
 
     if (optics.far_infinite)
-        ImGui::TextDisabled("CoC %.3f mm | hyperfocal %.2f m | depth %.2f m to infinity",
-                            optics.coc_mm, optics.hyperfocal_m, optics.near_m);
+        ImGui::TextWrapped("CoC %.3f mm | hyperfocal %.2f m | depth %.2f m to infinity",
+                           optics.coc_mm, optics.hyperfocal_m, optics.near_m);
     else
-        ImGui::TextDisabled("CoC %.3f mm | hyperfocal %.2f m | depth %.2f to %.2f m",
-                            optics.coc_mm, optics.hyperfocal_m, optics.near_m, optics.far_m);
+        ImGui::TextWrapped("CoC %.3f mm | hyperfocal %.2f m | depth %.2f to %.2f m",
+                           optics.coc_mm, optics.hyperfocal_m, optics.near_m, optics.far_m);
 
     // The graphs the mockup draws are bars here. A bar is text; the vector versions need screen coordinates, and the
     // call that hands those back returns an ImVec2 - see the note above content_width().
@@ -1698,14 +1751,14 @@ void draw_optics(effect_runtime *runtime, bool tabs)
     const float k2     = read_float_default(runtime, g.lens_k2,     0.0f);
     const float ca     = read_float_default(runtime, g.ca_amount,   0.0f);
 
-    ImGui::TextDisabled("distortion %+.3f (k1 %+.3f, k2 %+.3f) | lateral CA %+.3f", amount, k1, k2, ca);
+    ImGui::TextWrapped("distortion %+.3f (k1 %+.3f, k2 %+.3f) | lateral CA %+.3f", amount, k1, k2, ca);
 
     const int   iso    = read_int_default(runtime, g.osd_iso, 400);
     const float noise  = std::max(read_float_default(runtime, g.read_noise, 2.2f), 0.1f);
     const float well   = std::max(read_float_default(runtime, g.full_well, 45000.0f), 100.0f);
     const float stops  = std::clamp(std::log2(well / noise), 4.0f, 16.0f);
 
-    ImGui::TextDisabled("%.1f stops at ISO %d: floor %+.1f EV, clip %+.1f EV", stops, iso, 2.5f - stops, 2.5f);
+    ImGui::TextWrapped("%.1f stops at ISO %d: floor %+.1f EV, clip %+.1f EV", stops, iso, 2.5f - stops, 2.5f);
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -1713,9 +1766,9 @@ void draw_optics(effect_runtime *runtime, bool tabs)
     // The viewport overlays are not drawn yet, and a checkbox that does nothing is worse than saying so: the draw
     // list they need wants screen coordinates, which means an ImVec2 out of ImGui, which is the call this build
     // cannot make. The numbers above are the same information in a form that works.
-    ImGui::TextDisabled("Viewport overlays (DoF ruler, frame guides) are not drawn yet: they need the ImDrawList path "
-                        "that this ImGui binding cannot call safely. The depth, distortion and latitude figures above "
-                        "are the same numbers.");
+    text_dim_wrapped("Viewport overlays (DoF ruler, frame guides) are not drawn yet: they need the ImDrawList path "
+                     "that this ImGui binding cannot call safely. The depth, distortion and latitude figures above "
+                     "are the same numbers.");
 
     end_section(tabs);
 }
@@ -1790,7 +1843,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     draw_optics(runtime, tabs);
 
     // ---- the pack's order and state
-    if (begin_section("Advanced: stack check", tabs, true))
+    if (begin_section("Stack Check - Advanced", tabs, false))
     {
         const int link = link_index();
 
@@ -1815,7 +1868,8 @@ void draw_panel(effect_runtime *runtime, bool tabs)
         for (technique_row &row : g.techniques)
         {
             bool enabled = row.enabled;
-            if (ImGui::Checkbox(row.name.c_str(), &enabled))
+            const std::string label = technique_label(row.name);
+            if (ImGui::Checkbox(label.c_str(), &enabled))
             {
                 runtime->set_technique_state(row.handle, enabled);
                 row.enabled = enabled;
@@ -1824,7 +1878,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
 
         ImGui::Spacing();
         ImGui::BeginDisabled(g.techniques.empty());
-        if (ImGui::Button("Apply recommended order"))
+        if (ImGui::Button("Apply Recommended Order"))
             apply_recommended_order(runtime);
         ImGui::EndDisabled();
         ImGui::SameLine();
@@ -1836,7 +1890,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     }
 
     // ---- lens presets
-    if (begin_section("Advanced: lens presets", tabs, true))
+    if (begin_section("Lens Presets - Advanced", tabs, false))
     {
         if (g.lens.empty())
         {
@@ -1867,7 +1921,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
             ImGui::EndDisabled();
 
             ImGui::SameLine();
-            if (ImGui::Button("Reload list"))
+            if (ImGui::Button("Reload List"))
             {
                 refresh_lens_files();
                 set_message("Re-read LensPresets.");
@@ -1878,7 +1932,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
             if (ImGui::IsItemActive())
                 runtime->block_input_next_frame();   // the name is typed, not played
 
-            if (ImGui::Button("Save current settings"))
+            if (ImGui::Button("Save Lens Preset"))
             {
                 std::string error;
                 const std::string stem = sanitise_name(g.save_name);
@@ -1948,7 +2002,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
 
 
     // ---- a look: every control of the pack in one file
-    if (begin_section("Advanced: looks", tabs, false))
+    if (begin_section("Looks - Advanced", tabs, false))
     {
         // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
         // installed or its uniforms have not been enumerated yet.
@@ -1964,7 +2018,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
             g.selected_look = chosen_look;
 
         ImGui::BeginDisabled(g.selected_look < 0);
-        if (ImGui::Button("Apply look"))
+        if (ImGui::Button("Apply Look"))
         {
             std::vector<hc::preset_entry> entries;
             std::string name;
@@ -1979,7 +2033,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
         ImGui::EndDisabled();
 
         ImGui::SameLine();
-        if (ImGui::Button("Reload list##look"))
+        if (ImGui::Button("Reload List##look"))
         {
             refresh_look_files();
             set_message("Re-read Looks.");
@@ -1990,7 +2044,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
         if (ImGui::IsItemActive())
             runtime->block_input_next_frame();   // the name is typed, not played
 
-        if (ImGui::Button("Save look"))
+        if (ImGui::Button("Save Look"))
         {
             std::string error;
             const std::string stem = sanitise_name(g.look_name);
@@ -2023,7 +2077,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     }
 
     // ---- what the downstream effects are doing with the lens
-    if (begin_section("Advanced: status", tabs, false))
+    if (begin_section("Status - Advanced", tabs, false))
     {
         for (const resolved_control &control : g.status)
         {
@@ -2046,8 +2100,8 @@ void draw_panel(effect_runtime *runtime, bool tabs)
         if (g.status.empty())
             ImGui::TextUnformatted("Neither the chromatic aberration nor the coating is loaded.");
 
-        ImGui::TextDisabled("Follow Lens Preset off, or Coating Era on Manual, means those effects ignore "
-                            "the lens and use their own sliders.");
+        text_dim_wrapped("Follow Lens Preset off, or Coating Era on Manual, means those effects ignore "
+                         "the lens and use their own sliders.");
 
         ImGui::Spacing();
         ImGui::Checkbox("Camera line in the OSD", &g.osd);
@@ -2068,7 +2122,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     // decision - silently writing their preset file on every slider drag would be worse than forgetting.
     ImGui::Separator();
     ImGui::BeginDisabled(g.runtime == nullptr);
-    if (ImGui::Button("Save ReShade preset"))
+    if (ImGui::Button("Save ReShade Preset"))
     {
         runtime->save_current_preset();
         set_message("Saved the current preset, including anything this panel changed.");
