@@ -1909,6 +1909,165 @@ int file_combo(const char *label, const std::vector<std::string> &files, int sel
     return index;
 }
 
+// ---------------------------------------------------------------------------------------- reflection
+//
+// The sections above are hand-written because a rig is a specific thing: one lens, one body and one gate belong
+// together even though different effects own them. Everything else the pack ships follows the shaders, which is the
+// point of this section. Any uniform carrying a `ui_label` is drawn here, in the category the shader put it in, with
+// the widget its annotations describe - so a control the pack gains appears in the panel without an edit to this
+// file, and a range it retunes cannot be drawn stale. That failure is not hypothetical: two hand-copied gate sizes
+// disagreed with the shader for a release.
+//
+// The cost is a handful of annotation reads per control per frame, which is why the effects are collapsed by
+// default: an overlay that is open is a person looking, not a frame being measured.
+
+bool same_effect(const std::string &stored, const std::string &wanted)
+{
+    return lower_file_name(stored.c_str()) == lower_file_name(wanted.c_str());
+}
+
+void draw_reflected_control(effect_runtime *runtime, const look_control &control)
+{
+    const std::string label  = annotation_text(runtime, control.var, "ui_label");
+    const std::string tip    = annotation_text(runtime, control.var, "ui_tooltip");
+    const std::string items  = annotation_text(runtime, control.var, "ui_items");
+    const std::string ui_type = annotation_text(runtime, control.var, "ui_type");
+
+    if (label.empty())
+        return;
+
+    // Whether the shader gave this a range at all, which is the difference between a slider and a drag field.
+    float lo = 0.0f, hi = 0.0f;
+    const bool has_range = runtime->get_annotation_float_from_uniform_variable(control.var, "ui_min", &lo, 1)
+                        && runtime->get_annotation_float_from_uniform_variable(control.var, "ui_max", &hi, 1);
+
+    if (control.is_float && control.count > 2)
+    {
+        float components[4] = {};
+        runtime->get_uniform_value_float(control.var, components, control.count);
+        if (ImGui::ColorEdit3(label.c_str(), components))
+            runtime->set_uniform_value_float(control.var, components, control.count);
+    }
+    else if (control.is_float && control.count == 2)
+    {
+        float components[4] = {};
+        runtime->get_uniform_value_float(control.var, components, control.count);
+        if (ImGui::DragFloat2(label.c_str(), components, 0.001f))
+            runtime->set_uniform_value_float(control.var, components, control.count);
+    }
+    else if (control.is_float)
+    {
+        float value = 0.0f;
+        runtime->get_uniform_value_float(control.var, &value, 1);
+
+        const bool moved = has_range ? ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.3f")
+                                     : ImGui::DragFloat(label.c_str(), &value, 0.001f);
+        if (moved)
+            runtime->set_uniform_value_float(control.var, &value, 1);
+    }
+    else
+    {
+        int32_t stored = 0;
+        runtime->get_uniform_value_int(control.var, &stored, 1);
+
+        int value = static_cast<int>(stored);
+        const bool picker = !items.empty() || ui_type == "combo" || ui_type == "list" || ui_type == "radio";
+
+        if (picker)
+        {
+            const std::string packed = pack_items(items);
+            if (!packed.empty() && ImGui::Combo(label.c_str(), &value, packed.c_str()))
+            {
+                const int32_t number = value;
+                runtime->set_uniform_value_int(control.var, &number, 1);
+            }
+        }
+        else if (has_range)
+        {
+            if (ImGui::SliderInt(label.c_str(), &value, static_cast<int>(lo), static_cast<int>(hi)))
+            {
+                const int32_t number = value;
+                runtime->set_uniform_value_int(control.var, &number, 1);
+            }
+        }
+        else if (stored == 0 || stored == 1)
+        {
+            // An unannotated int holding 0 or 1 is a bool: ReShade stores a bool in four bytes and reports the same
+            // format as an int, so this is the only signal available for it.
+            bool value_bool = stored != 0;
+            if (ImGui::Checkbox(label.c_str(), &value_bool))
+                runtime->set_uniform_value_bool(control.var, &value_bool, 1);
+        }
+        else if (ImGui::DragInt(label.c_str(), &value))
+        {
+            const int32_t number = value;
+            runtime->set_uniform_value_int(control.var, &number, 1);
+        }
+    }
+
+    if (!tip.empty())
+        ImGui::SetItemTooltip("%s", tip.c_str());
+}
+
+void draw_reflection(effect_runtime *runtime, bool tabs)
+{
+    if (!begin_section("Effect Controls - Advanced", tabs, false))
+        return;
+
+    if (g.look_controls.empty())
+    {
+        text_wrapped(kBad, "No pack effect has enumerated a labelled control yet: enable an HC effect, then reload.");
+        end_section(tabs);
+        return;
+    }
+
+    ImGui::TextDisabled("%d labelled controls across the loaded pack", static_cast<int>(g.look_controls.size()));
+
+    for (std::size_t order = 0; order < hc::kRecommendedCount; ++order)
+    {
+        const std::string effect = std::string(hc::kRecommendedOrder[order]) + ".fx";
+
+        bool present = false;
+        for (const look_control &control : g.look_controls)
+            if (same_effect(control.effect, effect))
+            {
+                present = true;
+                break;
+            }
+
+        if (!present)
+            continue;
+
+        const std::string title = technique_label(hc::kRecommendedOrder[order]);
+        ImGui::PushID(title.c_str());
+        if (ImGui::CollapsingHeader(title.c_str()))
+        {
+            std::string category;
+
+            for (const look_control &control : g.look_controls)
+            {
+                if (!same_effect(control.effect, effect))
+                    continue;
+
+                const std::string declared = annotation_text(runtime, control.var, "ui_category");
+                if (!declared.empty() && declared != category)
+                {
+                    category = declared;
+                    ImGui::TextDisabled("%s", category.c_str());
+                }
+
+                draw_reflected_control(runtime, control);
+            }
+        }
+        ImGui::PopID();
+    }
+
+    text_dim_wrapped("Drawn from each shader's own annotations: a control the pack gains shows up here without the "
+                     "add-on knowing its name.");
+
+    end_section(tabs);
+}
+
 // ---------------------------------------------------------------------------------------- panel
 
 
@@ -1950,6 +2109,7 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     draw_lens_filters(runtime, tabs);
     draw_mastering(runtime, tabs);
     draw_optics(runtime, tabs);
+    draw_reflection(runtime, tabs);
 
     // ---- the pack's order and state
     if (begin_section("Stack Check - Advanced", tabs, false))
