@@ -12,27 +12,32 @@
     Why it is baked. The chain is a function of color, not of position, so it does not need to run per pixel.
     It runs once per lookup cell - 64^3 of them - into a texture the pixel shader then samples. Nothing is
     recomputed until a slider the bake reads has actually moved, which a signature hash decides. A user who
-    loads a preset and plays pays one fetch per pixel and nothing else; a user who never turns the effect on
-    pays nothing at all, because the apply pass short-circuits.
+    loads a preset and plays pays four point fetches per pixel and nothing else; a user who never turns the
+    effect on pays nothing at all, because the apply pass short-circuits.
 
     Pipeline, 3 passes
-        GradeBake      512x512   one thread per cell: the whole chain, at 32-bit, into RGBA16F
+        GradeBake      64^3 3D   one thread per cell: the whole chain, into RGBA16F
         GradeSigCommit 1x1       the signature, so the bake knows when to run again
         GradeApply     full      tetrahedral fetch, Amount blend, dither
 
-    The working space is a choice - Oklab, CIELAB, ICtCp, IPT - and it costs nothing, because the choice lives in
-    the bake. HC_Color.fxh has the transforms and the reasoning, including why polar Oklch is not a fifth option
-    yet: with only a scalar chroma scale and a constant rotation, it is the same operation as Oklab.
+    The working space is a choice - Oklab, CIELAB, ICtCp, IPT - and it costs nothing per pixel, because the
+    choice lives in the bake. HC_Color.fxh has the transforms and the reasoning, including why polar Oklch is
+    not a fifth option: with only a scalar chroma scale and a constant rotation, it is the same operation as
+    Oklab.
 
     Two things here are for judging a grade rather than making one: Compare Wipe splits the frame against the
     ungraded original, and Show Clipping paints the ends of the range so it is obvious what the grade is eating.
 
     Limits, stated rather than hidden:
-      - SDR only. An HDR swapchain is already linear and this assumes sRGB, exactly like the rest of the pack.
-        The HDR path is designed (the development notes, M5) and not built.
-      - No gamut compression yet (M4). Out-of-range results clip, as they do in every other ReShade grade.
-      - AgX and other display transforms are M6. The grade is display-referred by definition: the game already
-        tone-mapped, and a second display transform on top is double toning.
+      - The grade is display-referred by definition: the game already tone-mapped, and AgX on top is a look
+        rather than a replacement for that transform.
+      - An HDR10 or HLG buffer is Rec.2020, while the working spaces, the white balance and the 709 luma
+        weights are sRGB maths, so the grade crosses the primaries at its edges and works in sRGB.
+      - Gamut compression tests the sRGB cube, which is narrower than an HDR10 display, so "Compress" pulls
+        legal wide-gamut color in.
+      - ICtCp treats 1.0 as 10,000 nits, so its axes are a pseudo-space rather than BT.2100's: 18% gray lands
+        at I = 0.82 instead of about 0.35 on an HDR10 frame.
+      - Show Clipping flags the ends of the buffer's own range: on HDR10 that is 10,000 nits, not the display's.
 
     Order inside the chain follows Adobe's own documentation, which states that Exposure, Highlights, Shadows
     and Contrast must run in that order because the recovery stages are image-adaptive and contrast applied
@@ -50,10 +55,10 @@
 /*==============================================================================
     The lookup table
 
-    64^3 = 262,144 cells, stored as 8x8 tiles of 64x64 slices in one 512x512 texture rather than as a 4096x64
-    strip: the four corners of a tetrahedral fetch are neighbours inside a tile and 4096 texels apart in a
-    strip, for the same texel count. The two helpers below are the layout, and run_tests.py checks that they
-    invert each other.
+    64^3 = 262,144 cells, one cell per texel of a 64x64x64 3D texture. The table is 3D because the index is
+    then the texel address: a flattened 2D atlas puts slice N's last texel next to slice N+1's first, so any
+    hardware-filtered tap near a boundary bleeds into the wrong slice. run_tests.py checks that the
+    declaration is a real 3D texture and that the dispatch covers exactly the grid.
 ==============================================================================*/
 
 #ifndef HC_LUT_G
@@ -61,7 +66,7 @@
 #endif
 
 // White balance is driven in mireds (10^6 / K), which is the perceptually even scale for color temperature.
-// 6500 K is 153.85 mired. The slider spans +/-110 mired, so +1 lands near 22000 K and -1 near 3800 K; higher
+// 6500 K is 153.85 mired. The slider spans +/-110 mired, so +1 lands near 23000 K and -1 near 3800 K; higher
 // kelvin is the warmer picture, because that is how a converter compensates.
 #define HC_MIRED_6500 153.846153846
 #define HC_MIRED_SPAN 110.0
@@ -72,11 +77,12 @@
 /*------------------------------------------------------------------------------
     The LUT domain
 
-    An 8-bit SDR buffer is already perceptually distributed, so the table is indexed by the encoded value directly
-    and one cell is one code value. A linear HDR buffer is not: it puts half its range above 0.5 and almost nothing
-    in the shadows, so indexing it directly would spend the grid where a frame never goes and crush the darks. HDR
-    therefore gets a log2 shaper over -12..+8 EV, and the same shaper runs in the apply pass - a bake and an apply
-    pass that disagree about the domain is a grade that is subtly wrong everywhere with no artifact to point at.
+    An 8-bit SDR buffer is already perceptually distributed, so the table is indexed by the encoded value
+    directly rather than by linear light. An HDR buffer is not: it puts half its range above 0.5 and almost
+    nothing in the shadows, so indexing it directly would spend the grid where a frame never goes and crush the
+    darks. HDR therefore gets a log2 shaper over -12..+8 EV, and the same shaper runs in the apply pass - a bake
+    and an apply pass that disagree about the domain is a grade that is subtly wrong everywhere with no artifact
+    to point at.
 ------------------------------------------------------------------------------*/
 
 #if BUFFER_COLOR_SPACE >= 2
@@ -88,11 +94,8 @@
 #define HC_DOMAIN_EV_MIN (-12.0)
 #define HC_DOMAIN_EV_MAX (  8.0)
 
-// A real 3D texture, not a flattened 2D atlas. ReShade 6.8 exposes texture3D, sampler3D and storage3D, so there is
-// no reason to tile slices into a grid - that layout puts slice N's last texel next to slice N+1's first, which means
-// any hardware-filtered tap near a boundary bleeds into the wrong slice and leaves a seam every N blue steps. Point
-// fetches dodge the bleed but keep the arithmetic, and arithmetic is what has a bug in it once. Here the cell index
-// *is* the texel address.
+// A real 3D texture, not a flattened 2D atlas: the cell index *is* the texel address, so there is no
+// slice arithmetic to get wrong and no way for a filtered tap to read across a slice boundary.
 texture3D TexGradeLut  { Width = HC_LUT_G; Height = HC_LUT_G; Depth = HC_LUT_G; Format = RGBA16F; };
 sampler3D sGradeLut    { Texture = TexGradeLut; AddressU = CLAMP; AddressV = CLAMP; AddressW = CLAMP;
                          MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
@@ -116,56 +119,56 @@ uniform int GradeFrame < source = "framecount"; >;
 
 uniform float Warmth <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Warmth";
     ui_tooltip = "White balance. Positive warms the frame, negative cools it, and equal moves are equal shifts. 0 is 6500 K.";
 > = 0.0;
 
 uniform float Tint <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Tint";
     ui_tooltip = "Green to magenta. Positive leans green, negative magenta.";
 > = 0.0;
 
 uniform float Exposure <
     ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Exposure";
     ui_tooltip = "Brightens or darkens the frame in stops, in linear light. Keep at zero while HC Auto Exposure runs.";
 > = 0.0;
 
 uniform float Contrast <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Contrast";
     ui_tooltip = "Pivots at middle gray, so both ends move.";
 > = 0.0;
 
 uniform float Highlights <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Highlights";
-    ui_tooltip = "Lowers the bright end when negative. Can reshape a clipped highlight but never recover it.";
+    ui_tooltip = "Lifts or lowers the bright end. Can reshape a clipped highlight but never recover it.";
 > = 0.0;
 
 uniform float Shadows <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Shadows";
     ui_tooltip = "Opens or deepens the dark end. The lift eases toward white, so it cannot wash the frame out.";
 > = 0.0;
 
 uniform float Vibrance <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Vibrance";
     ui_tooltip = "Artistic. Saturates muted colors more than already-saturated ones. Try this before Saturation.";
 > = 0.0;
 
 uniform float Saturation <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Saturation";
     ui_tooltip = "Color intensity. -1 is monochrome, 0 the frame as it arrived, +1 twice the color.";
 > = 0.0;
@@ -173,7 +176,7 @@ uniform float Saturation <
 
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Basic";
+    ui_category = "Grade";
     ui_label = "Amount";
     ui_tooltip = "Blends the grade over the original frame. 1 is the full grade, 0 leaves it untouched.";
 > = 1.0;
@@ -216,15 +219,15 @@ uniform float HueShift <
 uniform int WorkingSpace <
     ui_type = "combo";
     ui_items = "Oklab\0CIELAB\0ICtCp\0IPT\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Working Space";
-    ui_tooltip = "Where the color math happens. Oklab is the intended default, CIELAB is the old one, ICtCp suits HDR.";
+    ui_tooltip = "Color space the grade runs in. Oklab is the default; CIELAB is the older space, ICtCp suits HDR, and IPT is a perceptual alternative.";
 > = 0;
 
 uniform float Rolloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Highlight Rolloff";
     ui_tooltip = "Compresses the top end before it clips. Cannot recover detail that is already gone.";
@@ -233,7 +236,7 @@ uniform float Rolloff <
 uniform int GamutCompress <
     ui_type = "combo";
     ui_items = "Clip\0Compress\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Gamut Compress";
     ui_tooltip = "What to do with color the display cannot show. Clip is what most grades do; Compress eases it toward the edge and keeps the hue.";
@@ -241,7 +244,7 @@ uniform int GamutCompress <
 
 uniform float BleachBypass <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Bleach Bypass";
     ui_tooltip = "Artistic. The silver-retention look: less color, more contrast.";
@@ -250,7 +253,7 @@ uniform float BleachBypass <
 uniform int Dither <
     ui_type = "combo";
     ui_items = "Off\0Auto\08 Bit\010 Bit\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Dither";
     ui_tooltip = "Adds noise to hide the banding an 8-bit output shows after grading. Auto reads the buffer depth.";
@@ -259,16 +262,16 @@ uniform int Dither <
 uniform int ToneStage <
     ui_type = "combo";
     ui_items = "None\0AgX\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Tone Stage";
-    ui_tooltip = "Artistic. AgX tone curve with its 20 percent color inset. It cannot undo the game's own tone map.";
+    ui_tooltip = "AgX display transform applied after the grade. It cannot undo the game's own tone map.";
 > = 0;
 
 uniform int ShowBake <
     ui_type = "combo";
     ui_items = "Off\0On\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Show Bake";
     ui_tooltip = "Draws the middle slice of the baked grade table across the frame, for judging a look without a scene.";
@@ -276,7 +279,7 @@ uniform int ShowBake <
 
 uniform float CompareWipe <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Compare Wipe";
     ui_tooltip = "Splits the frame: ungraded on the left, graded on the right. 0 is off.";
@@ -285,22 +288,24 @@ uniform float CompareWipe <
 uniform int ShowClipping <
     ui_type = "combo";
     ui_items = "Off\0On\0";
-    ui_category = "Advanced";
+    ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Show Clipping";
     ui_tooltip = "Paints crushed black blue and blown white red, so you can see which end the grade is eating.";
 > = 0;
 
-// Declared last so the Debug section sits at the bottom of the panel, not the top.
+// This effect draws no link banner and has no Debug control, so the opt-out: HC_Debug.fxh then declares nothing and
+// HC_Camera.fxh does not instantiate the 3.7 MB warning texture. Included last, where the pack puts it.
+#define HC_NO_LINK_WARNING
 #include "HC_Debug.fxh"
 
 /*==============================================================================
     Signature
 
-    Four chains, not one. A single float compared at 1e-5 is roughly 100,000 buckets for sixteen controls, which
-    is close enough to a birthday problem that two sliders moving at once can land on the same value - and that
-    failure is silent, because the table simply keeps the old grade. Four independent hashes cost three extra
-    frac() calls and make the collision astronomically unlikely.
+    Four chains, not one. A single float compared at 1e-5 is roughly 100,000 buckets for eighteen controls,
+    which is close enough to a birthday problem that two sliders moving at once can land on the same value -
+    and that failure is silent, because the table simply keeps the old grade. Four independent hashes cost
+    three extra frac() calls and make the collision astronomically unlikely.
 
     The hash itself is HC_Camera.fxh's, widened: same shape, different weights per channel.
 ==============================================================================*/
@@ -310,31 +315,38 @@ float4 GradeHashStep(float4 s, float v)
     return frac(s * float4(3.17, 5.31, 7.73, 11.19) + v * float4(0.7331, 0.3771, 0.9173, 0.1911));
 }
 
-// Everything the bake reads. Adding an operator means adding a line here, and run_tests.py checks that every
-// uniform the bake body touches is covered by this function - a missing line is a slider that does nothing
-// until something else happens to move.
+// Everything the bake reads, in one list with two consumers: the hash below and GradeIsIdentity. Two hand-written
+// lists of the same controls is how the next operator ships as a dead slider, and the harness pins only one of
+// them. The third tag is the inert comparison; `true` means inert without being at zero (hue at zero saturation).
 float4 GradeSignature()
 {
     float4 s = float4(0.5, 0.31, 0.77, 0.13);
 
-    s = GradeHashStep(s, Warmth * 0.5 + 0.5);
-    s = GradeHashStep(s, Tint * 0.5 + 0.5);
-    s = GradeHashStep(s, Exposure / 8.0 + 0.5);
-    s = GradeHashStep(s, Contrast * 0.5 + 0.5);
-    s = GradeHashStep(s, Highlights * 0.5 + 0.5);
-    s = GradeHashStep(s, Shadows * 0.5 + 0.5);
-    s = GradeHashStep(s, Vibrance * 0.5 + 0.5);
-    s = GradeHashStep(s, Saturation * 0.5 + 0.5);
-    s = GradeHashStep(s, ShadowHue / 360.0);
-    s = GradeHashStep(s, ShadowSaturation);
-    s = GradeHashStep(s, HighlightHue / 360.0);
-    s = GradeHashStep(s, HighlightSaturation);
-    s = GradeHashStep(s, HueShift / 360.0 + 0.5);
-    s = GradeHashStep(s, Rolloff);
-    s = GradeHashStep(s, BleachBypass);
-    s = GradeHashStep(s, WorkingSpace / 4.0);
-    s = GradeHashStep(s, GamutCompress);
-    s = GradeHashStep(s, ToneStage);
+    // Defined in here rather than at file scope because run_tests.py scans this function's body for every uniform
+    // the bake reads; a definition is global from this point on, which is what lets GradeIsIdentity expand it.
+    #define HC_GRADE_CONTROLS(OP) \
+        OP(Warmth,             Warmth * 0.5 + 0.5,        Warmth == 0.0) \
+        OP(Tint,               Tint * 0.5 + 0.5,          Tint == 0.0) \
+        OP(Exposure,           Exposure / 8.0 + 0.5,      Exposure == 0.0) \
+        OP(Contrast,           Contrast * 0.5 + 0.5,      Contrast == 0.0) \
+        OP(Highlights,         Highlights * 0.5 + 0.5,    Highlights == 0.0) \
+        OP(Shadows,            Shadows * 0.5 + 0.5,       Shadows == 0.0) \
+        OP(Vibrance,           Vibrance * 0.5 + 0.5,      Vibrance == 0.0) \
+        OP(Saturation,         Saturation * 0.5 + 0.5,    Saturation == 0.0) \
+        OP(ShadowHue,          ShadowHue / 360.0,         true) \
+        OP(ShadowSaturation,   ShadowSaturation,          ShadowSaturation == 0.0) \
+        OP(HighlightHue,       HighlightHue / 360.0,      true) \
+        OP(HighlightSaturation, HighlightSaturation,      HighlightSaturation == 0.0) \
+        OP(HueShift,           HueShift / 360.0 + 0.5,    HueShift == 0.0) \
+        OP(Rolloff,            Rolloff,                   Rolloff == 0.0) \
+        OP(BleachBypass,       BleachBypass,              BleachBypass == 0.0) \
+        OP(WorkingSpace,       WorkingSpace / 4.0,        true) \
+        OP(GamutCompress,      GamutCompress,             GamutCompress == 0) \
+        OP(ToneStage,          ToneStage,                 ToneStage == 0)
+
+    #define HC_SIG_STEP(name, hash, inert) s = GradeHashStep(s, hash);
+    HC_GRADE_CONTROLS(HC_SIG_STEP)
+    #undef HC_SIG_STEP
 
     return 0.5 + 0.5 * s;
 }
@@ -345,26 +357,15 @@ bool GradeNeeded()
     return any(abs(stored - GradeSignature()) > 1e-5);
 }
 
-// True when nothing the bake reads has moved. That is what makes the effect byte-identical at its defaults
-// instead of "identical to half-float rounding", which is not the same thing to a diff tool or a user.
-// Dither is deliberately not part of this: it is a per-pixel job that must still run when the grade is inert.
+// True when the grade itself is the identity: every control that changes the picture is at its inert value. That
+// is what makes the effect byte-identical at its defaults instead of "identical to half-float rounding", which is
+// not the same thing to a diff tool or a user. Dither is deliberately not part of this: it is a per-pixel job that
+// must still run when the grade is inert.
 bool GradeIsIdentity()
 {
-    return Warmth == 0.0
-        && Tint == 0.0
-        && Exposure == 0.0
-        && Contrast == 0.0
-        && Highlights == 0.0
-        && Shadows == 0.0
-        && Vibrance == 0.0
-        && Saturation == 0.0
-        && ShadowSaturation == 0.0
-        && HighlightSaturation == 0.0
-        && HueShift == 0.0
-        && Rolloff == 0.0
-        && BleachBypass == 0.0
-        && GamutCompress == 0
-        && ToneStage == 0;
+    #define HC_IDENT_STEP(name, hash, inert) && (inert)
+    return true HC_GRADE_CONTROLS(HC_IDENT_STEP);
+    #undef HC_IDENT_STEP
 }
 
 /*==============================================================================
@@ -422,10 +423,15 @@ float3 GradeWhiteGain(float warmth, float tint)
     // A white balance changes color, not exposure.
     gain /= max(dot(gain, float3(0.2126, 0.7152, 0.0722)), 1e-4);
 
-    // Tint is the perpendicular axis: green one way, magenta the other.
+    // Tint is the perpendicular axis: green one way, magenta the other. It is the other half of a white balance, so
+    // it keeps the luminance too: at 6500 K a Tint of +1 is (0.875, 1.25, 0.875), which is +0.19 EV of light, and
+    // -1 is -0.22 EV. The guard keeps Tint = 0 exactly the identity rather than the identity within rounding.
     gain.y *= 1.0 + 0.25 * tint;
     gain.x *= 1.0 - 0.125 * tint;
     gain.z *= 1.0 - 0.125 * tint;
+
+    if (tint != 0.0)
+        gain /= max(dot(gain, float3(0.2126, 0.7152, 0.0722)), 1e-4);
 
     return gain;
 }
@@ -446,11 +452,9 @@ float3 GradeWhiteGain(float warmth, float tint)
 /*==============================================================================
     Buffer and domain conversions
 
-    Three buffer encodings, all normalized to "SDR white is 1.0" internally so the grade itself never has to know
-    which one it is running on. The bake and the apply pass both go through these, which is the whole point. The
-    conversion itself is in HC_Color.fxh now: this file used to be the one place that disagreed with the rest of
-    the pack about what 1.0 means, at 80 cd/m2 (a factor of 125) against everybody else's 100, which put its
-    HDR10 white 0.32 stops under theirs.
+    Every buffer encoding is normalized to "SDR white is 1.0" internally so the grade itself never has to know
+    which one it is running on. The bake and the apply pass both go through these, which is the whole point;
+    the conversion itself is HC_Color.fxh's, so this file shares the pack's one white point.
 ==============================================================================*/
 
 float3 GradeBufferToLinear(float3 c)
@@ -500,9 +504,7 @@ float2 GradeHueDir(float deg)
 
 // A shoulder that starts at the knee instead of at black. Below the knee this is the identity, above it the curve
 // eases into an asymptote below 1, and the slope is continuous at the knee - which is what keeps a rolloff from
-// showing as a crease. It never lifts: the previous form was normalized so that white stayed at 1, which bowed
-// every midtone *up* (0.5 -> 0.6 at full strength) and only ever compressed values above 1, i.e. the opposite of
-// what the control says. White now lands at 0.91 at full strength, which is what a rolloff costs.
+// showing as a crease. It never lifts, and white lands at 0.91 at full strength, which is what a rolloff costs.
 float GradeRolloff(float lum, float amount)
 {
     float t = max(lum - HC_ROLLOFF_KNEE, 0.0);
@@ -551,8 +553,8 @@ float GradeMaxChroma(float L, float2 dir)
 
 // The lightness half of the problem, for colors whose L is outside [0, 1] to begin with. Contracting the whole
 // triple toward a mid grey shrinks chroma and lightness together and therefore keeps the hue - while clamping L
-// first, which is what this replaced, leaves a single point (white) available and throws the hue away. Mid grey is
-// in gamut by construction, so the bisection always terminates.
+// first leaves a single point (white) available and throws the hue away. Mid grey is in gamut by construction,
+// so the bisection always terminates.
 float3 GradeContractToGrey(float3 w)
 {
     const float3 grey = float3(0.6, 0.0, 0.0);
@@ -643,11 +645,11 @@ float3 GradeCompress(float3 lin)
 #define HC_AGX_SCALE_HI  0.715198286279
 #define HC_AGX_SCALE_LO (-0.565675606654)
 
-// Blender AgX's inset, isolated the way its own derivation does it (AgX/README.md: the AgX Log RGB-to-XYZ matrix
-// composed with Rec.2020's XYZ-to-RGB), and its true matrix inverse as the outset. It is *not* a plain 20 % compression
-// toward D65: the blue column weights green (0.10144) above red (0.04825), which is what takes a saturated blue toward
-// cyan-white instead of letting the Abney shift pull it to magenta. That asymmetry is the whole point of the measured
-// matrix, and the old near-symmetric one did not have it. Both row sums are 1, so white is untouched either way.
+// Blender AgX's inset, isolated from AgX/README.md as the AgX Log XYZ-to-RGB matrix composed with Rec.2020's
+// RGB-to-XYZ matrix, with its true matrix inverse as the outset. Its input is therefore linear Rec.2020. It is
+// *not* a plain 20 % compression toward D65: the blue column weights green (0.10144) above red (0.04825), which
+// is what takes a saturated blue toward cyan-white instead of letting the Abney shift pull it to magenta. Both
+// row sums are 1, so white is untouched.
 #define HC_AGX_INSET_0 float3(0.8566300000, 0.0951200000, 0.0482500000)
 #define HC_AGX_INSET_1 float3(0.1373200000, 0.7612400000, 0.1014400000)
 #define HC_AGX_INSET_2 float3(0.1119000000, 0.0768000000, 0.8113000000)
@@ -671,20 +673,33 @@ float GradeAgXSigmoid(float x)
 
 float3 GradeAgX(float3 lin)
 {
-    lin = max(lin, 0.0);
+    // The inset above is Blender's, so its input is linear Rec.2020 while the grade hands it linear sRGB: without
+    // the crossing sRGB green comes out (0.59, 0.95, 0.57) instead of Blender's (0.76, 0.92, 0.66) - a 0.16 error
+    // in red and 0.10 in blue on a neon or a sky, while neutrals (the rows sum to 1) stay put.
+    lin = HCColor_SRGBToRec2020(max(lin, 0.0));
     lin = float3(dot(lin, HC_AGX_INSET_0), dot(lin, HC_AGX_INSET_1), dot(lin, HC_AGX_INSET_2));
 
     // Log over -10..+6.5 EV relative to middle grey, normalized to [0, 1] because that is the sigmoid's domain.
     float3 lg = saturate((log2(max(lin, 1e-6) / HC_AGX_MID) - HC_AGX_MIN_EV) / (HC_AGX_MAX_EV - HC_AGX_MIN_EV));
 
     float3 s = float3(GradeAgXSigmoid(lg.r), GradeAgXSigmoid(lg.g), GradeAgXSigmoid(lg.b));
+    float3 o = float3(dot(s, HC_AGX_OUTSET_0), dot(s, HC_AGX_OUTSET_1), dot(s, HC_AGX_OUTSET_2));
 
-    return float3(dot(s, HC_AGX_OUTSET_0), dot(s, HC_AGX_OUTSET_1), dot(s, HC_AGX_OUTSET_2));
+    // The outset undoes the inset and gives Rec.2020 back, so the chain after it - gamut compression, the store's
+    // encode - gets the sRGB primaries it expects.
+    return HCColor_Rec2020ToSRGB(o);
 }
 
 float3 GradeLinear(float3 lin, float3 whiteGain)
 {
     int space = WorkingSpace;
+
+    // 0: primaries. An HDR10 or HLG buffer is Rec.2020 while the von Kries gain, the working spaces, the 709 luma
+    // weights and the gamut test are sRGB maths - so the frame crosses into sRGB here and back at the return.
+    // scRGB is linear sRGB already and is left alone.
+#if BUFFER_COLOR_SPACE >= 3
+    lin = HCColor_Rec2020ToSRGB(lin);
+#endif
 
     // 1, 2: light first. The white-balance gain arrives as an argument because it depends only on Warmth and Tint
     // and does not vary across the 262,144 cells - it is computed once per work group, in thread 0.
@@ -725,8 +740,7 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     w = HCColor_RotateHue(w, radians(HueShift));
 
     // 9: split toning as a chroma offset, not a per-channel gain. Adding to the two chroma axes cannot move
-    // lightness, so a strong shadow tint tints without darkening - the old per-channel form subtracted 0.5 from a
-    // raw colour, and any pick darker than mid gray therefore pulled the shadows down as well as colouring them.
+    // lightness, so a strong shadow tint tints without darkening.
     float Lh = saturate(HCColor_Lightness(w));
     float ws = 1.0 - smoothstep(0.15, 0.85, Lh);
     float wh = smoothstep(0.15, 0.85, Lh);
@@ -762,15 +776,20 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     if (GamutCompress != 0)
         lin = GradeCompress(lin);
 
+    // Back into the buffer's primaries, because the store's PQ or HLG encode writes buffer codes.
+#if BUFFER_COLOR_SPACE >= 3
+    lin = HCColor_SRGBToRec2020(lin);
+#endif
+
     return lin;
 }
 
 /*==============================================================================
     The table as a layout
 
-    Cell to value, and the fetch. There is no cell-to-texel mapping any more because the table *is* 3D: the index is
-    the address. run_tests.py checks that the declaration is a real 3D texture and that the dispatch covers exactly
-    the grid, which is the pair that can still go wrong.
+    Cell to value, and the fetch. The table is 3D, so the index is the address. run_tests.py checks that the
+    declaration is a real 3D texture and that the dispatch covers exactly the grid, which is the pair that can
+    still go wrong.
 ==============================================================================*/
 
 float3 GradeCellValue(int3 cell)
@@ -844,12 +863,13 @@ groupshared float3 g_whiteGain;
 [shader("compute")]
 void GradeBake_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    // One thread per work group does the uniform-only work: the signature compare and the white-balance gain.
-    // Checking the signature per thread meant 64 identical hash chains and 64 identical Planckian fits per tile.
+    // One thread per work group does the uniform-only work: the signature compare and, when a bake is due, the
+    // white-balance gain - rather than 64 identical copies of both in the tile.
     if (gtid.x == 0 && gtid.y == 0 && gtid.z == 0)
     {
         g_bakeNeeded = GradeNeeded() ? 1u : 0u;
-        g_whiteGain  = GradeWhiteGain(Warmth, Tint);
+        if (g_bakeNeeded != 0u)
+            g_whiteGain = GradeWhiteGain(Warmth, Tint);
     }
 
     // Every thread must reach this barrier, so it comes before any early out.
@@ -861,14 +881,14 @@ void GradeBake_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     // 4x4x4 groups: 64 threads, one full Wave64 on RDNA with no idle lanes, and a dispatch that is exactly the grid.
     int3 cell = int3(dtid);
 
-    float3 lin    = GradeDomainDecode(saturate(GradeCellValue(cell)));
+    float3 lin    = GradeDomainDecode(GradeCellValue(cell));
     float3 graded = GradeLinear(lin, g_whiteGain);
 
     tex3Dstore(stGradeLut, cell, float4(GradeLinearToBuffer(graded), 1.0));
 }
 
-// Its own pass: the bake must not read the texel it is about to write. The guard also stops the unconditional
-// 1x1 UAV write that used to happen on every idle frame.
+// Its own pass: the bake must not read the texel it is about to write. The guard also stops the 1x1 UAV write on
+// idle frames.
 [shader("compute")]
 void GradeSigCommit_CS(uint3 tid : SV_DispatchThreadID)
 {
@@ -879,7 +899,7 @@ void GradeSigCommit_CS(uint3 tid : SV_DispatchThreadID)
 }
 
 // Interleaved gradient noise: one frac and two dots, no transcendental, and no diagonal structure at high
-// resolution - the old sin(dot(...)) hash showed faint stripes once the frame went past 1080p.
+// resolution.
 float GradeNoise(float2 p)
 {
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
@@ -897,8 +917,7 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 
     // The only true no-op: nothing to grade, nothing to dither, nothing to compare. Dither is deliberately not
     // part of GradeIsIdentity(), because cleaning up banding an earlier effect left behind is a reason to run
-    // this shader with no grade at all - the old early-out returned before the dither branch and silently did
-    // nothing for exactly that case.
+    // this shader with no grade at all.
     if (inert && Dither == 0 && CompareWipe <= 0.0 && ShowClipping == 0)
         return float4(src, 1.0);
 
@@ -922,17 +941,32 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
         float brightest = max(graded.r, max(graded.g, graded.b));
         float darkest   = min(graded.r, min(graded.g, graded.b));
 
+        // Thresholds and paint are in the buffer's own units: 0.998 is 9,811 nits on PQ and SDR white on scRGB,
+        // and a raw (0, 0, 1) paints a 10,000-nit blue on HDR10.
+#if BUFFER_COLOR_SPACE == 2
+        // scRGB is linear and unbounded: the floor is 0, where the store clips a negative, and the top is four
+        // times SDR white, the peak the meter stops counting headroom at, less the 2 % it treats as already gone.
+        float crushed = (brightest <= 0.0) ? 1.0 : 0.0;
+        float blown   = step(4.0 * 0.98, darkest);
+#else
         float crushed = 1.0 - step(0.002, brightest);   // every channel at the floor
         float blown   = step(0.998, darkest);           // every channel at the ceiling
+#endif
 
-        graded = lerp(graded, float3(0.0, 0.0, 1.0), crushed * 0.9);
-        graded = lerp(graded, float3(1.0, 0.0, 0.0), blown * 0.9);
+        // The paint is a light level too: encoded, so a 100-nit marker on HDR10 rather than a 10,000-nit code.
+        float3 crushedPaint = HCColor_LinearToBuffer(float3(0.0, 0.0, 1.0));
+        float3 blownPaint   = HCColor_LinearToBuffer(float3(1.0, 0.0, 0.0));
+
+        graded = lerp(graded, crushedPaint, crushed * 0.9);
+        graded = lerp(graded, blownPaint, blown * 0.9);
     }
 
     if (Dither != 0)
     {
         // Triangular, one LSB of the container, per pixel and per frame: a fixed pattern reads as texture and a
-        // per-pixel-only pattern reads as static in motion. Auto takes the depth from the swapchain.
+        // per-pixel-only pattern reads as static in motion. Temporal on purpose, unlike the meter's fixed blue
+        // noise, so two captures of a frozen frame do differ - and Auto's swapchain depth on a half-float buffer is
+        // below the ulp it writes into, so 10 Bit is the honest choice on scRGB.
         int bits = (Dither == 1) ? BUFFER_COLOR_BIT_DEPTH : ((Dither == 2) ? 8 : 10);
         float scale = (float)((1 << bits) - 1);
 

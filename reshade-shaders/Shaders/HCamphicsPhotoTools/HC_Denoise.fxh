@@ -130,35 +130,4 @@ float4 DenoiseResolve(DenoiseAccum a, bool clampToRange)
     return result;
 }
 
-// Convenience for a single surface guided by another texture: the whole 3x3 in one call, for an effect
-// that has nothing to share between callers. The depth of field does not use this - it fetches two
-// payloads and one guide once per tap and feeds two accumulators - but a new effect usually will.
-float4 Denoise3x3(sampler payload, sampler guide, float2 uv, float2 texel,
-                  float guideScale, float lumStop, float strength, bool clampToRange)
-{
-    float4 center = tex2Dlod(payload, float4(uv, 0.0, 0.0));
-    float  g0     = tex2Dlod(guide,   float4(uv, 0.0, 0.0)).r;
-
-    DenoiseAccum acc = DenoiseSeed(center);
-
-    // Eight offsets rather than a nested 3x3 with a `continue` for the center: DXC refuses to unroll a
-    // body containing `continue` (E5032) and this repo's offline tests reject the shape outright.
-    static const float2 kNeighbors[8] =
-    {
-        float2(-1.0, -1.0), float2(0.0, -1.0), float2(1.0, -1.0),
-        float2(-1.0,  0.0),                     float2(1.0,  0.0),
-        float2(-1.0,  1.0), float2(0.0,  1.0), float2(1.0,  1.0)
-    };
-
-    [unroll]
-    for (int i = 0; i < 8; ++i)
-    {
-        float2 t = uv + kNeighbors[i] * texel;
-        DenoiseAdd(acc, tex2Dlod(payload, float4(t, 0.0, 0.0)),
-                   tex2Dlod(guide, float4(t, 0.0, 0.0)).r, g0, guideScale, lumStop, strength);
-    }
-
-    return DenoiseResolve(acc, clampToRange);
-}
-
 #endif // HC_DENOISE_INCLUDED

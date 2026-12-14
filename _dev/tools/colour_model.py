@@ -34,7 +34,7 @@ def pq_decode(n):
 # --- the old copies --------------------------------------------------------------------------------------
 
 def old_fast_srgb_to_linear(c):
-    """HC_DigitalSensor / HC_Halation / HC_DoF / HC_LensCoating / HC_LensFlare, open-coded."""
+    """HC_DigitalSensor / HC_DoF / HC_LensCoating / HC_LensFlare, open-coded."""
     c = np.maximum(c, 0.0)
     return np.where(c <= 0.04045, c * 0.07739938, np.power(c * 0.94786733 + 0.052132703, 2.4))
 

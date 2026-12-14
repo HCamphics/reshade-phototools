@@ -27,6 +27,7 @@
 // own, with no camera link behind it, is a legitimate way to run these and does not need a banner over the frame.
 uniform bool HC_IgnoreWarnings <
     ui_category = "Debug";
+    ui_category_closed = true;
     ui_label = "Ignore Warnings";
     ui_tooltip = "Hides the requirement banner. Use it when running a single effect without HC Camera Link.";
 > = false;

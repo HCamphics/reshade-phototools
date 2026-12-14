@@ -59,7 +59,6 @@ kindest of regards to them.
 | `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
 | `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
-| `HC_Halation.fx` | the warm glow of light bouncing back through the film base (not digital camera) | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
 | `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
@@ -114,7 +113,8 @@ other effects no longer have those controls.
 Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about
 the shot: `Follow Lens Preset` in the chromatic aberration, `Coating Era` in the lens coating (*From Lens Preset*),
 and `Anamorphic` and `Longitudinal CA` in the depth of field. With the lens preset on Manual - which is what
-Neutral bundles - or with no link at all, all four fall back to their sliders.
+Neutral bundles - or with no link at all, the three sliders fall back to their values and Coating Era falls back
+to Modern Nano, the reference coating.
 
 ## Requirements
 

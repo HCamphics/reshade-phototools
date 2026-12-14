@@ -16,8 +16,8 @@ Two toolchain facts this depends on, both verified here:
   * ReShade needs D3DCompile to turn FX into DXBC. Wine's own d3dcompiler_47 is vkd3d-shader, which
     rejects this pack's compute shaders ("Store to indexed TGSM"); Microsoft's d3dcompiler_47 must be
     in the prefix and overridden native. setup_prefix() checks.
-  * PerformanceMode=1 bakes uniform values in as constants, which is what gameplay does, so that is what
-    we measure - and it means every case needs its own compiled shader.
+  * PerformanceMode stays off. It bakes uniform values in as constants, which almost nobody enables and which is not
+    the shader a user runs; measuring it would flatter the pack against its own real-world cost.
 """
 
 import argparse
@@ -156,20 +156,29 @@ def stage_shaders(fx_files, common, split_file=None):
     return run, split_names
 
 
-def write_ini(run, techniques, uniforms, defines):
-    """ReShade.ini + active_preset.ini.
+def write_ini(run, techniques, uniforms, defines, target=None):
+    """ReShade.ini + active_preset.ini in the folder ReShade will load them from: bench/ for the dummy host, the
+    player's own folder for a scene.
 
     Paths are absolute `Z:` paths: a relative `.**` path and a `;`-separated list were both silently
     rejected by ReShade 6.8 in testing - no effects found and no error logged.
     """
+    target = target or BENCH
     zed = "Z:" + str(run)
-    (BENCH / "ReShade.ini").write_text(
+    (target / "ReShade.ini").write_text(
         "[ADDON]\nAddonPath=.\nDisabledAddons=\n\n"
         "[GENERAL]\n"
         f"EffectSearchPaths={zed}\\\\**\n"
         f"TextureSearchPaths=Z:{TEXTURES}\n"
-        "PerformanceMode=1\nPresetPath=.\\active_preset.ini\nStartupPresetPath=.\\active_preset.ini\n"
+        # PerformanceMode used to fold uniforms into compile-time constants on D3D; 6.9 no longer does (it now only
+        # reaches GLSL/SPIR-V specialization constants). Users rarely turn it on either way, and a baked build is not
+        # the shader anyone ships, so the bench runs with it off.
+        "PerformanceMode=0\nPresetPath=.\\active_preset.ini\nStartupPresetPath=.\\active_preset.ini\n"
         "PresetTransitionDelay=0\nSkipTutorial=1\nShowClock=0\nShowFPS=0\n\n"
+        # ReShade 6.9 draws a first-run banner over the top of the frame until the tutorial advances. It is cosmetic
+        # for timing and spoils every capture, so the generated ini marks the tutorial done (6.9 feature; older
+        # builds ignore the key).
+        "[OVERLAY]\nTutorialProgress=5\n\n"
         "[INPUT]\nForceShortcutModifiers=1\n",
         encoding="utf-8")
 
@@ -181,7 +190,7 @@ def write_ini(run, techniques, uniforms, defines):
         for key, value in values.items():
             lines.append(f"{key}={value}")
         lines.append("")
-    (BENCH / "active_preset.ini").write_text("\n".join(lines), encoding="utf-8")
+    (target / "active_preset.ini").write_text("\n".join(lines), encoding="utf-8")
 
 
 def pass_names(fx_names):
@@ -211,24 +220,58 @@ def stats_for(passes, names):
     return rows
 
 
-def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache, log_path, stage_all=False):
+def scene_target(scene):
+    """Resolve a scene to (folder, exe). A scene is a player folder under bench/ (or an absolute path):
+    SponzaUnity holds SponzaUnity.exe next to the ReShade proxy. None means the synthetic D3D11 host."""
+    if scene is None:
+        return BENCH, BENCH / "bench_host.exe"
+
+    folder = Path(scene)
+    if not folder.is_absolute():
+        folder = BENCH / folder
+    if not folder.is_dir():
+        sys.exit(f"perf.py: no scene folder at {folder}")
+
+    # The Unity player, not the crash handler or a stray tool beside it.
+    exes = [p for p in sorted(folder.glob("*.exe")) if "CrashHandler" not in p.name]
+    if not exes:
+        sys.exit(f"perf.py: no .exe in scene folder {folder}")
+    return folder, exes[0]
+
+
+def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache, log_path, stage_all=False,
+             scene=None, link=True):
     """One measured run. Returns (rows, stderr) where rows is [(pass name, stats)]."""
-    techniques = case["techniques"]
+    # `link` exists only for the T1 measurement: with the link absent the pupil is evaluated analytically instead of
+    # fetched, which is the only way to price that fetch. It is not a shipping mode - every real run includes the link.
+    techniques = [t for t in case["techniques"] if link or not t.startswith("HC_CameraLink@")]
     fx_files = [t.split("@", 1)[1] if "@" in t else t for t in techniques]
+
+    # Every effect in the pack reads the camera and lens state the link publishes; without it they fall back to
+    # 50 mm f/2.8 and paint the requirement banner over the frame. So the link is always part of a run, first in the
+    # chain, even when a case does not name it.
+    if link and not any(t.startswith("HC_CameraLink@") for t in techniques):
+        techniques = ["HC_CameraLink@HC_CameraLink.fx"] + list(techniques)
+        fx_files   = ["HC_CameraLink.fx"] + fx_files
     # --all stages every effect so the overlay shows the whole pack; the pass names still come from
     # this case's technique list, because only those techniques are enabled.
     stage_files = sorted(p.name for p in PACK.glob("*.fx")) if stage_all else fx_files
-    # The last effect in the chain is the one being measured: split its technique so each pass becomes its own
-    # technique, which is the only way to time a pass (ReShade raises no per-pass event, and draw/dispatch never
-    # fire for its own passes). Chained prerequisites such as HC_CameraLink stay intact ahead of it.
-    split_file = None if stage_all else fx_files[-1]
+    # No pass splitting. ReShade only reports per-technique time, so splitting the effect into one technique per pass
+    # was the only way to see individual passes - but it changes the graph that runs, and the user wants what ships.
+    # The staged copy is now the real effect: one row for the measured technique, plus the link ahead of it.
+    split_file = None
     common = find_common_headers()
     run, split_names = stage_shaders(stage_files, common, split_file)
     if split_names:
         techniques = [x for x in techniques if not x.endswith("@" + split_file)] + \
                      [f"{n}@{split_file}" for n in split_names]
     labels = [x.split("@")[0] for x in techniques]
-    write_ini(run, techniques, case.get("uniforms", {}), case.get("defines", []))
+    folder, exe = scene_target(scene)
+    write_ini(run, techniques, case.get("uniforms", {}), case.get("defines", []), target=folder)
+
+    # A player loads ReShade add-ons from its own folder, so the timing add-on has to sit next to the exe.
+    if folder != BENCH:
+        shutil.copy2(BENCH / "bench.addon64", folder / "bench.addon64")
 
     if not keep_cache:
         for cache in (BENCH / "pfx/drive_c/users").glob("*/Temp/ReShade"):
@@ -247,9 +290,17 @@ def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache
         env["RADV_DEBUG"] = "shaderstats"
 
     started = time.time()
+    if folder == BENCH:
+        # The synthetic host renders until the add-on terminates it, and takes the frame budget as its watchdog.
+        argv = [str(wine), str(exe), str(width), str(height), "2000000"]
+    else:
+        # A real player: fullscreen at the measured resolution, so the swapchain is exactly that size and the window
+        # manager cannot letterbox or scale it. The add-on quits it after the frames.
+        argv = [str(wine), str(exe),
+                "-screen-width", str(width), "-screen-height", str(height), "-screen-fullscreen", "1"]
     with open(log_path, "wb") as log:
-        proc = subprocess.run([str(wine), str(BENCH / "bench_host.exe"), str(width), str(height), "2000000"],
-                              env=env, cwd=str(BENCH), stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        proc = subprocess.run(argv, env=env, cwd=str(folder),
+                              stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
     elapsed = time.time() - started
     text = log_path.read_text(errors="replace")
 
@@ -268,10 +319,23 @@ def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache
             "median": column[len(column) // 2],
             "p95": column[min(len(column) - 1, int(len(column) * 0.95))],
         }))
-    return rows, elapsed, text, (declared, measured)
+    # Drift: median of the first half of the recorded frames against the second half. A pass whose halves disagree is
+    # not stable yet - clock ramp, thermal, or a cold shader cache - whatever its median happens to say.
+    frames_recorded = result["passes_ms"]
+    half = len(frames_recorded) // 2
+    drift = []
+    for i in range(measured):
+        first  = sorted(f[i] for f in frames_recorded[:half] if i < len(f))
+        second = sorted(f[i] for f in frames_recorded[half:] if i < len(f))
+        if first and second:
+            a = first[len(first) // 2]
+            b = second[len(second) // 2]
+            drift.append((rows[i][0], ((b - a) / a * 100.0) if a > 1e-9 else 0.0))
+
+    return rows, elapsed, text, (declared, measured), drift
 
 
-def print_table(case, res, rows, elapsed, counts):
+def print_table(case, res, rows, elapsed, counts, drift=None):
     declared, measured = counts
     print(f"\n{case}  {res[0]}x{res[1]}  ({elapsed:.1f}s wall)")
     print(f"{'pass':<20}{'min':>9}{'median':>9}{'p95':>9}")
@@ -281,6 +345,10 @@ def print_table(case, res, rows, elapsed, counts):
         for key in total:
             total[key] += values[key]
     print(f"{'TOTAL':<20}{total['min']:>9.3f}{total['median']:>9.3f}{total['p95']:>9.3f}")
+    if drift:
+        worst = max(drift, key=lambda kv: abs(kv[1]))
+        mean = sum(abs(v) for _, v in drift) / len(drift)
+        print(f"  drift first->second half: worst {worst[0]} {worst[1]:+.1f}%  (mean |drift| {mean:.1f}%)")
     if measured < declared:
         print(f"  note: {declared} passes declared, {measured} submitted - a pass is disabled at runtime, "
               "so later names may be shifted")
@@ -306,10 +374,15 @@ def main(argv=None):
     ap.add_argument("--res", default="1080p", help=f"one of {', '.join(RESOLUTIONS)} or WxH")
     ap.add_argument("--warmup", type=int, default=300, help="frames before recording (RDNA2 clock ramp)")
     ap.add_argument("--frames", type=int, default=100)
+    ap.add_argument("--seconds", type=float, default=0.0,
+                    help="record for this many seconds instead of --frames; what a real scene needs")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--stats", action="store_true", help="cold run, print ACO VGPR/spill counts")
     ap.add_argument("--all", action="store_true",
                     help="stage the whole pack, not just this case (interactive use: slow, and the two FFT effects currently fail to compile)")
+    ap.add_argument("--scene", help="run in a player folder under bench/ (e.g. SponzaUnity) instead of the dummy host")
+    ap.add_argument("--no-link", action="store_true",
+                    help="drop HC_CameraLink from the chain (T1 probe: analytic pupil versus the baked-field fetch)")
     ap.add_argument("--save-baseline", action="store_true")
     ap.add_argument("--check-baseline", action="store_true")
     args = ap.parse_args(argv)
@@ -320,6 +393,13 @@ def main(argv=None):
         width, height = (int(v) for v in args.res.split("x"))
     else:
         sys.exit(f"perf.py: bad --res {args.res!r}")
+
+    # --seconds is a convenience over the frame count the add-on actually counts. The scene runs at whatever rate it
+    # runs, so this assumes ~60 fps and the printed wall time says what really happened; erring long is the point
+    # (a steady sample), never short.
+    frames = args.frames
+    if args.seconds and args.seconds > 0:
+        frames = max(60, int(args.seconds * 60.0))
 
     cases_file = BENCH / "perf_cases.json"
     if not cases_file.exists():
@@ -338,7 +418,9 @@ def main(argv=None):
     pfx = setup_prefix(wine)
     print(f"[perf] wine={wine}\n[perf] prefix={pfx}")
 
-    baseline_file = BENCH / "baseline.json"
+    # Per-scene baseline: a real player and the synthetic host are different measurements of the same effect, so
+    # they must not share a row or one silently overwrites the other's numbers.
+    baseline_file = BENCH / (f"baseline_{args.scene}.json" if args.scene else "baseline.json")
     baseline = json.loads(baseline_file.read_text()) if baseline_file.exists() else {}
     # Deep copy, not dict(...): a shallow copy shares the per-effect dict, so recording this run's medians would
     # overwrite the very baseline the comparison reads one line later - the check would then compare a measurement
@@ -353,10 +435,10 @@ def main(argv=None):
 
     for name, case in wanted.items():
         log_path = BENCH / f"bench_{args.effect}_{name}.log"
-        rows, elapsed, text, counts = run_case(wine, pfx, case, width, height, args.warmup, args.frames,
-                                               args.timeout, keep_cache=not args.stats, log_path=log_path,
-                                               stage_all=args.all)
-        print_table(name, (width, height), rows, elapsed, counts)
+        rows, elapsed, text, counts, drift = run_case(wine, pfx, case, width, height, args.warmup, frames,
+                                                      args.timeout, keep_cache=not args.stats, log_path=log_path,
+                                                      stage_all=args.all, scene=args.scene, link=not args.no_link)
+        print_table(name, (width, height), rows, elapsed, counts, drift)
         if args.stats:
             print_aco_stats(text)
 
@@ -406,5 +488,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

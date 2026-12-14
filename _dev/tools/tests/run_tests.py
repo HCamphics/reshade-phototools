@@ -163,6 +163,14 @@ def test_compile():
         check('%s compiles without warnings' % f.name, not warnings,
               ' | '.join(w.strip()[:90] for w in warnings[:2]))
 
+        # ReShade assigns pixel-shader input registers by declaration order. An entry point that declares
+        # TEXCOORD0 without SV_Position first binds uv to the unwritten position slot, reads (0,0) and fills the
+        # frame with the top-left pixel - invisible to the compiler and to the entry-point count.
+        source = f.read_text(encoding='utf-8')
+        ps = re.findall(r'float4\s+(\w+)\s*\(([^)]*)\)\s*:\s*SV_Target', source, re.S)
+        bad = [name for name, params in ps if 'TEXCOORD0' in params and 'SV_Position' not in params]
+        check('%s entry points declare SV_Position before TEXCOORD0' % f.name, not bad, ', '.join(bad))
+
 
 # ---------------------------------------------------------------- 3. annotations
 
@@ -937,9 +945,10 @@ def test_psf_balance():
               body is not None and 'DebugView == 4' in body.group(0),
               'the inverse overwrites the spectrum the view reads')
 
-    # A fourth blend mode used to evaluate scene + a * (bloom - scene), which is the lerp that mode 0 already is. A
-    # control that duplicates another one is a bug report waiting to happen, so it is gone. Comments are stripped
-    # first: the note explaining the removal names the expression, and a check that reads prose would fail on it.
+    # Mode 0 is the conserving scatter, and it has to account for the prefilter: the glow is the PSF spread of the
+    # *prefiltered* scene P, so the light taken out of the pixel is P, not the raw scene. Subtracting the scene is
+    # the old lerp, which dims everything below the threshold by (1-t). Mode 3 keeps that lerp for old presets.
+    # Comments are stripped first: the notes name the expressions and a check that reads prose would fail on them.
     items = re.search(r'uniform int BlendMode <.*?ui_items = "([^"]*)"', text, re.S)
     modes = [m for m in items.group(1).split('\\0') if m] if items else []
     # Diffraction rays only exist once the iris is small - at f/2.8 they sit three to four orders under the
@@ -961,9 +970,15 @@ def test_psf_balance():
 
     code = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     code = re.sub(r'//[^\n]*', '', code)
-    check('the duplicate scatter mode is gone',
-          'Physical Scatter' not in code and 'bloom - scene' not in code,
-          'BlendMode 3 is back, and it is algebraically BlendMode 0')
+    check('the conserving mode subtracts the prefiltered source',
+          'PrefilterLinear(scene, uv)' in code and 'bloom - src' in code,
+          'the conserving mix fell back to lerp(scene, bloom), which dims below the threshold')
+    check('the bloom defaults to the conserving scatter',
+          re.search(r'uniform int BlendMode\s*<[^>]*>\s*=\s*0;', text, re.S) is not None,
+          'the default is not the physical mode')
+    check('no lerp-to-scene blend remains',
+          'lerp(scene, bloom' not in code,
+          'the removed legacy lerp is back')
 
     # Red and green share one complex inverse: both fields are real, so both spectra are Hermitian, and the inverse of
     # (R*K_R + i*G*K_G) carries red in its real part and green in its imaginary part. Verified against the two separate
@@ -1033,12 +1048,12 @@ def test_dust_wing():
     # An opaque speck and the outside of the pupil both appear as zero in mask * dirt, so the dust
     # figure cannot be recovered by dividing. The bake publishes the geometric mask instead.
     check('the bake stores the geometric mask beside the dust',
-          bool(re.search(r'tex2Dstore\(stPupil, p, float4\(m, m, geom, dirt\)\)', code)),
-          'channel b must hold PupilMaskCore, not mask * dirt')
+          bool(re.search(r'tex2Dstore\(stPupil, p, float4\(geom, dirt, 0\.0, 0\.0\)\)', code)),
+          'channels x/y must hold the geometric mask and the dust separately, not mask * dirt')
 
     body = re.search(r'void DustSumCS\(.*?\n\}', code, re.S)
     check('DustSumCS reads the mask instead of dividing it back out',
-          body is not None and 'pup.b' in body.group(0) and 'md /' not in body.group(0),
+          body is not None and 'pup.x' in body.group(0) and 'pup.y' in body.group(0) and 'md /' not in body.group(0),
           'the division is undefined exactly where the dust is opaque')
 
     # One reduction, two callers: a second copy of the tree is how two statistics drift apart.
@@ -1063,8 +1078,8 @@ def test_dust_wing():
     # sigma = 0.53 r1 where r1 is the lobe's first zero in frame units. Two research passes agree on the 37-49 %
     # inside the frame; a tuned constant cannot express that and drifted with the aperture.
     check('the dust wing is a Fraunhofer lobe',
-          '1.22 * 0.00055 / (max(DustSize' in code and 'HCCam_FocalMm() * theta1 / 36.0' in code,
-          'the halo scale has to come from lambda/D, not a power law')
+          '1.22 * 0.00055 / (max(DustSize' in code and 'HCCam_FocalMm() * theta1 / HCCam_GateW()' in code,
+          'the halo scale has to come from lambda/D and the gate, not a power law')
     check('the wing carries half the blocked light',
           '0.5 * blocked * meanPsf / (6.2831853 * sigma * sigma)' in code,
           'Q_ext = 2 puts half the extinguished flux into the forward lobe')
@@ -1092,7 +1107,7 @@ def test_dust_wing():
 def test_threshold_reach():
     print('[9] thresholds a linear SDR frame can reach')
     # Linearising an SDR backbuffer can never exceed 1.0, so a threshold at or above it makes the control dead:
-    # the effect loads, shows a panel, and never does anything. That happened to the flare and the halation.
+    # the effect loads, shows a panel, and never does anything. That happened to the flare.
     for f in sorted(SHADERS.rglob('*.fx')):
         text = f.read_text(encoding='utf-8', errors='replace')
         for m in re.finditer(r'uniform\s+float\s+(\w+)\s*<([^>]*)>\s*=\s*([0-9.]+);', text, re.S):
@@ -1120,7 +1135,7 @@ def test_distortion():
     # distortion it was meant to preserve, and clamped to 1 for the only case that actually leaves the frame.
     body = re.search(r'float ComputeAutoCropScale\(DistortParams p\)\s*\{(.*?)\n\}', text, re.S)
     check('auto-crop is written as a clamped reciprocal',
-          bool(body) and 'min(1.0, 1.0 /' in body.group(1), 'expected min(1.0, 1.0 / max(...))')
+          bool(body) and 'min(1.0, squeeze /' in body.group(1), 'expected min(1.0, squeeze / max(...))')
     check('auto-crop no longer multiplies by a minimum of scales',
           bool(body) and 'max(min(' not in body.group(1))
 
@@ -1145,7 +1160,6 @@ ORDER_KEYWORDS = {
     'HC_FFTBloom_Aperture.fx': 'FFT Bloom',
     'HC_LensFlare.fx': 'Lens Flare',
     'HC_LensDistortion.fx': 'Lens Distortion',
-    'HC_Halation.fx': 'Halation',
     'HC_DigitalSensor.fx': 'Digital Sensor',
     'HC_AutoExposure.fx': 'Auto Exposure',
     'HC_Mastering.fx': 'Mastering',
@@ -1167,7 +1181,7 @@ def test_ordering_list():
 
     items = annot(m.group(1), 'ui_items') or ''
     rows = [s for s in re.split(r'\\0', items) if s.strip()]
-    check('ordering list has thirteen stages', len(rows) == 13, '%d rows' % len(rows))
+    check('ordering list has twelve stages', len(rows) == 12, '%d rows' % len(rows))
 
     for name, keyword in ORDER_KEYWORDS.items():
         check('%s appears in the ordering list' % name, keyword in items)
@@ -2054,7 +2068,7 @@ def test_autoexposure():
     # The percentile walk shares the bin-centre convention with the mean above it; a half-bin offset here would move
     # the cap by a fraction of a stop, which is the kind of error this file has already had once.
     check('the percentile uses the bin centre',
-          'p98Ev = AE_EV_MIN + (float)i * binStep;' in fx)
+          'p98Ch = AE_EV_MIN + (float)i * binStep;' in fx)
 
 
     # it undecoded applies a power curve instead of an exposure.
@@ -2236,7 +2250,6 @@ def test_baseline():
         ('HC_LensFilters.fx', 'VndIntensity'): '0.60',
         ('HC_LensFlare.fx', 'Streak'): '0.0',                 # anamorphic optics, so not on a prime
         ('HC_LensFlare.fx', 'Ghosts'): '0.15',
-        ('HC_Halation.fx', 'Amount'): '0.15',
     }
 
     for (fname, uniform), want in sorted(BASELINE.items()):
@@ -2284,7 +2297,6 @@ def test_depth_of_field():
     check('the CoC passes run before the passes that read them',
           order.index('DoFCoC') < order.index('DoFColor') < order.index('DoFCoCSmall'),
           str(order))
-
     # The autofocus window is measured in UV, where one unit of x is the frame width and one of y is its height, so a
     # radius that is square in pixels has to be divided by the aspect on x. Multiplying made it aspect^2 wider than tall
     # - 819 x 259 px instead of 259 x 259 at 16:9 - and the meter read a strip across the frame.
@@ -2347,7 +2359,7 @@ def test_depth_of_field():
     # silhouette nearby; feeding it to nearSide as well made every background pixel inside the halo claim full
     # coverage through `rests`, ending on the dilate pass's tile grid - the eighth contour this pass has had.
     check('ownership is not taken from the dilated reach',
-          'nearEff   = max(cocCenter.x, tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).g)' in fx,
+          'nearEff   = max(cocCenter.x, coCHalf.g)' in fx,
           'nearEff is reading a reach rather than an ownership value again')
 
     check('every layer threshold names the same cutoff',
@@ -2383,7 +2395,7 @@ def test_depth_of_field():
     # edge, and using it to decide ownership made background pixels claim the foreground there.
     check('ownership uses the narrow max, reach the wide one',
           'texture TexCoCSmall { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };' in fx and
-          'tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).g' in gather,
+          'float2 coCHalf   = tex2Dlod(sCoCSmall' in fx and 'nearDilated' in gather,
           'nearEff is back on the 5x5 max')
 
     # An axis-aligned 3x3 has four-fold symmetry, which reads as faint square ghosting in the last pixel or two
@@ -2487,7 +2499,7 @@ def test_depth_of_field():
     # Thin geometry: the centre CoC is a bilinear average of four texels, so a one pixel silhouette loses its own
     # blur. The gather has to take the local max alongside it, for the radius and for the near coverage alike.
     check('the gather uses the local near CoC, not just the centre',
-          'nearSmall = tex2Dlod(sCoCSmall' in fx and 'max(cocCenter.x, nearSmall)' in fx,
+          'nearSmall = coCHalf.r' in fx and 'nearSmall' in gather,
           'thin features will alias against a sharp background again')
 
     # A layer may not claim coverage it has no samples for. `farOut` is a normalised mean, so an empty layer divides
@@ -2854,13 +2866,6 @@ def test_lens_filters():
           crop is not None and 'halfMm.x        /= max(p.desqueeze, 0.25);' in crop.group(0),
           'the crop is computed on the un-desqueezed gate')
 
-    # Halation weights a Gaussian over tap index while the spacing is what Radius scales. Scaling both collapsed the
-    # halo to its centre tap at Radius 0.2 and flattened it into a box at Radius 4.
-    halo = find_shader('HC_Halation.fx').read_text(encoding='utf-8')
-    check('the halo keeps its Gaussian shape at every radius',
-          halo.count('float  sigma = 1.6;') == 2 and 'sigma = 1.6 *' not in halo,
-          'sigma scales with Radius again, so the halo degenerates at both ends')
-
     # The levels are 1/2, 1/6, 1/16 and 1/40 of the frame. Bilinear reconstruction is only C0 and creases on those grids,
     # which is what made a bright edge look blocky; the cubic is C2 for four fetches instead of sixteen.
     check('every octave is reconstructed through the cubic',
@@ -2890,7 +2895,8 @@ def test_lens_filters():
     check('glimmerglass keeps its faint cool cast',
           _far[2][2] > _far[2][0] and abs(sum(_far[2][:3]) - 3.0) < 0.06, str(_far[2]))
     check('the tint cannot tint a flat wall',
-          'const float3 den = (w.x + w.y).xxx' in fx and 'tf * (w.w * kf + t.w * kf)' in fx,
+          'const float3 den = (w.x + w.y).xxx + tn * (w.z * kn)' in fx and
+          'tf * (w.w * kf + (FAR_TAPS.x + FAR_TAPS.y) * t.w * kf)' in fx,
           'a tinted numerator over a scalar denominator shifts flat white per channel')
 
     # The combo order is the table order: a mode appended to the combo but not the tables (or the reverse) indexes the
@@ -2957,12 +2963,12 @@ def test_lens_filters():
           'float VeilWithGlass()' in bloom and 'HCFilterVeil()' in bloom
           and 'GlareAt(uv) * VeilWithGlass()' in bloom,
           'two veils at full strength read as two fogs')
-    for name, what in (('HC_Halation.fx', 'HaloTint * Amount * glassTail'),
-                       ('HC_LensCoating.fx', '* Amount * glassStack')):
+    for name, what in (('HC_LensCoating.fx', '* Amount * glassStack'),):
         src = find_shader(name).read_text(encoding='utf-8')
         check('%s backs off behind front glass' % name, what in src and 'HCFilterVeil()' in src)
     check('the far field is restored beyond the widest octave',
-          '0.64 * ringA + 0.42 * ringD' in fx and '2.75 * farScale' in fx and '4.75 * farScale' in fx,
+          'float2 FAR_TAPS = float2(0.64, 0.42)' in fx and 'FAR_TAPS.x * ringA + FAR_TAPS.y * ringD' in fx
+          and '2.75 * farScale' in fx and '4.75 * farScale' in fx,
           '40 px is half a degree at 1080p; without the wide taps the measured tail is truncated')
 
     check('the grade ladder rises',
@@ -3137,7 +3143,7 @@ def test_lens_filters():
     # character window just measures how long that comment is.
     def _gate_in_head(n):
         body = fx.split('void Scatter%dCS' % n)[1]
-        return 'if (!ScatterActive())' in '\n'.join(body.splitlines()[:16])
+        return 'if (!ScatterActive())' in '\n'.join(body.splitlines()[:24])
     check('the octave chain has its own gate', 'bool ScatterActive()' in fx
           and all(_gate_in_head(n) for n in range(4)))
     # Only the 2x first octave uses the exact child-to-parent mapping; the wider steps are not 2x ratios, so they sample
@@ -3225,12 +3231,13 @@ def test_lens_filters():
     check('the front glass chain is applied per tap', 'ApplyGlass(ApplySpot(ApplyGnd(ApplyNd(' in fx,
           'attenuating after the average darkens halos as if the glass had scattered them')
     check('the center filter is radial in gate millimetres',
-          'length(FieldMm(uv))' in fx and 'SpotStops * t * t * t * t' in fx,
+          'const float2 mm = FieldMm(uv);' in fx and 'const float r   = length(mm);' in fx
+          and 'exp2(-SpotStops * u)' in fx,
           'a screen-relative radius changes with the lens')
     check('a center filter alone keeps the effect running', 'SpotStops > 0.0 ||' in fx)
     check('conversion glass alone keeps the effect running', 'GlassType != 0 ||' in fx)
     check('the difference view is the amplified delta around mid-gray',
-          'saturate(0.5 + 4.0 * d)' in fx, 'the difference view is gone')
+          'saturate(0.5 + d)' in fx, 'the difference view is gone')
     check('the ND cast view is a cast, not a black rectangle',
           'max(NdStops, 0.1)' in fx, 'the ND cast view divides by the raw transmittance')
 
@@ -3243,8 +3250,11 @@ def test_lens_filters():
     # Enabling the effect has to do something visible. Both bugs this section has had were defaults that hid the
     # effect completely - the mode indexed a row late, and the grade was a zero.
     def default_of(name):
-        m = re.search(r'uniform \w+ %s\s*<[^>]*>\s*=\s*([-\d.]+);' % name, fx, re.S)
-        return float(m.group(1)) if m else None
+        m = re.search(r'uniform \w+ %s\s*<[^>]*>\s*=\s*(true|false|[-\d.]+);' % name, fx, re.S)
+        if not m:
+            return None
+        val = m.group(1)
+        return 1.0 if val == 'true' else 0.0 if val == 'false' else float(val)
 
     # The original check demanded a nonzero default because a dead one once shipped (the mode indexed a row
     # late, and the grade was a zero). The intent is "the default must do what it says", not "the filter must
@@ -3730,7 +3740,7 @@ def test_digital_sensor():
     check('a coarse photosite integrates its footprint',
           'cell.x > 1.0' in clean and 'CellBox(' in clean,
           'the section below the 1:1 path is gone')
-    check('the integration happens in linear light', 'SRGBToLinear(tex2Dlod(sBack' in clean)
+    check('the integration happens in linear light', 'HCColor_BufferToLinear(tex2Dlod(sBack' in clean)
     # And the kernel it builds, modelled in one dimension the way the shader does it: m equally weighted bilinear
     # reads across the cell, with m following the cell. Two things have to hold or the resolution drop is a filter
     # artefact rather than a sensor - the mean has to survive, and the kernel must not open a hole in itself, which
@@ -3944,7 +3954,7 @@ def test_digital_sensor():
               [ _bodies[i]['name'] for i in flagged] == ['Bolex D16', 'Sony VX1000'],
               str([_bodies[i]['name'] for i in flagged]))
         check('the shader refuses smear on a CMOS body',
-              'CcdSmear <= 0.0 || !body.ccd' in text and 'CcdSmear > 0.0 && b.ccd' in text)
+              'if (CcdSmear <= 0.0)' in text and 'if (!body.ccd)' in text and 'CcdSmear > 0.0 && b.ccd' in text)
 
         # 2. A 3CCD separates colour onto three dies: no inter-channel carrier diffusion exists to model.
         check('the 3CCD model has no electrical crosstalk',

@@ -922,5 +922,109 @@ ok_dn &= abs(_var9(_ramp) - (81 - 1) / 12.0 * 0.01) < 1e-12
 ok_dn &= _var9([1e6, -1e6] + [0.0] * 7) >= 0.0
 ok &= ok_dn
 
+# --- temporal: how far does the edge profile move when the disc grows? -----------------------------
+# The gather picks its tap count per pixel (48 * sqrt(radius / 6), floored) and every tap sits at
+# (i + 0.5) / taps, so a count change moves all of them at once. That is the obvious suspect for the
+# shimmer a focus pull shows, and this measures it with the step model above:
+#
+#   temporal  worst profile movement between neighbouring radii, 8 -> 10 px in 0.05 px steps
+#   grain     pixel-to-pixel jitter at a fixed radius, the static counterpart
+#
+# Measured when this was added, over the same sweep: the shader's rule moves 0.0381, a fixed 48 taps (the
+# same count, so no count steps) moves 0.0314, and a fixed 96 taps matches 0.0216 for twice the cost. So the
+# count steps are about a fifth of the movement and the sample budget is the rest - more taps really are
+# steadier, and the residual at any count is the sampling error of the disc. Regression guards, not targets.
+def shader_taps(r):
+    return int(max(8, min(96, np.floor(48.0 * np.sqrt(max(r, 1.0) / 6.0)))))
+
+
+def temporal_metrics(taps_rule, r0=8.0, r1=10.0):
+    xs = np.arange(-12.0, 12.01, 0.25)
+    worst = 0.0
+    prev = None
+    for r in np.arange(r0, r1 + 1e-9, 0.05):
+        n = taps_rule(r)
+        p = np.array([step_profile(r, 0.6 / np.sqrt(max(n, 1)), n, x) for x in xs])
+        if prev is not None:
+            worst = max(worst, float(np.max(np.abs(p - prev))))
+        prev = p
+    return worst
+
+
+_dt_cur = temporal_metrics(shader_taps)
+_dt_96 = temporal_metrics(lambda r: 96)
+_nn = shader_taps(9.0)
+_dprof = np.array([step_profile(9.0, 0.6 / np.sqrt(_nn), _nn, x)
+                   for x in np.arange(-12.0, 12.01, 0.25)])
+_dgrain = float(np.sqrt(np.mean(np.diff(_dprof, 2) ** 2)))
+print('  tap rule 48*sqrt(r/6): temporal %.4f over %d-%d taps, grain %.5f'
+      % (_dt_cur, shader_taps(8.0), shader_taps(10.0), _dgrain))
+print('  fixed 96 taps        : temporal %.4f' % _dt_96)
+ok &= _dt_cur < 0.045          # headroom over the measured 0.0381, so a real regression still fails
+ok &= _dt_96 < _dt_cur         # more taps must actually be steadier, or the tooltip's advice is wrong
+ok &= _dgrain < 0.025
+
+# --- mip: the second colour level, and what it costs ------------------------------------------------
+# T2 lets wide discs read a quarter-res copy of the gather level, rebuilt with the same CoC-agreement weights. Two
+# things have to hold for that to be safe, and both are measurable with the step model above:
+#
+#   detail   a CoC-agreement downsample keeps a step edge that sits beside a defocused neighbour; a box halves it
+#   level    the profile must move by little enough at the switch that the level boundary cannot read as an edge
+def bilateral_vs_box():
+    """One mip texel covering a bright CoC-8 pixel and a dark CoC-0.5 one: what each reduction leaves behind."""
+    cols = (1.0, 0.2)
+    cocs = (8.0, 0.5)
+    box = sum(cols) / 2.0
+    ws = [np.exp2(-((c - cocs[0]) ** 2) * 0.09) for c in cocs]   # the shader's constant, measured against tap one
+    bil = sum(c * w for c, w in zip(cols, ws)) / sum(ws)
+    return box, bil
+
+
+def step_profile_ramp(radius_px, soft, taps, x, ramp):
+    """The step model with a source prefiltered over `ramp` texels - the one thing a lower level changes."""
+    bright = weight = 0.0
+    for i in range(taps):
+        t = (i + 0.5) / taps
+        rr = np.sqrt(t) * radius_px
+        ang = i * 2.39996323
+        rn = rr / max(radius_px, 1e-9)
+        w = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.5 * soft, rn)
+        if w <= 0.0:
+            continue
+        weight += w
+        u = x + np.cos(ang) * rr
+        bright += w * np.clip((u + 0.5 * ramp) / max(ramp, 1e-9), 0.0, 1.0)
+    return bright / max(weight, 1e-9)
+
+
+print('\nthe second colour level')
+_mb_box, _mb_bil = bilateral_vs_box()
+print('  bright/dark pair beside a CoC step: box -> %.3f, CoC-weighted -> %.3f' % (_mb_box, _mb_bil))
+ok &= _mb_bil > _mb_box + 0.3
+
+_mxs = np.arange(-12.0, 12.01, 0.25)
+
+
+def shader_mip_taps(r):
+    """The shader's own budget at the reduced level: 40 % fewer taps, tapering in from 12 px to 24 px."""
+    reduce = min(max((r - 12.0) / 12.0, 0.0), 1.0)
+    return int(max(8, min(96, np.floor(48.0 * np.sqrt(max(r * (1.0 - 0.4 * reduce), 1.0) / 6.0)))))
+
+
+# The shader would have been shipped with a flat halving of the tap count; measured, that moves the profile by 0.052
+# at 9 px, which is more than the flicker it is traded against and would draw the level boundary as a contour.
+_mworst, _mat = 0.0, 0.0
+for _r in np.arange(6.0, 32.01, 1.0):
+    _n0 = shader_taps(_r)
+    _n1 = shader_mip_taps(_r)
+    _a = np.array([step_profile(_r, 0.6 / np.sqrt(_n0), _n0, x) for x in _mxs])
+    _b = np.array([step_profile_ramp(_r, 0.6 / np.sqrt(_n1), _n1, x, 1.0) for x in _mxs])
+    _s = float(np.max(np.abs(_a - _b)))
+    if _s > _mworst:
+        _mworst, _mat = _s, _r
+print('  level seam, 6-32 px: worst %.4f at %.0f px (quarter-pixel flicker is %.4f)' % (_mworst, _mat, _dt_cur))
+ok &= _mworst < _dt_cur         # a level change must stay quieter than the shimmer it trades for
+
+
 print('\nPASS' if ok else '\nFAIL')
 sys.exit(0 if ok else 1)

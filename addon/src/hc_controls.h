@@ -121,7 +121,6 @@ inline constexpr const char *kRecommendedOrder[] =
     "HC_FFTBloom",
     "HC_LensFlare",
     "HC_LensDistortion",
-    "HC_Halation",
     "HC_AutoExposure",
     "HC_DigitalSensor",
     "HC_Mastering"

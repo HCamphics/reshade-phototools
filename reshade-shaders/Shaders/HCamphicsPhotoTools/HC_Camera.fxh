@@ -222,7 +222,7 @@ float HC_SensorBodyIndex()
 #define HC_CAM_DEF_RING          0.0
 #define HC_CAM_DEF_SIZE          0.35
 // The body an unlinked suite renders as: Neutral, the reference row, which is what HC Digital Sensor's own
-// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no colour.
+// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no color.
 #define HC_CAM_DEF_BODY          0.0
 
 // One texel, by index. The +0.5 is the texel center: sampling exactly on a boundary with POINT
@@ -240,7 +240,7 @@ bool HCCam_Linked()
     float4 head = HCCam_Texel(HC_CAM_T_HEAD);
 
     return head.x == HC_CAM_MAGIC
-        && head.y >= HC_CAM_VERSION
+        && head.y == HC_CAM_VERSION
         && ((HC_FRAMECOUNT - (uint)head.z) & HC_CAM_STAMP_MASK) <= 1u;
 }
 
@@ -503,7 +503,7 @@ sampler sWarning
     MinFilter   = LINEAR;
     MipFilter   = POINT;
     // The art is a hard-edged grayscale icon, so a gamma decode would bend its anti-aliased edges and the mask
-    // below reads it as coverage rather than as a colour.
+    // below reads it as coverage rather than as a color.
     SRGBTexture = FALSE;
 };
 

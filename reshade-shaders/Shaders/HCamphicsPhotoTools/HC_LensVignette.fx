@@ -13,30 +13,30 @@
       mechanical  at a field angle the barrel rims project onto the pupil and what survives is the
                 overlap of the pupil with an offset circle - the same cat's-eye clip the bloom bakes and
                 the depth of field gathers. It is read from HC_Aperture.fxh, so it carries the blade
-                count, the blade curvature, the apodization and the spring-open at wide apertures, and it
-                disappears as the iris closes because the pupil shrinks inside the rims.
-
-    Because the second stage is the shared pupil rather than a formula of its own, the stop at which the
-    corners stop clipping here is the stop at which the bokeh comes back round in the other two effects.
+                count, the blade curvature and the apodization. Its strength is a lens property (Cat Eye,
+                Cat Eye Start and the pupil Size) scaled by the relative pupil area: the link publishes
+                Cat Eye already times (max aperture / aperture)^2, so the clip clears as the iris
+                closes. The barrel term below is the other per-stop loss, and Optical Vignetting scales
+                it by the f-number.
 
     Pipeline:
         LensTransmission  quarter  the surviving pupil area and the barrel term at each field point, times cos^4
         LensComposite     full     bilinear read of that, applied in linear light
 
-    The quarter-resolution pass exists because each value costs a 16-tap integral of the pupil mask, and
+    The quarter-resolution pass exists because each value costs a 32-tap integral of the pupil mask, and
     the result is a smooth function of field position with exactly one kink in it (where clipping starts);
     quarter res keeps that kink inside a four pixel bilinear ramp. Running it per screen pixel would be
     sixteen times the work for detail that cannot be seen.
 
-    Needs no depth and no other effect, and its position in the preset does not matter. The lens it reads -
-    focal length, aperture, exit pupil factor, cat's eye, pupil shape - is published by HC_CameraLink.fx,
-    so there is nothing here to keep in agreement with the other effects by hand.
+    Needs no depth, and no other effect has to run for it to work. The lens it reads - focal length,
+    aperture, exit pupil factor, cat's eye, pupil shape - is published by HC_CameraLink.fx; with the link
+    off it renders the fallback lens in HC_Camera.fxh and shows the warning banner, and its position in
+    the preset does not matter.
 
     The attenuation is a light quantity, so it is applied in linear light: the back buffer is decoded, multiplied, and
     encoded again. Which decode depends on the swapchain, and ReShade hands that over as BUFFER_COLOR_SPACE, so it is
-    detected rather than assumed: sRGB for an SDR game, scRGB passed through (already linear), ST.2084 for an HDR10
-    buffer. The first version of this file hardcoded sRGB on the belief that the encoding could not be detected from
-    inside an effect, which double-darkened linear buffers and distorted PQ ones.
+    detected rather than assumed: sRGB for an SDR game, scRGB passed through (already linear), ST.2084 for HDR10 and
+    BT.2100 HLG for an HLG swapchain.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
@@ -44,14 +44,12 @@
 ==============================================================================*/
 
 #include "ReShade.fxh"
-#include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
 #include "HC_Lens.fxh"
 #include "HC_Color.fxh"
 
-// Taps in the pupil integral. Both sums share their tap positions, so their difference is only the clipped
-// part and the ratio is well conditioned. Measured against the closed-form vesica: 2% of the transmission on
-// average, 6.5% at the worst rotation - under 0.1 EV. Eight taps would be 5.5% (see lens_check.py).
+// Taps in the pupil integral. Measured against the closed-form vesica: 2% of the transmission on average,
+// 6.5% at the worst rotation - under 0.1 EV. Eight taps would be 5.5% (see lens_check.py).
 #ifndef LENS_TAPS
     #define LENS_TAPS 32
 #endif
@@ -73,9 +71,8 @@
 
 
 // The lens - focal length, aperture, exit pupil factor, cat eye - comes from HC_CameraLink.fx through
-// HC_Camera.fxh. Until this moved, the vignette carried its own copies, and its Aperture control was
-// never read by anything: the pupil geometry it needs lives in the aperture module, which takes its own
-// settings from the link.
+// HC_Camera.fxh; the pupil geometry it needs lives in the aperture module, which takes its own settings from
+// the link.
 
 uniform float NaturalFalloff <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -101,7 +98,7 @@ uniform float HighlightPreservation <
 uniform float MechanicalVignette <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Vignette";
-    ui_label = "Mechanical";
+    ui_label = "Mechanical Vignetting";
     ui_tooltip = "How much the lens barrel blocks light at the corners, which is what makes the bokeh cat-eye shaped. It fades as you stop down.";
 > = 1.0;
 
@@ -118,7 +115,7 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Transmission shows the lens as a white field; Stops draws it in half-stop bands.";
+    ui_tooltip = "Transmission shows the lens as a white field, Stops draws it in half-stop bands, and Natural Only and Mechanical Only isolate one stage.";
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -126,17 +123,12 @@ uniform int DebugView <
 
 /*==============================================================================
     Helpers
-
-    The back buffer's encoding is a ReShade macro, so it is detected rather than assumed: BUFFER_COLOR_SPACE is 0 for
-    an unknown sRGB-ish buffer, 1 for sRGB, 2 for scRGB (already linear) and 3 for HDR10/PQ. The original note in this
-    file said the encoding "cannot be detected from inside an effect" and hardcoded sRGB - that was simply wrong, and
-    it double-darkened linear buffers and distorted PQ ones. Same three branches HC_LensFilters.fx uses.
 ==============================================================================*/
 
 // The buffer cases come from HC_Color.fxh, so the dither below tests the same thing the transfer does.
 #define VIG_ENCODED HC_BUFFER_ENCODED
 
-// The transfer lives in HC_Color.fxh: three buffer encodings, one copy for the whole pack.
+// The transfer lives in HC_Color.fxh: one copy for the whole pack.
 float3 VignetteToLinear(float3 c)
 {
     return HCColor_BufferToLinear(c);
@@ -172,40 +164,30 @@ float NaturalCos4(float2 uv)
 }
 
 // Real fast primes lose 1.5-2.5 EV wide open because an oblique bundle is cut by the barrel *length*, and that clears
-// as the iris closes. That term is aperture-dependent on purpose: at f/1.4 the factor is 1, at f/5.6 it is 0.21, so
-// stopping down does the cleaning up a real lens does. r is normalised against the full-frame corner (21.633 mm) so
-// focal length and sensor size scale it physically rather than by taste.
+// as the iris closes. That term is aperture-dependent on purpose: at f/1.4 the factor is 1 and by f/5.6 the barrel no
+// longer cuts the bundle, so stopping down does the cleaning up a real lens does.
 float NaturalBarrel(float2 uv)
 {
     float r = length(FieldMm(uv));
 
-    // 1/N, scaled so f/1.4 is 1 and f/5.6 is 0: the barrel cuts an oblique bundle in proportion to the pupil radius, so
-    // the term has to keep rising as the lens opens. The first version was `saturate(4/N - 0.5)`, which reached 1.0 at
-    // f/2.67 and therefore gave f/1.4, f/2 and f/2.5 exactly the same vignetting - a fast prime stopped down one stop
-    // looked identical to wide open.
+    // 1/N, scaled so f/1.4 is 1 and f/5.6 is 0, because the barrel cuts an oblique bundle in proportion to the pupil
+    // radius. Linear rather than clamped: a clamp makes f/1.4, f/2 and f/2.5 identical.
     const float openFactor = saturate((1.0 / max(HCCam_FNumber(), 0.7) - 0.17857) * 1.86667);
 
-    // The radius is normalised against the gate the lens is actually on, not against full frame. A Super 16 corner is a
-    // third of the way out on a 36x24 ruler, so the old hard-coded 21.633 mm gave the same lens the same vignette on
-    // every gate. At full frame this is 21.633 mm exactly, so the reference look does not move.
+    // Normalized against the gate the lens is on, not full frame: a Super 16 corner sits where its own gate's corner
+    // is. At full frame this is 21.633 mm exactly, so the reference look does not move.
     const float halfDiagonal = max(0.5 * length(float2(HCCam_GateW(), HCCam_GateH())), 1e-3);
     float rNorm = r / halfDiagonal;
 
     return exp(-OpticalVignetting * openFactor * rNorm * rNorm * 0.85);
 }
 
-// The physical loss at this field point is `NaturalCos4(uv) * NaturalBarrel(uv)`, which is what the debug views show;
-// the composite below applies the two amount controls separately so neither can switch the other off.
+// The physical natural loss at this field point is `NaturalCos4(uv) * NaturalBarrel(uv)` - the Natural Only view; the
+// composite below applies the mix controls separately so neither can switch the other off.
 
-// The share of the pupil that survives the barrel rims here, against the same pupil un-clipped: a
-// uniform-area spiral, rotating so a fixed pattern cannot print its own sampling rings into a field that is meant to
-// be smooth. Blades, curvature, softness, apodization and the ring come along free because it is the module's own mask.
-//
-// The un-clipped integral does not depend on the pixel at all - the mask is radially symmetric - so it is computed
-// once per thread group and passed in. It used to be summed per pixel, which doubled the PupilShape calls in the loop
-// for a number that was the same everywhere.
 // A trig-free spatial hash (the "hash without sine" integer mix, in float form): the same value on every driver, which
-// the sin-based one could not promise.
+// the sin-based seed could not promise. It seeds both the tap rotation and the dither, so a driver-dependent value
+// would leave every machine with its own quarter-res noise pattern.
 float VignetteHash(float2 p)
 {
     float3 p3 = frac(p.xyx * 0.1031);
@@ -213,7 +195,7 @@ float VignetteHash(float2 p)
     return frac((p3.x + p3.y) * p3.z);
 }
 
-// Triangular PDF in [-1, 1] with zero mean: two hashes subtracted. One uniform sample would put the quantisation
+// Triangular PDF in [-1, 1] with zero mean: two hashes subtracted. One uniform sample would put the quantization
 // error's variance on the signal; the triangle does not, and it costs one extra hash.
 float VignetteTriDither(float2 p)
 {
@@ -231,12 +213,10 @@ float MechanicalTransmission(float2 uv, ApertureState pupil, float openArea)
 
     float R = pupil.size * 0.5;                       // the module puts the pupil edge at |d| = size/2
 
-    // Anti-alias width for the rim, in the same units as p - which means it has to scale with the pupil. It did not,
-    // and at a stopped-down size the softness was wider than the whole pupil, washing the cat's-eye clip out entirely.
+    // Anti-alias width for the rim, in the same units as p, so it scales with the pupil rather than washing the
+    // cat's-eye clip out at a small Size.
     float soft = 0.6 * rsqrt((float)LENS_TAPS) * pupil.size;
 
-    // A trig-free spatial hash. It used to go through sin(dot(uv, ...)), and sin is not bit-identical across drivers,
-    // so the tap rotation - and with it the dither pattern of a quarter-res integral - differed between machines.
     float2 dir;
     float sn, cs;
     sincos(VignetteHash(uv) * 6.28318530718, sn, cs);
@@ -284,7 +264,7 @@ sampler sLensT { Texture = TexLensT; AddressU = CLAMP; AddressV = CLAMP; MagFilt
 
 storage2D stLensT { Texture = TexLensT; };
 
-// The transmission depends only on the lens, the gate and the two amount sliders - all of which sit still while
+// The transmission depends only on the lens, the gate and the three amount sliders - all of which sit still while
 // gameplay runs. Hashing them into a 1x1 texel lets the 32-tap integral be skipped entirely on a frame where
 // nothing moved, which is every frame that is not being tuned.
 texture TexLensSig { Width = 1; Height = 1; Format = R32F; };
@@ -387,10 +367,8 @@ void LensTransmission_CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupT
 
     float2 uv   = (float2(tid.xy) + 0.5) * float2(1.0 / (float)LENS_W, 1.0 / (float)LENS_H);
 
-    // The two natural terms answer to their own sliders. Multiplying the barrel in with cos^4 and then scaling the
-    // product by Natural Falloff meant that setting Natural Falloff to 0 - the obvious way to inspect the barrel alone -
-    // silently switched Optical Vignetting off as well. Optical Vignetting is the strength of its own term, so it needs
-    // no second gate.
+    // The two natural terms answer to their own sliders: Natural Falloff scales cos^4 and Optical Vignetting is the
+    // strength of the barrel term, so neither needs a second gate and setting one to 0 leaves the other alive.
     const float cos4   = NaturalCos4(uv);
     const float barrel = NaturalBarrel(uv);
 
@@ -413,32 +391,31 @@ float4 LensCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
     float3 color = tex2D(ReShade::BackBuffer, uv).rgb;
     float4 lens   = tex2Dlod(sLensT, float4(uv, 0.0, 0.0));
 
-    // The debug views show the physical values rather than the Amount-scaled ones: they are a calibration
-    // reference, and a chart that moves when a taste control moves is a worse reference.
+    // The debug views show the staged transmission rather than the Amount-scaled one, so the master mix does not
+    // move the reference.
+    // Each channel view is a light gain, so it leaves through the buffer transfer like the composite: raw, 0.47 was a
+    // PQ code (about 68 cd/m2) instead of the 47 the field holds.
     if (DebugView == 1)
-        return float4(lens.xxx, 1.0);
+        return float4(VignetteToDisplay(lens.xxx), 1.0);
     if (DebugView == 2)
         return float4(lerp(color * 0.25, StopsColor(lens.x), 0.8), 1.0);
     if (DebugView == 3)
-        return float4(lens.zzz, 1.0);
+        return float4(VignetteToDisplay(lens.zzz), 1.0);
     if (DebugView == 4)
-        return float4(lens.yyy, 1.0);
+        return float4(VignetteToDisplay(lens.yyy), 1.0);
 
     // Nothing to do at Amount 0: returning the back buffer as it came avoids a round trip through the transfer
-    // curves, which is not bit-exact and used to cost an 8-bit requantisation for a control set to zero.
+    // curves, which is not bit-exact.
     if (Amount <= 0.0 || (NaturalFalloff <= 0.0 && MechanicalVignette <= 0.0 && OpticalVignetting <= 0.0))
         return float4(color, 1.0);
 
-    // Linear multiply, back to display: the falloff is a light quantity, and the encoding is detected rather than
-    // assumed now.
+    // Linear multiply, back to display: the falloff is a light quantity.
     float3 lin  = VignetteToLinear(color);
     float  gain = lerp(1.0, lens.x, Amount);
 
     // Bright corners are held back from the falloff. A real lens loses them too, but the eye reads a sky that dims in
-    // tone as a sky, and a sky multiplied down as grey paint. The knee is at a quarter of linear luma: below it the
-    // falloff is full strength, which is where most of a frame's midtones and all of its shadows live. The first
-    // version weighted by luma / (1 + luma), which already holds 0.25 of the falloff back at 0.33 luma - visible as a
-    // lift in the midtones of a dark ramp once Highlight Preservation was raised.
+    // tone as a sky, and a sky multiplied down as gray paint. The knee is at a quarter of linear luma: below it the
+    // falloff is full strength, which is where most of a frame's midtones and all of its shadows live.
     const float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
     const float prot = HighlightPreservation * saturate((luma - 0.25) / (0.75 + luma));
 
@@ -447,11 +424,11 @@ float4 LensCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
     float3 displayed = VignetteToDisplay(lin);
 
 #if VIG_ENCODED
-    // Three quarters of a code of triangular noise on the way out, and only on an encoded buffer: a smooth corner
-    // gradient crosses a code boundary along a long, straight line and the eye finds straight lines. Skipped on PQ and
-    // on a float back buffer, where 1/255 is not the size of a step - and the early-outs above have already dealt with
-    // Amount 0 and the debug views, so nothing here dithers a frame the effect did not touch. Three independent
-    // channels, so the noise is not one luminance pattern printed over the image.
+    // Three quarters of a code of triangular noise on the way out, and only on the SDR buffer: a smooth corner
+    // gradient crosses a code boundary along a long, straight line and the eye finds straight lines. Skipped on PQ,
+    // HLG and a float back buffer, where 1/255 is not the size of a step - and the early-outs above have already
+    // dealt with Amount 0 and the debug views, so nothing here dithers a frame the effect did not touch. Three
+    // independent channels, so the noise is not one luminance pattern printed over the image.
     //
     // Measured on a 1600 px row through the falloff at a middling barrel strength, the share of the row sitting in flat
     // runs of 8 px or more: 99.8% undithered, 58.4% at half a code, 35.8% at three quarters, 19.1% at a full code. A
@@ -483,4 +460,3 @@ technique HC_LensVignette <
     pass LensSigCommit    { ComputeShader = LensSigCommit_CS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
     pass LensComposite    { VertexShader = PostProcessVS; PixelShader = LensComposite_PS; }
 }
-

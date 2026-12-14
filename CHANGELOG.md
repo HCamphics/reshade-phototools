@@ -1,5 +1,90 @@
 # Changelog
 
+## 2026-12-13 - the longitudinal fringes are longitudinal
+
+`HC_ChromaticAberration.fx` moved red and blue *apart* in both `Longitudinal CA` modes, which is a lateral split:
+red on one side of a contrast edge and yellow on the other, and no magenta anywhere. The pair now moves together
+against green, the channel grouping the depth of field's per-channel discs use, so a hard edge reads as a magenta
+band across it and `Depth aware` swaps that band for green across the focus plane. `Lateral CA` also puts blue at
+half the red displacement now, because measured fast glass does (0.4-0.6 of red), and the slider is red's share of
+the corner. Separately, the edge test now decodes the buffer through `HCColor_BufferToLinear`, so an HDR10 or HLG
+buffer is read as the light it holds instead of as sRGB codes.
+
+### Check this first
+
+**Every preset with `Longitudinal CA` above 0 now fringes in a different color, and a preset that shows any lateral
+fringing has slightly less blue in it.** The default (`Longitudinal CA 0.20`, `Lateral CA 0.25`) is affected: an
+edge that used to read red on its dark side and yellow on its bright side reads a magenta band across the edge, and
+the lateral blue fringe is half as strong as it was, so the corner separation is 0.75x the old one at the same
+slider value. Nothing was renamed and no default moved, so saved presets still apply; the look is what changed.
+`Longitudinal Tint` keeps its yellow palette.
+
+## 2026-12-13 - audit round: the fixes that change a look
+
+The thirteen-effect audit fixed several things that were mathematically wrong rather than merely untidy. Read this
+before comparing screenshots.
+
+### Check this first
+
+- **Lens corner falloff changed.** HC Camera Link's exit-pupil column had its sign inverted against the vignette:
+  retrofocus lenses were darkening the corners more than the lens table said. Wide lenses are now flatter (Wide Zoom
+  18 at the 3:2 corner: -3.08 EV -> -1.37 EV; the phone preset no longer goes black), while a Cooke, a Helios and a
+  Summilux are slightly darker because their exit pupils really are further out. The same link row now also drives
+  the cat-eye through `Max Aperture`, so stopping down removes the cat eye instead of leaving it keyed to size; at
+  the default f/2.8 on an f/1.4 lens the corner cat eye drops to about a quarter of its old strength.
+- **Lens filters: 85B and 80A were swapped.** The item labelled "85B warms" rendered blue. The rows are swapped and
+  the labels now say `85B (warms)` / `80A (cools)`.
+- **Graduated ND orientation.** Rotation 0 now puts the dense half at the top, as the control and its comment always
+  said; previously it darkened the bottom, so a sky needed a 180 degree rotation to be held back.
+- **Coating Era** defaults to *From Lens Preset*. A linked vintage lens now renders its own era instead of Modern
+  Nano; an unlinked or Manual frame still resolves to Modern Nano.
+- **Auto Exposure and Digital Sensor on Manual.** The body index was truncated before the "-1 means Manual" test, so
+  a manual sensor body silently metered and rendered the Neutral row. Both now use the Manual sliders. If you rely
+  on the old fallback, set the body explicitly.
+- **AgX** was fed linear sRGB through Blender's Rec.2020 inset matrix; it now crosses primaries first, so saturated
+  colour matches Blender's AgX. The Tint control no longer adds or removes about 0.2 EV.
+- **FFT bloom's dust halo** was 1.67x too wide (a frame-fraction radius applied as a PSF-grid radius); it is now
+  gate- and focal-scaled, and a focal-length or mask-control change re-bakes instead of leaving a stale PSF.
+
+### The rest
+
+- HC Auto Exposure: HLG reads its real ceiling (3.77, not 3.92), PQ/HLG weights and dither; the highlight presets
+  keep their 0.163 EV meter bias at the cap.
+- HC Digital Sensor: buffer decode goes through `HCColor_BufferToLinear`, so HDR10 and HLG are decoded once.
+- HC Mastering: HDR10/HLG cross Rec.2020 at the grade edges (no more ICtCp double-cross); Show Clipping paints in
+  buffer units; the link banner is gone.
+- HC Lens Distortion: Auto-Zoom may crop below 1, so an anamorphic desqueeze of 0.5 no longer paints bars; the
+  corner takes the cylinder scale; Bypass also requires `Zoom Trim 1.0`; a negative radial scale is floored.
+- HC Lens Flare: disabled Streak/Ghosts debug views read black instead of a stale frame; Streak Direction is now
+  genuinely one-sided.
+- HC Lens Coating: the Contrast Loss view leaves through the buffer transfer (HDR10 reads nits, not codes).
+- HC Lens Vignette: channel debug views are encoded the same way as the final view.
+- HC Depth of Field: HLG buffers blend linearly; a Halo Spread above 1 reaches its value; half-resolution CoC taps
+  read the block's true four texels; the gather samples one colour level, so the quarter-res path that went black
+  under DXVK is gone.
+- HC FFT Bloom: the pupil bake is RG16F (saves 12.6 MB at 1024^2) with the mask and dust stored separately.
+- Removed the unused `Denoise3x3` helper and the unusable `HC_Denoise.fxh` convenience path.
+
+## 2026-12-13 - The bloom scatters like light
+
+`Blend Mode` now defaults to **Scatter (conserving)**, and the hidden lerp at mode 3 is gone. Scatter adds the glow
+and takes back the light that produced it, so a flat frame is unchanged at any `Threshold`; with `Threshold -1` it is
+exactly the physical mix of the scene with its point-spread function. The old default, `Additive`, put the glow on top
+without attenuating the core, which brightened every frame by the intensity.
+
+### Check this first
+
+**A frame with the bloom at its default now has a different glow.** The highlights lose the fraction of their light
+that moved into the glow instead of gaining it, so midtones and flat surfaces no longer lift, and a scene with a bright
+lamp shows the glow around it rather than on top of it. `Additive` and `Screen` are still selectable if you want the
+old look. A preset that stored `Blend Mode 3` (the removed lerp) now renders with Scatter.
+
+## 2026-12-13 - Halation is removed
+
+**`HC_Halation.fx` is gone.** It modelled light bouncing inside the film base (and, at a smaller radius, the sensor
+stack), which is a film-emulation effect rather than part of a digital camera. Nothing replaces it; a saved preset
+that enables the technique simply ignores the missing effect, and the recommended order is now twelve stages.
+
 ## 2026-12-12 - the glass
 
 The lens filters were rebuilt against measurement instead of intuition. Six changes alter how an existing preset

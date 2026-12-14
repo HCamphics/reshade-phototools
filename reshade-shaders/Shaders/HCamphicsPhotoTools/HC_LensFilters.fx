@@ -18,9 +18,7 @@
       small angle, so the whole frame loses micro-contrast and highlights grow a soft core. The shape of
       that scattering is a narrow peak with a long tail - most of the displaced light lands within a few
       pixels (the softening you see on skin) and a small share lands tens of pixels away (the veil that
-      lifts a shadow). Four octaves with weights that fall steeply is that shape; four octaves with
-      weights that barely fall at all is a uniform fog with no glow, which is what this file used to do
-      and why the filters looked alike.
+      lifts a shadow). Four octaves with weights that fall steeply is that shape.
 
       What separates the four modes is not the strength but what is in the resin:
 
@@ -44,19 +42,17 @@
         Scatter3     1/40     the same, over a 2.5x ratio
         FilterMix    full     the ND itself when nothing scatters, else core/tail recombine
 
-    The neutral density used to get a full-resolution pass of its own. It does not need one: the only
-    consumer of the filtered frame is the octave chain and the recombine, and both can evaluate the
-    glass inline. That is one full-resolution RGBA16F target - 16 MB at 1080p - plus one dispatch and a
-    write and a read of it every frame, for nothing. It also leaves a single code path for "what the sensor
-    sees through the glass", which is worth more than the bandwidth.
+    The neutral density is evaluated inline, where it is sampled, so there is one code path for "what
+    the sensor sees through the glass" - and no full-resolution RGBA16F target, 16 MB at 1080p, to
+    write and read every frame for nothing.
 
     Place this first in the optical stack - before the depth of field, the distortion and the vignette.
     Front-filter scatter enters the lens, so its halos are meant to be warped by the distortion and
     darkened at the edges afterwards. In ReShade that is a matter of order, not optics.
 
     Four octaves, not the five a bloom would use, and the reason is physical: a real diffusion halo is
-    a few pixels to a few tens, not a quarter of a frame. Quarter-frame scatter is halation, and this
-    pack already has that.
+    a few pixels to a few tens, not a quarter of a frame. Quarter-frame scatter is halation, not
+    diffusion.
 
 ==============================================================================*/
 
@@ -83,8 +79,7 @@
 /*==============================================================================
     UI uniforms
 
-    Two pieces of glass, so two categories, and the density is the filter's own marking: a photographer
-    owns an ND 1.8, not an "ND strength 60". The grade of a diffusion filter is the same kind of fact.
+    Four filter groups ordered by use, with densities in stops and diffusion in filter-ring grades.
 ==============================================================================*/
 
 uniform int DiffMode <
@@ -92,122 +87,119 @@ uniform int DiffMode <
     ui_items = "Off\0Pro-Mist\0Black Pro-Mist\0Glimmerglass\0Black Diffusion FX\0Warm Pro-Mist\0Soft/FX\0Ultra Con\0Black Glimmerglass\0";
     ui_category = "Diffusion";
     ui_label = "Mode";
-    ui_tooltip = "Which diffusion filter to model: Pro-Mist, Black Pro-Mist, Glimmerglass or Black Diffusion FX. Named after Tiffen's glass; not affiliated. Off by default - the bloom already glows.";
+    ui_tooltip = "Glass: Pro-Mist (Warm adds amber) glows and lifts shadows; Black versions hold shadows dark. Glimmerglass sparkles; Black Diffusion FX and Soft/FX smooth skin; Ultra Con lowers contrast without glow.";
 > = 0;
 
 uniform int DiffGrade <
     ui_type = "combo";
-    ui_items = "1/8\01/4\01/2\01\02\0";
+    ui_items = "Subtle (1/8)\0Light (1/4)\0Medium (1/2)\0Strong (1)\0Heavy (2)\0";
     ui_category = "Diffusion";
     ui_label = "Grade";
-    ui_tooltip = "How strong the diffusion is, as the marking on the filter ring reads it. 1/8 is slight; 2 is a dream sequence.";
+    ui_tooltip = "Filter strength as marked on the ring: 1/8 is subtle softening, 1/4 to 1/2 is balanced cinematic glow, and 1 to 2 is heavy dreamlike bloom.";
 > = 1;
+
+uniform float NdStops <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1; ui_units = " stops";
+    ui_category = "Neutral Density";
+    ui_label = "Density";
+    ui_tooltip = "Full-frame darkening in stops (each stop halves brightness; 3 = ND8, 10 = ND1000). 0 is clear glass and costs nothing.";
+> = 0.0;
+
+uniform bool NdCompensate <
+    ui_category = "Neutral Density";
+    ui_label = "Keep Brightness";
+    ui_tooltip = "Brightens the image to offset ND darkening (like slowing shutter speed), leaving only the filter's color cast, infrared leak, and X-pattern.";
+> = false;
 
 uniform int NdPreset <
     ui_type = "combo";
     ui_items = "IRND (coated)\0Classic resin\0Budget uncoated\0";
     ui_category = "Neutral Density";
-    ui_label = "Preset";
-    ui_tooltip = "The ND filter you own. Coated IRND stays neutral and cuts infrared; resin warms as it gets denser; uncoated glass goes magenta.";
-> = 0;
-
-uniform float NdStops <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1;
-    ui_category = "Neutral Density";
-    ui_label = "Density";
-    ui_tooltip = "In stops: 3 is an ND 8 and 10 is an ND 1000. 0 is clear glass and costs nothing.";
-> = 0.0;
-
-uniform int NdCompensate <
-    ui_type = "combo";
-    ui_items = "Off\0On\0";
-    ui_category = "Neutral Density";
-    ui_label = "Compensate";
-    ui_tooltip = "On brightens the frame to compensate for the filter, leaving its color cast. Off is the real darkness. On uncoated glass at density the lift also raises the infrared the dye never stopped.";
+    ui_label = "Glass Preset";
+    ui_tooltip = "ND glass quality: Coated IRND stays color-neutral, Classic Resin warms at high density, and Budget Uncoated shifts magenta and leaks red into shadows.";
 > = 0;
 
 uniform float VndIntensity <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Neutral Density";
     ui_label = "Cross Intensity";
-    ui_tooltip = "How far the pair is crossed toward its rated density. 1 is the full crossed pair; lower values stand in for a three-polariser stack, which stays even off axis.";
+    ui_tooltip = "Strength of the dark X-pattern that variable ND filters show at high density. 0 disables it; 1 is a standard two-polarizer ring.";
 > = 0.60;
 
 uniform float VndRotation <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 90.0; ui_step = 1.0;
+    ui_type = "slider"; ui_min = 0.0; ui_max = 90.0; ui_step = 1.0; ui_units = " deg";
     ui_category = "Neutral Density";
     ui_label = "Cross Rotation";
-    ui_tooltip = "Angle of the dark wedges, in degrees. 45 puts the X on the diagonals; 0 and 90 put bands across the frame.";
+    ui_tooltip = "Angle of the variable ND's dark X-pattern in degrees. 45 puts the X on the diagonals; 0 or 90 aligns bands horizontally and vertically.";
 > = 45.0;
 
+uniform float SpotStops <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.1; ui_units = " stops";
+    ui_category = "Neutral Density";
+    ui_label = "Center Filter";
+    ui_tooltip = "Corner darkening in stops for ultra-wide center ND simulation, 0 at the middle. Higher values darken edges more; 1 to 2 stops is typical.";
+> = 0.0;
 
-uniform float IrStart <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1;
-    ui_category = "Filter - Advanced";
-    ui_category_closed = true;
-    ui_label = "IR Start";
-    ui_tooltip = "Density, in stops, where infrared starts leaking through and reddens the frame. Lower it if your filter goes red early.";
-> = 5.0;
-
-uniform float CrossStart <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1;
-    ui_category = "Filter - Advanced";
-    ui_category_closed = true;
-    ui_label = "Cross Start";
-    ui_tooltip = "Density, in stops, where a variable ND begins to show its X. It fades in over the next stop.";
-> = 5.0;
+uniform float GndStops <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.1; ui_units = " stops";
+    ui_category = "Graduated ND";
+    ui_label = "Density";
+    ui_tooltip = "Darkening on the shaded half of the frame in stops (0.3, 0.6, 0.9, 1.2 are common markings). 0 is clear glass.";
+> = 0.0;
 
 uniform int GndEdge <
     ui_type = "combo";
     ui_items = "Soft\0Medium\0Hard\0";
     ui_category = "Graduated ND";
     ui_label = "Edge";
-    ui_tooltip = "How quickly the graduation falls off: soft blends over centimetres, hard leaves a visible seam. The workshop numbers for the three rings are 18, 9 and 3 mm.";
+    ui_tooltip = "Transition width: Soft fades over 18 mm, Medium over 9 mm, Hard makes a 3 mm seam.";
 > = 1;
 
-uniform float GndStops <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.1;
-    ui_category = "Graduated ND";
-    ui_label = "Density";
-    ui_tooltip = "Stops on the graduated side, as the filter's own marking: 0.3, 0.6, 0.9 and 1.2 are the common values, and 0 is clear glass.";
-> = 0.0;
-
 uniform float GndAngle <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 90.0; ui_step = 1.0;
+    ui_type = "slider"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0; ui_units = " deg";
     ui_category = "Graduated ND";
     ui_label = "Rotation";
-    ui_tooltip = "Angle of the seam in degrees: 0 is a horizontal sky line, 90 turns it vertical for a side window or a frame held upright.";
+    ui_tooltip = "Angle of the gradient seam in degrees: 0 is horizontal, 90 is vertical, and negative values tilt the opposite way.";
 > = 0.0;
 
 uniform float GndOffset <
-    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Graduated ND";
     ui_label = "Position";
-    ui_tooltip = "Where the seam sits, in half-frames: 0 is the middle, positive moves the clear part down, negative moves it up.";
+    ui_tooltip = "Where the seam sits across the frame: 0 is centered, positive moves the seam down, negative moves it up.";
 > = 0.0;
 
 uniform int GlassType <
     ui_type = "combo";
-    ui_items = "Off\0Tungsten to daylight (85B)\0Daylight to tungsten (80A)\0Yellow (#8)\0Green (#11)\0Red (#25)\0Didymium\0";
-    ui_category = "Conversion Glass";
+    ui_items = "Off\085B (warms)\080A (cools)\0Yellow (#8)\0Green (#11)\0Red (#25)\0Didymium\0";
+    ui_category = "Color Glass";
     ui_label = "Filter";
-    ui_tooltip = "A dyed conversion or contrast filter: 85B and 80A shift color temperature, the yellow/green/red are contrast glass for monochrome, and didymium cuts the sodium band.";
+    ui_tooltip = "Dyed glass filter: 85B warms (amber), 80A cools (blue), Yellow/Green/Red add contrast for black-and-white, and Didymium cuts orange streetlight glow.";
 > = 0;
 
-uniform float SpotStops <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.1;
-    ui_category = "Center ND";
-    ui_label = "Density";
-    ui_tooltip = "A center filter for ultra-wides: density at the corners that counteracts the natural falloff of the lens, 0 at the middle. 1 to 2 stops is the usual range.";
-> = 0.0;
+uniform float IrStart <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1; ui_units = " stops";
+    ui_category = "Neutral Density - Advanced";
+    ui_category_closed = true;
+    ui_label = "IR Start";
+    ui_tooltip = "ND density in stops where infrared starts leaking through resin or uncoated glass, reddening shadows. Lower triggers earlier.";
+> = 5.0;
+
+uniform float CrossStart <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.1; ui_units = " stops";
+    ui_category = "Neutral Density - Advanced";
+    ui_category_closed = true;
+    ui_label = "Cross Start";
+    ui_tooltip = "ND density in stops where a variable ND begins showing its dark X-pattern, fading in over the next two stops.";
+> = 5.0;
 
 uniform int DebugView <
     ui_type = "combo";
     ui_items = "Final\0Scatter\0Difference\0ND Cast\0Cross Pattern\0";
     ui_category = "Debug";
     ui_category_closed = true;
-    ui_label = "View";
-    ui_tooltip = "Scatter shows the light the filter spread, Difference shows it against the original, ND Cast the filter's color, Cross Pattern the variable ND alone.";
+    ui_label = "Debug View";
+    ui_tooltip = "Diagnostic view: Scatter shows diffused light, Difference shows the glow against the original, ND Cast shows filter tint, Cross Pattern isolates the variable ND X.";
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -251,8 +243,8 @@ storage2D stHC_FilterState { Texture = HC_FilterState; };
     numbers, not three, and every manufacturer's differs.
 
     Scatter weights: one weight per octave, and they are the *shape* of the scattering function rather
-    than its strength. The octaves now sit at 2, 6, 16 and 40 pixels of footprint, so the tail reaches the
-    20-60 px where a real diffusion filter's halation lives instead of stopping four pixels out.
+    than its strength. The octaves sit at 2, 6, 16 and 40 pixels of footprint, which is the 20-60 px
+    where a real diffusion filter's halo lives.
     Normalized at use, so a flat field comes out of the chain unchanged whatever they are set to, and the
     only thing the weights change is where the light went.
 
@@ -275,8 +267,8 @@ storage2D stHC_FilterState { Texture = HC_FilterState; };
 static const float3 GLASS_EPS[GLASS_MODES] =
 {
     float3(0.000, 0.000, 0.000),   // Off
-    float3(1.373, 0.894, 0.000),   // 85B, +131 mired
-    float3(0.000, 0.478, 1.373),   // 80A, -131 mired
+    float3(0.000, 0.478, 1.373),   // 85B, +131 mired: amber, red passes and blue is cut
+    float3(1.373, 0.894, 0.000),   // 80A, -131 mired: blue, red is cut and blue passes
     float3(0.150, 0.350, 1.100),   // #8 yellow
     float3(1.100, 0.150, 1.400),   // #11 green
     float3(0.000, 1.600, 2.400),   // #25 red, moderated: a true #25 is nearly opaque to blue
@@ -288,16 +280,21 @@ static const float3 GLASS_EPS[GLASS_MODES] =
 // A center filter is a graded coating that is dense at the edge and clear in the middle, made for ultra-wides whose
 // own cos^4 falloff darkens the corners. The profile is cos^4-shaped for the same reason the falloff is: it is there
 // to cancel it, not to look like a vignette [ESTIMATE].
-float3 ApplySpot(float3 lin, float2 uv)
+float3 ApplySpot(float3 lin, float2 mm)
 {
     if (SpotStops <= 0.0)
         return lin;
 
-    const float r  = length(FieldMm(uv));
-    const float rc = max(CornerMm(), 1.0);
-    const float t  = saturate(r / rc);
+    // The inverse of the lens's own falloff rather than a monomial that merely starts and ends in the right
+    // place: darkening in stops is -log2(cos^4) = 2 log2(1 + (r k)^2), with k the exit pupil over the focal
+    // length; normalized to SpotStops at the corner. Same fog-free center, same corner, and now the mid-field
+    // cancels too.
+    const float r   = length(mm);
+    const float k   = HCCam_ExitPupilFactor() / max(HCCam_FocalMm(), 1.0);
+    const float rc  = max(CornerMm(), 1.0);
+    const float u   = log2(1.0 + (r * k) * (r * k)) / log2(1.0 + (rc * k) * (rc * k));
 
-    return lin * exp2(-SpotStops * t * t * t * t);
+    return lin * exp2(-SpotStops * u);
 }
 
 float3 ApplyGlass(float3 lin)
@@ -386,15 +383,11 @@ static const float4 DIFF_TINT_FAR[DIFF_MODES] =
     float4(0.991, 1.001, 1.016, 0.0)    // Black Glimmerglass [ESTIMATE]
 };
 
-// 1/8, 1/4, 1/2, 1, 2 - as a fraction of each pixel's energy that leaves for the halo. A 1/4 Pro-Mist is taken to scatter
-// 3-6 %, which is the 0.050 row here, and a 1/2 about 10 %. [ESTIMATE] No manufacturer publishes a scatter fraction,
-// and the measured literature gives the *shape* of the halo (a 1/theta^2.1 tail) rather than an amount per grade, so
-// the ladder is a calibration choice and this table is where it lives. The table read 0.060..0.480, so every grade
-// behaved like the one above it - a preset asking for 1/4 got a 1/2. The grades still move up with the wider
-// pyramid (the same fraction of light buys a halo that now reaches 40 px), which is why they are not the filter's
-// own MTF. There is no Off row: DiffMode owns Off, so the combo index *is* the array index. The table used to
-// carry a leading zero for an Off that lived somewhere else, which made 1/8 the off switch and put 2 out of
-// reach - the exact shape of an off-by-one, hidden behind a padded float4.
+// 1/8, 1/4, 1/2, 1, 2 - as a fraction of each pixel's energy that leaves for the halo. A 1/4 Pro-Mist is taken to
+// scatter 3-6 %, which is the 0.050 row here. [ESTIMATE] No manufacturer publishes a scatter fraction, and the
+// measured literature gives the *shape* of the halo (a 1/theta^2.1 tail) rather than an amount per grade, so this
+// ladder is a calibration choice, not the filter's own MTF - the same fraction of light buys a halo that reaches
+// 40 px. There is no Off row: DiffMode owns Off, so the combo index *is* the array index.
 static const float DIFF_GRADE[DIFF_GRADES] =
 {
     0.030, 0.050, 0.100, 0.200, 0.350
@@ -432,10 +425,8 @@ float3 ExpandSDR(float3 c)
 
     if (l > 0.5)
     {
-        // The tail exists so an encoded buffer's whites can carry HDR-sized weights into the scatter without clipping
-        // the halo to the frame's peak. It used to reach ten times at white, which made the coarsest octave - a 16 px
-        // texel, and 40 px before the divisors were evened out - the loudest thing in the field, so its facets showed.
-        // A fifth of the quadratic keeps the curve continuous at 0.5 and peaks at three.
+        // The tail exists so an encoded buffer's whites can carry HDR-sized weights into the scatter without
+        // clipping the halo to the frame's peak. 0.4 keeps the curve continuous at 0.5 and peaks it at three.
         //
         // Past white there is no headroom left to create: continuing the curve there divides the value by itself, so a
         // 10-stop uncoated ND comp that legitimately lands above 1.0 came back crushed to a sixth of itself and the
@@ -457,8 +448,8 @@ float3 CompressSDR(float3 c)
     if (l > 0.5)
     {
         // The inverse of the curve in ExpandSDR, solved rather than approximated: D = u + 0.4u^2/(0.55 - u) rearranges
-        // to 0.6u^2 - (0.55 + D)u + 0.55D = 0. Leaving the old 2.0 coefficient's root here cost flat white about a tenth
-        // of its brightness, because the two halves of the pair stopped agreeing.
+        // to 0.6u^2 - (0.55 + D)u + 0.55D = 0. It has to be solved rather than approximated: the two halves of the
+        // pair have to agree or a flat wall changes brightness.
         //
         // Above 3.0 the field was expanded by the constant factor white gets, so dividing by it is the exact inverse -
         // the quadratic's reach ends at u = 0.5 and would fold a brighter value back down.
@@ -485,11 +476,18 @@ float3 ScatterToDisplay(float3 c)
 }
 
 
+// The Diffusion combo leads with Off, so every table row is one behind the mode. One spelling of that, because
+// the bound has to stay in step with DIFF_MODES, and five copies is five places to forget.
+int DiffRow()
+{
+    return clamp(DiffMode - 1, 0, DIFF_MODES - 1);
+}
+
 // The grade, as one number: the table's blend fraction times the mode's own scale, because the numbers on real
 // filter rings are not comparable between families - Glimmerglass at 1/4 is worth less than Pro-Mist at 1/4.
 float ScatterAmount()
 {
-    return DIFF_GRADE[clamp(DiffGrade, 0, DIFF_GRADES - 1)] * DIFF_TRAIT[clamp(DiffMode - 1, 0, DIFF_MODES - 1)].z;
+    return DIFF_GRADE[clamp(DiffGrade, 0, DIFF_GRADES - 1)] * DIFF_TRAIT[DiffRow()].z;
 }
 
 // Whether the chain has any work to do at all. Every pass asks, so a frame with both filters at zero costs five
@@ -537,7 +535,7 @@ float3 NdTransmittance(float stops, out bool irCut)
 // the darkest arm sits where q = 2 sin delta / sin^2 theta_mat, so it lies along the rotation axis below the zero
 // crossing and splits to either side above it. A q^2 model cannot do that - it gives four equal arms and two lobes that
 // brighten symmetrically, which no crossed pair produces.
-float CrossFactor(float2 uv, float stops)
+float CrossFactor(float2 mm, float stops)
 {
     if (VndIntensity <= 0.0 || stops <= CrossStart)
         return 1.0;
@@ -549,7 +547,6 @@ float CrossFactor(float2 uv, float stops)
     const float sinD  = sqrt(exp2(-max(stops - HC_VND_S_MIN, 0.0)));
     const float sin2D = max(sinD * sinD, 1e-4);
 
-    const float2 mm = FieldMm(uv);
     const float  f  = max(HCCam_FocalMm(), 1.0);
     const float  r2 = dot(mm, mm);
     const float  c2 = cos(2.0 * radians(VndRotation));
@@ -580,13 +577,13 @@ float IrLeak(float stops, float tGreen)
 {
     float leak = saturate(stops - IrStart) * 1.5e-4;
 
-    if (NdCompensate != 0)
+    if (NdCompensate)
         leak /= max(tGreen, 1e-4);
 
     return leak;
 }
 
-float3 ApplyNd(float3 lin, float2 uv)
+float3 ApplyNd(float3 lin, float2 mm)
 {
     if (NdStops <= 0.0)
         return lin;
@@ -597,7 +594,7 @@ float3 ApplyNd(float3 lin, float2 uv)
     // Compensation divides out the green channel, so the frame keeps its brightness and only the
     // difference between the channels survives - which is exactly what the eye sees when the shutter
     // has already been lengthened to suit the filter.
-    float3 c = (NdCompensate != 0) ? lin * (T / max(T.g, 1e-6)) : lin * T;
+    float3 c = NdCompensate ? lin * (T / max(T.g, 1e-6)) : lin * T;
 
     // Near-infrared is *not* attenuated by the dye, so the leak is measured on the light that arrived,
     // not on what got through. That is why a 10-stop non-IRND goes red in the shadows: the visible
@@ -610,7 +607,7 @@ float3 ApplyNd(float3 lin, float2 uv)
     if (!irCut)
         c += dot(lin, LUMA) * IrLeak(NdStops, T.g) * HC_IR_TINT;
 
-    return c * CrossFactor(uv, NdStops);
+    return c * CrossFactor(mm, NdStops);
 }
 
 // A graduated ND is dye in resin that ramps from clear to its marking across a physical transition, so the ramp is
@@ -619,17 +616,20 @@ float3 ApplyNd(float3 lin, float2 uv)
 // and the transition is a smoothstep because a real edge is soft in the resin rather than a step.
 static const float GND_WIDTH[3] = { 18.0, 9.0, 3.0 };   // soft, medium, hard: transition width in mm
 
-float3 ApplyGnd(float3 lin, float2 uv)
+float3 ApplyGnd(float3 lin, float2 mm)
 {
     if (GndStops <= 0.0)
         return lin;
 
     const float  a  = radians(GndAngle);
-    const float2 d  = float2(sin(a), cos(a));              // angle 0 = horizontal seam, dark side up
-    const float  s  = dot(FieldMm(uv), d);
-    const float  hh = max(abs(FieldMm(float2(0.5, 1.0)).y), 1.0);
+    const float2 d  = float2(sin(a), -cos(a));             // angle 0 = horizontal seam, dense half over the sky
+    const float  s  = dot(mm, d);
+    // The frame's extent along the seam normal, not its half-height: a vertical seam travels along x, and the
+    // half-height would stop it a quarter of the frame short of the edge.
+    const float2 halfMm = FieldMm(float2(1.0, 1.0));
+    const float  hh     = max(abs(d.x) * halfMm.x + abs(d.y) * halfMm.y, 1.0);
     const float  w  = GND_WIDTH[clamp(GndEdge, 0, 2)];
-    const float  seam = GndOffset * hh;
+    const float  seam = -GndOffset * hh;
 
     return lin * exp2(-GndStops * smoothstep(seam - 0.5 * w, seam + 0.5 * w, s));
 }
@@ -640,7 +640,9 @@ float3 ApplyGnd(float3 lin, float2 uv)
 // if the glass had scattered the light, which is the diffusion filter's job, not the ND's.
 float3 FilterTap(float2 uv)
 {
-    return ExpandSDR(ApplyGlass(ApplySpot(ApplyGnd(ApplyNd(ScatterToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb), uv), uv), uv)));
+    const float2 mm = FieldMm(uv);
+
+    return ExpandSDR(ApplyGlass(ApplySpot(ApplyGnd(ApplyNd(ScatterToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb), mm), mm), mm)));
 }
 
 /*==============================================================================
@@ -711,8 +713,13 @@ void Scatter0CS(uint3 tid : SV_DispatchThreadID)
     // than leaving last frame's veil in place for the consumers to keep attenuating against.
     if (all(tid.xy == 0u))
     {
-        const int   row  = clamp(DiffMode - 1, 0, DIFF_MODES - 1);
-        const float veil = ScatterActive() ? DIFF_TRAIT[row].w * (1.0 - DIFF_TRAIT[row].y) : 0.0;
+        const int   row  = DiffRow();
+        // The veil is the grade's, not the mode's: at 1/8 a Pro-Mist puts about 1 % of the frame's light into the
+        // tail, and the glow effects were backing 65 % of their own veil off for it. Referenced to the 1/4 grade,
+        // where their gain was tuned, so the default renders as before.
+        const float veil = ScatterActive()
+                         ? DIFF_TRAIT[row].w * (1.0 - DIFF_TRAIT[row].y) * (ScatterAmount() / DIFF_GRADE[1])
+                         : 0.0;
         const float scat = ScatterActive() ? ScatterAmount() : 0.0;
 
         tex2Dstore(stHC_FilterState, int2(0, 0),
@@ -827,10 +834,8 @@ float3 SmoothUp(sampler2D src, float2 uv, float2 texel)
 
 float3 ScatterField(float2 uv)
 {
-    // The combo leads with Off, so the table row is one behind it. Without the - 1 every mode ran the row above
-    // it, which is the exact shape of the off-by-one this table has already had once.
-    float4 w = DIFF_WEIGHT[clamp(DiffMode - 1, 0, DIFF_MODES - 1)];
-    float4 t = DIFF_TRAIT [clamp(DiffMode - 1, 0, DIFF_MODES - 1)];
+    float4 w = DIFF_WEIGHT[DiffRow()];
+    float4 t = DIFF_TRAIT [DiffRow()];
 
     float kn = 1.0 - t.x;
     float kf = 1.0 - t.y;
@@ -864,17 +869,19 @@ float3 ScatterField(float2 uv)
                                + tex2Dlod(sScatter3, float4(uv - oDg, 0.0, 0.0)).rgb
                                + tex2Dlod(sScatter3, float4(uv + float2( oDg.x, -oDg.y), 0.0, 0.0)).rgb
                                + tex2Dlod(sScatter3, float4(uv + float2(-oDg.x,  oDg.y), 0.0, 0.0)).rgb);
-    const float3 veil    = t.w * kf * (0.64 * ringA + 0.42 * ringD);
+    const float2 FAR_TAPS = float2(0.64, 0.42);   // the two far rings; their sum is the veil's weight
+    const float3 veil    = t.w * kf * (FAR_TAPS.x * ringA + FAR_TAPS.y * ringD);
 
     // The tints go into the denominator as well as the numerator, and that is the whole flat-field property: with
     // every level equal to V the numerator is V times the denominator channel by channel, so a wall returns as
-    // itself instead of being pulled 1.5 % yellow the way a tinted numerator over a scalar denominator did.
-    const int    row = clamp(DiffMode - 1, 0, DIFF_MODES - 1);
+    // itself and not tinted. The veil's tap sum (0.64 + 0.42) belongs in that denominator too.
+    const int    row = DiffRow();
     const float3 tn  = DIFF_TINT_NEAR[row].rgb;
     const float3 tf  = DIFF_TINT_FAR [row].rgb;
 
     const float3 num = core + tn * near + tf * (ring + veil);
-    const float3 den = (w.x + w.y).xxx + tn * (w.z * kn) + tf * (w.w * kf + t.w * kf);
+    const float3 den = (w.x + w.y).xxx + tn * (w.z * kn)
+                     + tf * (w.w * kf + (FAR_TAPS.x + FAR_TAPS.y) * t.w * kf);
 
     return num / max(den, 1e-5);
 }
@@ -891,11 +898,12 @@ float4 FilterMixInner(float2 uv)
 
     if (DebugView == 2)
     {
-        // The scattered light on its own, four times over and centred on mid-gray: no change is gray, added light
-        // is bright, removed light is dark. This is the view that tells the modes apart, because the frame they
-        // were mixed into is not there to distract from the difference.
-        float3 d = ScatterToDisplay(field) - ScatterToDisplay(base);
-        return float4(saturate(0.5 + 4.0 * d), 1.0);
+        // The scattered light on its own, centered on mid-gray: no change is gray, added light is bright, removed
+        // light is dark. This is the view that tells the modes apart, because the frame they were mixed into is
+        // not there to distract from the difference. Each side of the delta is encoded before it is subtracted:
+        // ScatterToDisplay saturates, so a difference of two encoded values is zero wherever the frame is white.
+        const float3 d = ScatterToDisplay(max(field - base, 0.0)) - ScatterToDisplay(max(base - field, 0.0));
+        return float4(saturate(0.5 + d), 1.0);
     }
 
     if (DebugView == 3)
@@ -917,7 +925,7 @@ float4 FilterMixInner(float2 uv)
     if (DebugView == 4)
         // Preview it at a density where the pattern exists, or the view is a white rectangle until the user
         // happens to have 5 stops of glass in - which is exactly when they are trying to set Rotation.
-        return float4(CrossFactor(uv, min(max(NdStops, CrossStart + 2.0), 10.0)).xxx, 1.0);
+        return float4(CrossFactor(FieldMm(uv), max(NdStops, CrossStart + 2.0)).xxx, 1.0);
 
     float a = (DiffMode == 0) ? 0.0 : ScatterAmount();
 

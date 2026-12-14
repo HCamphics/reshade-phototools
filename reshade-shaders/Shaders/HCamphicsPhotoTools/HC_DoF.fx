@@ -31,7 +31,6 @@
 ==============================================================================*/
 
 #include "ReShade.fxh"
-#include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
 #include "HC_Denoise.fxh"
 #include "HC_Lens.fxh"
@@ -61,8 +60,8 @@
 #define VAR_H ((BUFFER_HEIGHT + 3) / 4)
 
 // Dilated-CoC grid. The near CoC is reduced to gather resolution, max-filtered, and stored at one eighth
-// of the frame: a cell is 8 px, so a 7x7 window reaches about 32 px of halo - enough for any near CoC the
-// cap allows - and reading it bilinearly still gives a continuous ramp rather than a stepped one.
+// of the frame: a cell is 8 px, the window is sized from the blur cap below, and reading the result
+// bilinearly gives a continuous ramp rather than a stepped one.
 #define TILE_STEP (8 / GATHER_DIV)          // gather texels in one DIL cell
 #define DIL_W     ((BUFFER_WIDTH  + 7) / 8)
 #define DIL_H     ((BUFFER_HEIGHT + 7) / 8)
@@ -115,7 +114,7 @@ uniform int AutoFocus <
     ui_items = "Manual\0Auto\0";
     ui_category = "Depth of Field";
     ui_label = "Auto Focus";
-    ui_tooltip = "Finds the focus distance from the depth buffer and moves to a new subject smoothly.";
+    ui_tooltip = "Finds the focus distance from the depth buffer and moves to a new subject smoothly. Manual uses Focus Distance.";
 > = 1;
 
 uniform float2 AutoFocusCenter <
@@ -143,7 +142,7 @@ uniform float AutoFocusIgnoreNear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Ignore Nearer Than";
-    ui_tooltip = "Meters. Anything closer is ignored, so a held weapon cannot pull focus.";
+    ui_tooltip = "Meters by default. Anything closer is ignored, so a held weapon cannot pull focus.";
 > = 0.6;
 
 // The focal length, the aperture and the pupil shape are published by HC_CameraLink.fx and read through
@@ -196,7 +195,7 @@ uniform int LinearBlend <
     ui_items = "Off\0On (sRGB buffer)\0";
     ui_category = "Depth of Field";
     ui_label = "Blend In Linear Light";
-    ui_tooltip = "Averages in linear light instead of display values. Leave off for HDR, which is already linear.";
+    ui_tooltip = "Averages in linear light rather than display values, which an sRGB frame needs. HDR buffers blend linearly whatever this says.";
 > = 1;
 
 uniform float HighlightBoost <
@@ -210,7 +209,7 @@ uniform float Anamorphic <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Anamorphic";
-    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off. A lens preset in HC Camera Link carries its own stretch, and then this is the Manual lens's.";
+    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off. A lens preset in HC Camera Link overrides it; the slider is then the Manual lens's.";
 > = 1.0;
 
 // Anamorphic and Longitudinal CA are properties of the glass, so with a lens selected HC Camera Link publishes
@@ -223,7 +222,7 @@ uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Longitudinal CA";
-    ui_tooltip = "Purple in front of the focus plane, green behind it, and none at the plane. 0 is off. A lens preset in HC Camera Link carries its own amount, and then this is the Manual lens's.";
+    ui_tooltip = "Purple in front of the focus plane, green behind it, none at the plane. 0 is off. A lens preset in HC Camera Link overrides it; the slider is then the Manual lens's.";
 > = 0.0;
 
 uniform float SphericalAberration <
@@ -254,9 +253,9 @@ texture TexColor { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F
 texture TexCoC  { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RG16F; };
 texture TexCoCHalf  { Width = GATHER_W; Height = GATHER_H; Format = RG16F; };   // max near, max far
 
-// The colour carries its own defocus in alpha, as a signed CoC: positive behind the focus plane, negative in front,
+// The color carries its own defocus in alpha, as a signed CoC: positive behind the focus plane, negative in front,
 // magnitude the dominant one of the pair. A gather tap then costs one fetch instead of two, and because the alpha is
-// averaged with the colour it describes the same footprint the colour came from - the half-resolution colour and the
+// averaged with the color it describes the same footprint the color came from - the half-resolution color and the
 // full-resolution CoC used to disagree about that, which is the staircase along a silhouette.
 // r = the 5x5 max that sets how far a halo reaches, g = a 3x3 max that decides ownership. The wide one is what
 // keeps a one-pixel silhouette's own blur from being divided away; the narrow one is what stops a background
@@ -284,6 +283,7 @@ texture TexNear < pooled = true; > { Width = GATHER_W; Height = GATHER_H; Format
 texture TexFar  { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F; };
 texture TexNear { Width = GATHER_W;     Height = GATHER_H;     Format = RGBA16F; };
 #endif
+
 // Quarter frame: a texel covers 2x2 gather texels, so one value serves the whole 3x3 the denoise reads.
 texture TexVariance { Width = VAR_W; Height = VAR_H; Format = RG16F; };
 
@@ -303,10 +303,9 @@ texture TexNearS { Width = GATHER_W;    Height = GATHER_H;     Format = RGBA16F;
 #endif
 
 sampler sColor { Texture = TexColor; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
-// The gather reads the color unfiltered: TexColor is half res, so a filtered tap straddling a
-// silhouette mixes foreground color with background color while the point-sampled CoC still says the
-// sample belongs to one layer. The wrong layer's color then enters, as a speckle of flecks strung
-// along every depth edge. Point sampling keeps color and classification on the same texel.
+// Bilinear on purpose: one fetch brings back the color and the signed CoC averaged over the same 2x2, so a tap's
+// classification always describes the footprint its color came from. The full-resolution CoC below carries no
+// color to stay paired with, so that one is point-sampled.
 sampler sCoC  { Texture = TexCoC;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
 sampler sCoCHalf  { Texture = TexCoCHalf;  AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT;  MinFilter = POINT;  MipFilter = POINT; };
 sampler sCoCSmall { Texture = TexCoCSmall; AddressU = CLAMP; AddressV = CLAMP; MagFilter = LINEAR; MinFilter = LINEAR; MipFilter = POINT; };
@@ -334,7 +333,7 @@ storage2D stFarS  { Texture = TexFarS; };
 storage2D stNearS { Texture = TexNearS; };
 
 // Reads go through samplers, writes through the storage objects. Reading a texture back through its own UAV in a
-// pass that also writes it is undefined behaviour in D3D11 - the SRV is bound alongside the UAV - which is the
+// pass that also writes it is undefined behavior in D3D11 - the SRV is bound alongside the UAV - which is the
 // same trap the bloom's state textures document.
 sampler sFocus     { Texture = TexFocus;     AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
 sampler sFocusPrev { Texture = TexFocusPrev; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
@@ -383,7 +382,7 @@ float2 CoCPixels(float2 uv)
 // one - blending PQ code values would be averaging a logarithm of light. The transfer itself is in HC_Color.fxh.
 bool BlendInLinear()
 {
-    return HC_BUFFER_PQ || (BUFFER_COLOR_SPACE == 2) || LinearBlend != 0;
+    return HC_BUFFER_PQ || HC_BUFFER_HLG || (BUFFER_COLOR_SPACE == 2) || LinearBlend != 0;
 }
 
 float3 ToBlendSpace(float3 c)
@@ -420,13 +419,13 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
         return;
 
     float2 uv  = (float2(tid.xy) + 0.5) * float2(RCP_GATHER_W, RCP_GATHER_H);
-    float2 tex = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * (float)GATHER_DIV * 0.5;
+    float2 tex = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max((float)(GATHER_DIV - 1), 0.0) * 0.5;
 
     // The four full-resolution texels under this gather texel are only averaged together when they
     // agree on defocus. A plain box that straddles a silhouette mixes two depths, which puts background
     // color inside a foreground edge and vice versa - one of the ways a rim of the wrong color appears
     // along every blurred boundary.
-    float2 coc0 = tex2Dlod(sCoC, float4(uv, 0.0, 0.0)).xy;
+    float2 coc0 = tex2Dlod(sCoC, float4(uv - tex, 0.0, 0.0)).xy;
 
     float3 c    = 0.0;
     float2 cocSum = 0.0;
@@ -444,33 +443,45 @@ void DoFColor_CS(uint3 tid : SV_DispatchThreadID)
             float  d   = max(abs(coc.x - coc0.x), abs(coc.y - coc0.y));
             float  w   = exp2(-d * d * 0.09);        // half weight at 3.4 px of CoC difference
             c      += SampleSharp(t) * w;
-            cocSum += coc * w;      // the same weights as the colour, so the pair still describes it
+            cocSum += coc * w;      // the same weights as the color, so the pair still describes it
             wsum   += w;
-            // These four CoC fetches are the 2x2 the CoC reduction used to make in its own pass, so
-            // the reduction is written from here and that pass is gone.
             maxNear = max(maxNear, coc.x);
             maxFar  = max(maxFar,  coc.y);
         }
     }
-    c      = (wsum > 1e-5) ? c / wsum : SampleSharp(uv);
-    cocSum = (wsum > 1e-5) ? cocSum / wsum : coc0;
+    if (wsum > 1e-5)
+    {
+        c      = c / wsum;
+        cocSum = cocSum / wsum;
+    }
+    else
+    {
+        c      = SampleSharp(uv);
+        cocSum = coc0;
+    }
 
     float luma = max(c.r, max(c.g, c.b));
     c *= 1.0 / (1.0 + max(luma - HIGHLIGHT_CLAMP, 0.0) / max(HIGHLIGHT_CLAMP, 1.0));
 
-    // Signed and dominant: the sign says which side of focus the texel is on and the magnitude how far, which is all
-    // the gather needs from it - and alpha was carrying a constant 1.0.
+    // Signed and dominant: the sign says which side of focus the texel is on and the magnitude how far,
+    // which is all the gather needs from it.
     float  dom = (cocSum.y >= cocSum.x) ? cocSum.y : -cocSum.x;
     tex2Dstore(stColor,  int2(tid.xy), float4(c, dom));
     tex2Dstore(stCoCHalf,  int2(tid.xy), float4(maxNear, maxFar, 0.0, 0.0));
 
-    // The layer buffers are not seeded here: the gather writes every texel of them, including the ones
-    // it skips, so seeding them was a dead store of two half-resolution targets every frame.
+    // The layer buffers are not seeded here: the gather writes every texel of both, including the ones
+    // it skips.
 }
 
 [shader("compute")]
 void DoFCoC_CS(uint3 tid : SV_DispatchThreadID)
 {
+    // Carry the focus plane forward for the autofocus. The copy lives in this pass because
+    // DoFFocus_CS reads the texel it would otherwise write, and an SRV bound beside the UAV that
+    // writes the same resource is undefined in D3D11 - the trap the bloom's commit pass avoids.
+    if (tid.x == 0 && tid.y == 0)
+        tex2Dstore(stFocusPrev, int2(0, 0), tex2Dlod(sFocus, float4(0.5, 0.5, 0.0, 0.0)));
+
     if (!DofActive())
         return;
 
@@ -496,7 +507,7 @@ void DoFCoC_CS(uint3 tid : SV_DispatchThreadID)
     needing a far-plane special case. Then lean 15% toward the nearest sample so a subject in front of a
     wall wins, which is the same intent as a foreground percentile at a fraction of the effort.
 
-    Everything after that is in dioptres, because a lens's blur is linear in 1/z and nothing else here is:
+    Everything after that is in diopters, because a lens's blur is linear in 1/z and nothing else here is:
     the mean, the lean and the easing.
 
     Two things are added on top, both from watching what a naive version does:
@@ -574,7 +585,7 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
         {
             float zk = gAfDepth[k];
             sumW += wk;
-            sumD += wk / zk;      // dioptres, because the blur is linear in them
+            sumD += wk / zk;      // diopters, because the blur is linear in them
             minZ  = min(minZ, zk);
         }
     }
@@ -586,17 +597,16 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     {
         float keep = (prev > 1e-4) ? prev : max(FocusDistance, 1e-3);
 
-        tex2Dstore(stFocus,     int2(0, 0), float4(keep, 0.0, 0.0, track));
-        tex2Dstore(stFocusPrev, int2(0, 0), float4(keep, 0.0, 0.0, track));
+        tex2Dstore(stFocus, int2(0, 0), float4(keep, 0.0, 0.0, track));
         return;
     }
 
-    // Dioptres, not metres, for the mean, the bias and the easing alike. The blur is linear in 1/z -
-    // LensSignedCoCPixels is k*S1*(1/depth - 1/focus) - so a plane that eases in metres crosses the far part of a
+    // Diopters, not meters, for the mean, the bias and the easing alike. The blur is linear in 1/z -
+    // LensSignedCoCPixels is k*S1*(1/depth - 1/focus) - so a plane that eases in meters crosses the far part of a
     // rack almost instantly and then slams through the near part: measured on a 40 m to 2 m pull at tau 0.12 s,
-    // easing in metres leaves 77 % of the blur still to go after a tenth of a second and spends the rest of the
-    // time in the last two metres, while easing in dioptres takes it down at one rate throughout. The weighted mean
-    // in dioptres is also the focus that minimises the window's rms blur, which is the quantity this is trying to
+    // easing in meters leaves 77 % of the blur still to go after a tenth of a second and spends the rest of the
+    // time in the last two meters, while easing in diopters takes it down at one rate throughout. The weighted mean
+    // in diopters is also the focus that minimises the window's rms blur, which is the quantity this is trying to
     // find, and the 15 % lean toward the nearest sample is then a lean in blur rather than in distance.
     float dMean   = sumD / sumW;
     float dMin    = 1.0 / max(minZ, 1e-3);
@@ -637,8 +647,7 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
     if (AutoFocus != 1)
         planeOut = FocusDistance;                     // keep the state warm while it is off
 
-    tex2Dstore(stFocus,     int2(0, 0), float4(planeOut, 0.0, 0.0, track));
-    tex2Dstore(stFocusPrev, int2(0, 0), float4(planeOut, 0.0, 0.0, track));
+    tex2Dstore(stFocus, int2(0, 0), float4(planeOut, 0.0, 0.0, track));
 }
 
 // CoC at gather resolution: the max of the 2x2 full-resolution texels each covers, so a silhouette's
@@ -708,9 +717,7 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
     int2   hi  = int2(DIL_W - 1, DIL_H - 1);
     float2 rcp = float2(RCP_GATHER_W, RCP_GATHER_H);   // the source is at gather resolution
 
-    // How many gather texels one dilation cell spans: 4 at half resolution, 8 at full. It is derived rather than
-    // written as 4.0, because with DOF_FULLRES=1 the hardcoded step sampled texel 4c+2 and covered only the top-left
-    // quarter of sCoCSmall - the foreground CoC of three quarters of the frame was never read.
+    // How many gather texels one dilation cell spans: 8 / GATHER_DIV, so 4 at half resolution and 8 at full.
     const float stepGather = 8.0 / (float)GATHER_DIV;
 
     // The cell's own bounds, over the gather texels it owns. Feeding these to the gather is what lets a tile
@@ -737,8 +744,8 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
     // One cell of padding, and a window sized from the cap. `near >= dist` leaves the first cell outside a halo
     // empty, and sDilate is read bilinearly - so across that boundary the reach interpolates to a value *below*
     // the distance it has to span, the spiral comes out short and the outer part of the halo is never sampled.
-    // The fixed three-cell window also capped the reach at 24 px whatever Max Blur Near said.
-    const int rad = clamp((int)ceil(MaxBlurNear * 0.125) + 1, 1, 9);
+    const float reachPx = MaxBlurNear * max(HaloSpread, 1.0);
+    const int rad = clamp((int)ceil(reachPx * 0.125) + 1, 1, 9);
 
     float m = 0.0;
     [loop]
@@ -750,7 +757,7 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
         [loop]
         for (int dx = -maxDx; dx <= maxDx; ++dx)
         {
-            // The centre of the block of gather texels this cell owns.
+            // The center of the block of gather texels this cell owns.
             float2 c = (float2(clamp(p + int2(dx, dy), int2(0, 0), hi)) * stepGather
                         + 0.5 * stepGather) * rcp;
 
@@ -764,9 +771,9 @@ void DoFDilate_CS(uint3 tid : SV_DispatchThreadID)
             // The plateau this leaves is harmless for coverage, because the fraction of the disc that lands goes to
             // zero at the same radius the plateau ends at.
             // A cell farther away than the CoC cap cannot hold a value that reaches, so it need not be
-            // fetched: with MaxBlurNear at 12 that is 9 cells of the 49.
+            // fetched: at MaxBlurNear 12 the disc window visits 29 cells and fetches 21.
             float  dist = length(float2((float)dx, (float)dy)) * 8.0;
-            if (dist <= MaxBlurNear + 8.0)
+            if (dist <= reachPx + 8.0)
             {
                 float near = tex2Dlod(sCoCSmall, float4(c, 0.0, 0.0)).x;
                 m = max(m, near >= max(dist - 8.0, 0.0) ? near : 0.0);
@@ -789,21 +796,22 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(RCP_GATHER_W, RCP_GATHER_H);
-    // Colour and defocus arrive together, at one resolution: the alpha is the signed CoC the colour pass averaged
-    // with the colour itself, so a tap cannot read one texel's colour and another's CoC.
+    // Color and defocus arrive together, at one resolution: the alpha is the signed CoC the color pass averaged
+    // with the color itself, so a tap cannot read one texel's color and another's CoC.
     float  signedCentre = tex2Dlod(sColor, float4(uv, 0.0, 0.0)).a;
     float2 cocCenter    = float2(max(-signedCentre, 0.0), max(signedCentre, 0.0));
 
-    // The local near-field CoC as a *max* over a small neighbourhood, not as a bilinear average. The centre fetch is
+    // The local near-field CoC as a *max* over a small neighbourhood, not as a bilinear average. The center fetch is
     // an average of four full-resolution texels, so on thin geometry - a fence, a rail, foliage - a one pixel
     // silhouette gets divided by four and its own blur is lost, which leaves a sharp stair-stepped line beside a
     // correctly dilated halo. This is what DoFColor already reduced into stCoCHalf, so it costs one fetch.
-    float  nearSmall = tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).r;
+    float2 coCHalf   = tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).rg;
+    float  nearSmall = coCHalf.r;
 
     // Dilated reach for the halo, bilinear and uncapped; HaloSpread scales it for taste.
     float nearDilated = tex2Dlod(sDilate, float4(uv, 0.0, 0.0)).r * HaloSpread;
 
-    // Interleaved gradient noise in integer pixel coordinates. The usual sin-hash takes normalised uv, where a
+    // Interleaved gradient noise in integer pixel coordinates. The usual sin-hash takes normalized uv, where a
     // pixel's step differs on each axis, and prints faint diagonal moire across a flat field.
     float ign = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715))));
 
@@ -831,11 +839,18 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     ApertureState pupil = LoadAperture();
     float2 cat        = CatEyeAtField(uv, HCCam_CatEye(), HCCam_CatEyeStart());
     float  pupilScale = pupil.size * 0.5;      // the module puts the pupil edge at |d| = size/2
+
+    // Resolved once per pixel: each of these is a read of HC_CameraState - two, in fact, because the accessor
+    // re-tests the link before returning - so reading them inside the tap loop would cost a fetch per tap for a
+    // value that cannot change within a draw.
+    float  anam = HCLensAnamorphic();
+    float  loca = HCLensLoCA();
+
     // Tap count follows the radius: a wide disc needs more samples to keep its rim smooth.
     // The stretch makes the disc an ellipse, whose area grows with it, so the tap budget grows too -
     // otherwise the long axis is sampled more coarsely than the short one.
     float  tapsExact  = clamp((float)TAP_COUNT * sqrt(max(radiusPx, 1.0) / 6.0)
-                                    * sqrt(max(HCLensAnamorphic(), 0.01)),
+                                    * sqrt(max(anam, 0.01)),
                               8.0, (float)MAX_TAPS);
     // Rounded per pixel rather than once, so a smooth CoC gradient does not cross a step on every pixel of a
     // ring at the same time, which is what shows as concentric rings across a defocus ramp.
@@ -847,8 +862,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float  pixSoft    = 0.6 * rsqrt(tapsExact);
 
     // Third-order SA's wavefront error goes as NA^4 while defocus goes as NA^2, so the shape factor falls as 1/N^2:
-    // the rim keeps its wide-open bite at f/2.8, is a quarter of it by f/5.6 and a sixteenth by f/11. Hoisted out
-    // of the tap loop, where it was recomputed - and it reads the camera-link field.
+    // the rim keeps its wide-open bite at f/2.8, is a quarter of it by f/5.6 and a sixteenth by f/11.
+    // Hoisted out of the tap loop because it reads the camera-link field.
     float  fN         = max(HCCam_FNumber(), 1.0);
     float  saStrength = abs(SphericalAberration) * min((2.8 / fN) * (2.8 / fN), 1.0);
 
@@ -882,7 +897,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float  t   = ((float)i + 0.5) / taps;
         float  rr  = sqrt(t) * radiusPx;
         float2 d0  = dir;
-        float2 off = d0 * float2(1.0, HCLensAnamorphic()) * rr;
+        float2 off = d0 * float2(1.0, anam) * rr;
         dir = float2(d0.x * COS_GA - d0.y * SIN_GA,
                      d0.x * SIN_GA + d0.y * COS_GA);
 
@@ -892,12 +907,18 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         float2 suv = saturate(uv + off * float2(RCP_GATHER_W, RCP_GATHER_H));
 
         // Bilinear, not point: a tap stands for the 2x2 gather texels around it, and point-sampling one of them is
-        // what made thin bright lines break into granular aliasing at a large radius. Colour and CoC come back from
-        // this one fetch, so the classification always describes the footprint the colour was read from.
-        float4 tapC  = tex2Dlod(sColor, float4(suv, 0.0, 0.0));
+        // what made thin bright lines break into granular aliasing at a large radius. Color and CoC come back from
+        // this one fetch, so the classification always describes the footprint the color was read from.
+        float4 tapC = tex2Dlod(sColor, float4(suv, 0.0, 0.0));
         float3 sc    = tapC.rgb;
         float2 scoc  = float2(max(-tapC.a, 0.0), max(tapC.a, 0.0));
         float  srad  = max(scoc.x, scoc.y) / (float)GATHER_DIV;
+
+        // A tap with no CoC cannot own any of this pixel. Without this the inner spiral taps (rr < 1) still
+        // got occl > 0 and sgn = +1, so zero-CoC taps accumulated farW and the far layer claimed coverage
+        // it had no color for. The spiral direction was advanced above, so skipping cannot desynchronize it.
+        if (srad <= 1e-4)
+            continue;
 
         // A sample only contributes if its own disc reaches this pixel, which is what stops a sharp
         // background from bleeding through the edge of a blurred foreground.
@@ -921,15 +942,14 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 
         // Spherical aberration: a real pupil does not weight its area evenly. Positive concentrates the
         // energy at the rim of a background disc - under-corrected SA, the bright ring the note calls for -
-        // and softens a foreground rim; negative reverses it. The layer is a normalised average of its taps,
+        // and softens a foreground rim; negative reverses it. The layer is a normalized average of its taps,
         // so this reshapes the disc without changing how bright it is.
         if (SphericalAberration != 0.0)
         {
-            float saSign = (scoc.y >= scoc.x) ? 1.0 : -1.0;
             float rNorm  = saturate(rr * rcpR);
             float sa     = (SphericalAberration >= 0.0) ? lerp(0.35, 1.45, rNorm * rNorm)
                                                        : lerp(1.45, 0.35, rNorm * rNorm);
-            float saEff  = (saSign > 0.0) ? sa : (1.8 - sa);
+            float saEff  = (sgn > 0.0) ? sa : (1.8 - sa);    // the same side-of-focus test `sgn` already made
             ap *= lerp(1.0, saEff, saStrength);
         }
         // Weighted by the tap's own brightness. saturate() capped an HDR specular at the same boost as a white
@@ -941,8 +961,8 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
         // together and the middle channel is the sharp one - which is what puts magenta on one side of the focus plane
         // and green on the other. Shifting red and blue in *opposite* directions, as this did, is lateral CA: a
         // rainbow rim with no green/magenta at all.
-        float  dlt = HCLensLoCA() * 0.18 * sgn * radiusPx;
-        float3 lc  = (HCLensLoCA() > 0.0)
+        float  dlt = loca * 0.18 * sgn * radiusPx;
+        float3 lc  = (loca > 0.0)
                    ? saturate((radiusPx + dlt * float3(-1.0, 1.0, -1.0) - rr) * 3.0 + 0.5)
                    : float3(1.0, 1.0, 1.0);
 
@@ -983,20 +1003,19 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
 
     // Coverage: how much of the aperture actually landed on this pixel. 1 where the disc is fully
     // sampled, falling smoothly to 0 where a foreground's samples stop reaching - which is exactly the
-    // distance its own blur spreads to, so the halo no longer needs a cap or a gate to end at the right
-    // place. It replaces the per-pixel blend gate the composite used to apply.
+    // distance its own blur spreads to, so the halo needs no cap or gate to end at the right place.
 
 
     // Which side of focus this pixel is on: the far layer may only take the remainder on the far side, or a
     // near pixel gets 1 - aNear of an empty layer, which is black. What neither layer claims goes to whichever
     // side owns the pixel, so only an in-focus pixel is left uncovered.
-    // The near coverage uses the same local max the gather radius does. With the bilinear centre alone, a one pixel
+    // The near coverage uses the same local max the gather radius does. With the bilinear center alone, a one pixel
     // silhouette's own blur is a quarter of its neighbours' and the composite leaves it sharp.
     // Ownership is the pixel's own near CoC, deliberately not the dilated reach. The dilated value answers how wide a
     // spiral to cast to sample a foreground silhouette nearby; letting it answer whether this pixel is foreground as
     // well made every background pixel inside the halo claim full coverage through `rests`, and that claim ends on
     // the dilate pass's tile grid. `nearReach` stays in `nearRMax`, where it only sets the disc coverage is measured.
-    float  nearEff   = max(cocCenter.x, tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).g);
+    float  nearEff   = max(cocCenter.x, coCHalf.g);
     // The ramp starts exactly where this pass early-outs. Below 1.5 px the layers are empty, so an ownership share
     // that had already begun at 0.5 px would jump from its value to zero across a single pixel - which is a contour
     // drawn along any surface receding through it. The full-res bridge covers everything under 1.5, and its share
@@ -1007,7 +1026,7 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
     float  own       = saturate(nearSide + farSide);
     float  nearShare = (own > 1e-4) ? nearSide / max(own, 1e-4) : 0.0;
 
-    // A layer may only claim coverage it has samples for. `farOut` is the normalised mean of its own taps, so a
+    // A layer may only claim coverage it has samples for. `farOut` is the normalized mean of its own taps, so a
     // layer with no surviving tap divides 0 by 1e-6 and carries a black payload - and since the two coverages and
     // `uncovered` always sum to 1, an empty layer that still claims alpha takes that share away from the sharp
     // frame. The pixel is then multiplied by 0 and a silhouette grows a solid black fringe, one gather texel wide:
@@ -1153,9 +1172,11 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
     float lumStop  = 0.02 + 0.06 * peakLuma + 0.02 * f0.a;
 
     // The tolerance inflation comes from the quarter-res pre-pass, read bilinearly so one value serves
-    // this pixel's whole 3x3. At zero it is not fetched at all and the arithmetic is the original.
-    float2 variance = (DenoiseVariance > 0.0) ? tex2Dlod(sVariance, float4(uv, 0.0, 0.0)).rg
-                                              : float2(0.0, 0.0);
+    // this pixel's whole 3x3.
+    float2 variance = float2(0.0, 0.0);
+    [branch]
+    if (DenoiseVariance > 0.0)
+        variance = tex2Dlod(sVariance, float4(uv, 0.0, 0.0)).rg;
 
     DenoiseAccum fAcc = DenoiseSeed(f0);
     DenoiseAccum nAcc = DenoiseSeed(n0);
@@ -1223,8 +1244,8 @@ void UpSampleLayers(float2 uv, float2 coc, out float4 farOut, out float4 nearOut
         }
     }
 
-    // The ratios above normalise, so a weight that is merely small still divides out to a full layer. Where this
-    // pixel is nearly sharp the far layer has to be scaled down *after* that normalisation, or a background texel
+    // The ratios above normalize, so a weight that is merely small still divides out to a full layer. Where this
+    // pixel is nearly sharp the far layer has to be scaled down *after* that normalization, or a background texel
     // eighteen pixels out of focus arrives at 1.0 on a pixel with a tenth of a pixel of defocus. The scale is the
     // *far* CoC: on a foreground pixel the max is all near blur, and scaling by it let background blur be
     // upsampled onto the foreground's rim.
@@ -1336,7 +1357,11 @@ float4 DoFCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_
         // A golden-angle ring rather than a 3x3 square. An axis-aligned box has four-fold symmetry, and beside
         // a circular gather disc that reads as faint square ghosting in the last pixel or two before the
         // handover. Same nine fetches, and the ring's own rotation is dithered per pixel so it cannot be seen.
-        float2 ring = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT) * max(ownCoc, 0.5);
+        // The gather's disc is an ellipse - `off = d0 * float2(1, anam) * rr` - so a round ring here would change the
+        // blur's shape across the cross-fade. At Anamorphic above about 2 that reads as the disc turning circular in
+        // the band and elliptical outside it.
+        const float anam = HCLensAnamorphic();
+        float2 ring = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT * anam) * max(ownCoc, 0.5);
         float  ign  = frac(52.9829189 * frac(dot(vpos.xy, float2(0.06711056, 0.00583715))));
         float  rot  = ign * 6.28318530718;
         float2 dir  = float2(cos(rot), sin(rot));

@@ -33,7 +33,7 @@ perf.print_aco_stats = lambda text: None
 perf.run_case = lambda *a, **k: (
     [('Scatter0', {'min': 0.6, 'median': 0.68, 'p95': 0.7}),
      ('Scatter1', {'min': 0.2, 'median': 0.24, 'p95': 0.3})],
-    1.0, '', {})
+    1.0, '', {}, [])
 
 fails = []
 checks = []
