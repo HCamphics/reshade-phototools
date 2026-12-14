@@ -87,11 +87,16 @@ case "$CXX" in
     *clang*) CXXFLAGS+=(--target=x86_64-w64-mingw32 -fms-extensions) ;;
 esac
 
+# --export-all-symbols is not decoration. With AddonInit/AddonUninit exported, this ld drops the
+# __declspec(dllexport) data exports out of .drectve ("corrupt .drectve at end of def file") and NAME and
+# DESCRIPTION vanish from the export table - the add-on then loads with no name at all. Exporting everything
+# keeps them, and the extra C++ symbols are harmless: ReShade looks up four names and ignores the rest.
+# addon_check.py asserts the registered name, so this cannot regress unseen.
 set -x
 "$CXX" "${CXXFLAGS[@]}" \
     -isystem "$DEPS/include" -isystem "$DEPS/imgui" -I "$DEPS/shim" \
     "$ROOT/src/main.cpp" \
-    -Wl,--exclude-libs,ALL -o "$ROOT/build/HCPhototoolsHelper.dll"
+    -Wl,--exclude-libs,ALL -Wl,--export-all-symbols -o "$ROOT/build/HCPhototoolsHelper.dll"
 
 set +x
 echo

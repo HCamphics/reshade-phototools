@@ -2281,6 +2281,26 @@ void on_present(effect_runtime *runtime)
     update_fov_link(runtime);
 }
 
+// Everything that talks to ReShade, in the order ReShade documents: the add-on first, then events, then overlays.
+// `register_overlay(nullptr, ...)` is the Add-ons tab, a named overlay is a window of its own, and "OSD" appends a
+// line to the one ReShade already draws. Three surfaces, one panel body.
+bool register_surfaces(HMODULE addon_module, HMODULE reshade_module)
+{
+    if (!reshade::register_addon(addon_module, reshade_module))
+        return false;
+
+    g.module = addon_module;
+
+    reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
+    reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
+    reshade::register_event<reshade::addon_event::reshade_present>(on_present);
+
+    reshade::register_overlay(nullptr, draw_settings);
+    reshade::register_overlay("Phototools Helper", draw_window);
+    reshade::register_overlay("OSD", draw_osd);
+    return true;
+}
+
 } // namespace
 
 extern "C" __declspec(dllexport) const char *NAME = "HC Phototools Helper";
@@ -2288,33 +2308,24 @@ extern "C" __declspec(dllexport) const char *DESCRIPTION =
     "Lens presets and stack checks for the HC phototools pack. Requires ReShade 6.8+ with add-on support. "
     "Single-player titles only.";
 
+// DllMain runs under the loader lock, where allocating, touching the filesystem or calling into ReShade is a
+// hazard rather than a shortcut. ReShade calls these two immediately after the load and before the unload, which
+// is the window they exist for: the registration lives here, and DllMain keeps only the module handle.
+extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE reshade_module)
+{
+    return register_surfaces(addon_module, reshade_module);
+}
+
+extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE reshade_module)
+{
+    reshade::unregister_addon(addon_module, reshade_module);
+}
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
 {
-    switch (reason)
-    {
-    case DLL_PROCESS_ATTACH:
-        if (!reshade::register_addon(hModule))
-            return FALSE;
-
+    // The handle is kept here because addon_directory() may be asked for it before AddonInit has run; nothing
+    // else belongs under the loader lock.
+    if (reason == DLL_PROCESS_ATTACH)
         g.module = hModule;
-
-        reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
-        reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
-        reshade::register_event<reshade::addon_event::reshade_present>(on_present);
-
-        // Three surfaces, one body: the add-on settings page (a narrow column, so collapsing headers), the
-        // add-on's own window with the sections as tabs, and one read-only line in ReShade's OSD. Registering the
-        // settings page with nullptr is what makes the panel appear under Add-ons; a named overlay is a window of
-        // its own, and registering with "OSD" appends to the one ReShade already draws.
-        reshade::register_overlay(nullptr, draw_settings);
-        reshade::register_overlay("HC Phototools", draw_window);
-        reshade::register_overlay("OSD", draw_osd);
-        break;
-
-    case DLL_PROCESS_DETACH:
-        reshade::unregister_addon(hModule);
-        break;
-    }
-
     return TRUE;
 }
