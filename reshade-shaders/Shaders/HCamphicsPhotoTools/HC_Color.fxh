@@ -160,7 +160,7 @@ float HCColor_PQDecode(float n)
 // to "already linear": every effect in the pack then treated a compressed signal as light, which is the same
 // class of error as reading sRGB codes as linear.
 //
-// The OETF's input is normalised to the *peak*, not to diffuse white - HLG puts nominal white at signal 0.75 and
+// The OETF's input is normalized to the *peak*, not to diffuse white - HLG puts nominal white at signal 0.75 and
 // the top of its nominal range at 1.0. The pack's linear unit is one diffuse white (100 nits, the same unit PQ
 // uses), so the decode divides by the OETF's own scene value at 0.75 and the encode multiplies by it.
 #define HC_HLG_A     0.17883277

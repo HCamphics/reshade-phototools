@@ -46,8 +46,8 @@ uniform int CoatingEra <
     ui_items = "From Lens Preset\0Manual\0Uncoated\0Single-Coated MgF2\0Early Multi-Coated\0Modern Nano-Coated\0";
     ui_category = "Lens Coating";
     ui_label = "Coating Era";
-    ui_tooltip = "Surface reflectance, reflection color and glass tint for an era of coating. From Lens Preset takes them from HC Camera Link.";
-> = 5;
+    ui_tooltip = "Surface reflectance, reflection color and glass tint for an era of coating. From Lens Preset follows HC Camera Link; Manual uses the sliders below.";
+> = 0;
 
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
@@ -127,8 +127,9 @@ struct CoatingParams
     float3 transTint;
 };
 
-// CoatingEra: 0 = from the lens preset, 1 = manual, 2..5 = a named era. A lens with no coating opinion, or no
-// link at all, falls back to modern - the near-inert end, so a missing link cannot wash the frame out.
+// CoatingEra: 0 = from the lens preset, 1 = manual, 2..5 = a named era. The default is 0, because the era the link
+// publishes is the one thing the lens preset exists to carry, and a lens row with no coating opinion (Manual) or no
+// link at all falls back to modern - the near-inert end, so a missing link cannot wash the frame out.
 int CoatingEraResolved()
 {
     if (CoatingEra != 0)
@@ -151,7 +152,7 @@ CoatingParams GetCoatingParams()
         p.reflTint  = float3(1.00, 0.93, 0.82);
         p.transTint = float3(1.00, 0.97, 0.90);
     }
-    else if (era == 2)     // single-layer MgF2: green transmitted, amber-magenta reflected
+    else if (era == 2)     // single-layer MgF2: amber-magenta reflected
     {
         p.veil      = 0.26;
         p.spread    = 1.10;
@@ -202,15 +203,17 @@ void CoatingDownsampleCS(uint3 tid : SV_DispatchThreadID)
     float2 uv  = (float2(tid.xy) + 0.5) * RCP_COAT_GRID;
     float2 sub = float2(0.25, 0.25) * RCP_COAT_GRID;
 
-    // Four stratified taps per cell, so a small specular cannot fall between grid samples.
-    float3 c = HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
-             + HCColor_SRGBToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
+    // Four stratified taps per cell, so a small specular is less likely to fall between samples.
+    // The buffer transfer, not the sRGB curve: an HDR10 or scRGB frame is PQ or already linear, and reading it as
+    // sRGB codes puts the veil's luma on the wrong scale.
+    float3 c = HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x, -sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2(-sub.x,  sub.y), 0.0, 0.0)).rgb)
+             + HCColor_BufferToLinear(tex2Dlod(ReShade::BackBuffer, float4(uv + float2( sub.x,  sub.y), 0.0, 0.0)).rgb);
     c *= 0.25;
 
     // Oblique rays near the frame edge meet the curved front element at a steeper angle and reflect more of
-    // themselves into the barrel, so the edges feed the veil harder than the centre.
+    // themselves into the barrel, so the edges feed the veil harder than the center.
     float2 centered = (uv - 0.5) * 2.0;
     float  oblique  = 1.0 + 0.45 * dot(centered, centered);
 
@@ -222,7 +225,7 @@ void CoatingDownsampleCS(uint3 tid : SV_DispatchThreadID)
 
     A heavy-tailed Lorentzian, because internally reflected light is unfocused: what a multi-bounce path produces
     is a broad skirt, not a disc of a fixed size. [loop] on both loops matters - their bounds are compile-time
-    constants, so without it the compiler unrolls 1024 texture fetches per pixel.
+    constants, so without it the compiler unrolls 1024 texture fetches per cell.
 ==============================================================================*/
 
 [shader("compute")]
@@ -268,43 +271,51 @@ void CoatingScatterCS(uint3 tid : SV_DispatchThreadID)
     Pass 3 - composite, in linear light
 ==============================================================================*/
 
-float4 CoatingCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 CoatingCompositeInner(float2 uv : TEXCOORD0)
 {
-    float3 scene = HCColor_SRGBToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
+    float3 scene = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
 
     CoatingParams cp = GetCoatingParams();
-    float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount;
+    // A filter on the front is another surface scattering light, so the coating's own veil backs off rather
+    // than stacking on top of it.
+    const float glassStack = lerp(1.0, 0.60, saturate(HCFilterVeil() * 2.0));
+
+    float3 veil = tex2Dlod(sCoatVeil, float4(uv, 0.0, 0.0)).rgb * cp.reflTint * Amount * glassStack;
 
     if (DebugView == 1)
-        return float4(HCColor_LinearToSRGB(veil), 1.0);
+        return float4(HCColor_LinearToBuffer(veil), 1.0);
 
     if (DebugView == 2)
     {
-        // How much of this pixel's light the veil now owns. It is a shadow diagnostic: a flat grey frame is a
+        // How much of this pixel's light the veil now owns. It is a shadow diagnostic: a flat gray frame is a
         // coating that has taken over, and a clean zero in the shadows is what a modern coating should show.
+        // The ratio is a linear share of white, so it goes out through the buffer transfer like the veil view
+        // above: written raw, an HDR10 buffer would read it as an ST.2084 code and a small veil would go black.
         float sl = max(dot(scene, LUMA), 1e-4);
         float vl = dot(veil, LUMA);
 
-        return float4(saturate(vl / (sl + vl)).xxx, 1.0);
+        return float4(HCColor_LinearToBuffer(saturate(vl / (sl + vl)).xxx), 1.0);
     }
 
     // The glass cast is a transmission, so it multiplies. The veil is light that arrived a second time, so it
-    // adds - and the direct path loses exactly what the reflection took, which keeps the total honest.
+    // adds, and the direct path loses a share of the same reflectance, so both scale with the coating.
     float3 trans = lerp(float3(1.0, 1.0, 1.0), cp.transTint, saturate(Amount));
     float  atten = 1.0 - saturate(cp.veil * 0.08 * Amount);
 
     float3 outLinear = scene * trans * atten + veil;
 
-    return float4(HCColor_LinearToSRGB(max(outLinear, 0.0)), 1.0);
+    return float4(HCColor_LinearToBuffer(max(outLinear, 0.0)), 1.0);
 }
 
+// SV_Position is not read but must stay first: the input registers are assigned by declaration
+// order, and a lone TEXCOORD0 binds to the unwritten position slot, so uv would read (0, 0).
 float4 CoatingComposite_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     // Amount 0 hands the frame back untouched, and the warning rides on the same path as every other effect.
     if (Amount <= 0.0)
         return HCWarn(tex2D(ReShade::BackBuffer, uv), uv);
 
-    return HCWarn(CoatingCompositeInner(vpos, uv), uv);
+    return HCWarn(CoatingCompositeInner(uv), uv);
 }
 
 /*==============================================================================
@@ -320,4 +331,3 @@ technique HC_LensCoating <
     pass CoatingScatter    { ComputeShader = CoatingScatterCS<8, 8, 1>;    DispatchSizeX = (COAT_GRID + 7) / 8; DispatchSizeY = (COAT_GRID + 7) / 8; DispatchSizeZ = 1; }
     pass CoatingComposite  { VertexShader = PostProcessVS; PixelShader = CoatingComposite_PS; }
 }
-

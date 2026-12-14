@@ -5,35 +5,34 @@
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
-    Install this one first. It renders four texels into HC_CameraState, a texture the other effects
+    Install this one first. It renders eight texels into HC_CameraState, a texture the other effects
     declare through HC_Camera.fxh, so a focal length set here is the focal length the bloom bakes with,
     the depth of field gathers with, the vignette falls off with and the flare ghosts through. Before
     this, the same numbers lived in up to four panels at once and had to be kept in agreement by hand.
 
-    Why a texture and not a shared uniform: an effect cannot write to another effect's uniforms, and no
-    shader can move a slider - only an add-on can. A texture written by one effect and read by another is
-    the only channel the shader language has, and it is how Launchpad hands the METEOR shaders their
-    G-buffer.
-
-    What this does not own:
+    Why a texture and not a shared uniform, and how the sharing works: HC_Camera.fxh's header. What this
+    does not own:
 
       Focus. The depth of field measures its own plane from the depth buffer and the chromatic
       aberration keeps its own, because a measured plane changes every frame and a published one would
       have to be written after the effect that measured it - a cycle, not a link.
 
-      Depth. HC_CameraState is four texels of numbers, not an image; the depth buffer stays ReShade's.
+      Depth. HC_CameraState is eight texels of numbers, not an image; the depth buffer stays ReShade's.
 
     Presets are a table compiled into this file. ReShade cannot read a file at runtime, so adding a
     profile means editing the table and reloading - switching between them needs nothing but the combo.
-    The numbers are the measured ones from the aperture work: a Helios 44-2 is 61% round at the corner
-    at f/2, an RF 85/1.2 is 85%, which is cat eye 0.73 and 1.0 here because the pupil clip scales with
-    the square of the pupil size.
 
-    Passes, 1
-        Publish   eight by one   the camera state, four texels written every frame
+    Passes, 6 - the publish and the five that keep the dirt map and the pupil field current:
 
-    Performance: eight pixels and a texture fetch. Below the resolution of the probe, which reads
-    0.004 ms.
+        Publish       8 x 1        the camera state, eight texels written every frame
+        BakeDirt      256 x 256    the 1024^2 dust map, rebuilt when a dirt control moves
+        CommitDirt    1 x 1        the dust signature
+        BakeField     256 x 256    the 1024^2 pupil field, rebuilt when the aperture or dirt moves
+        BakeFieldLow  128 x 128    the 128^2 downsampled copy the depth of field gathers from
+        CommitField   1 x 1        the field signature
+
+    Performance: eight published pixels and no fetch. An idle frame runs the three gated passes, where each
+    thread reads one texel of signature and returns, and only a frame where a control moved pays for a bake.
 
 ==============================================================================*/
 
@@ -62,7 +61,7 @@
 
 // The camera itself. One selector for the whole body: its colour matrix, its tone, its sensor figures and its
 // own glass, because a body and the lens it is sold with are one object on a real camera. HC Digital Sensor
-// resolves its own body from this, so there are no longer two combos to keep in step by hand.
+// resolves its own body from this.
 //
 // Manual leaves everything to the sliders below. Neutral is the reference body (a modern full-frame hybrid)
 // bundled with the manual lens, so a fresh install renders exactly what it rendered before this existed.
@@ -79,18 +78,15 @@ uniform int LensPreset <
     ui_items = "Manual\0From Camera\0Helios 44-2\0Summilux 35\0Noct 58\0Planar 50\0RF 50 1.2\0RF 85 1.2\0Triplet 40\0Wide Zoom 18\0Phone 7.1\0Camcorder 5.9\0Cine 32\0";
     ui_category = "Camera";
     ui_label = "Lens Preset";
-    ui_tooltip = "From Camera is the glass the selected body is sold with. Picking any other puts that lens on this body, which is what an interchangeable-lens camera is.";
+    ui_tooltip = "From Camera is the glass the selected body is sold with. Picking a named lens puts it on this body; Manual uses the sliders below.";
 > = HC_LENS_FROM_CAMERA;
 
 // The gate is the sensor the lens is drawn on. Everything downstream that measures in millimetres - the CoC, the
 // natural falloff, the chromatic aberration's corner - reads it, so a Super35 body crops and falls off like one
 // instead of like a full-frame camera with a longer lens.
 //
-// The last item follows HC Digital Sensor, because a body already knows its own gate and asking the user to match the
-// two by hand meant five of the fourteen bodies had no correct option at all: ARRI's 28.25 x 18.17 open gate had to
-// stand in as the generic 24.89 x 18.66 "Super 35", which is 12% narrow, and Canon, RED, BMD, the VX1000 and the
-// phone had no match whatsoever. Appended rather than inserted, so every index already saved in a preset still means
-// what it meant.
+// The last item follows HC Digital Sensor, because a body already knows its own gate. Appended rather than
+// inserted, so every index already saved in a preset still means what it meant.
 uniform int SensorGate <
     ui_type = "combo";
     ui_items = "Full Frame 36x24\0Super 35\0APS-C\0Micro Four Thirds\0Medium Format\0Super 16\0From Sensor Body\0";
@@ -110,21 +106,21 @@ uniform float ApertureNumber <
     ui_type = "drag"; ui_min = 1.0; ui_max = 32.0; ui_step = 0.1;
     ui_category = "Lens";
     ui_label = "Aperture";
-    ui_tooltip = "f-number. Smaller is a wider aperture: a bigger blur disc and rounder bokeh.";
+    ui_tooltip = "f-number. Smaller is a wider aperture: a bigger blur disc, with more cat-eye at the corners.";
 > = 2.8;
 
 uniform float MaxAperture <
     ui_type = "drag"; ui_min = 0.95; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Lens";
     ui_label = "Max Aperture";
-    ui_tooltip = "The lens widest aperture, used to work out how far the pupil has already closed.";
+    ui_tooltip = "The lens's widest aperture, used to work out how far the pupil has already closed.";
 > = 1.4;
 
 uniform float ExitPupilFactor <
     ui_type = "drag"; ui_min = 0.3; ui_max = 1.5; ui_step = 0.01;
     ui_category = "Lens";
     ui_label = "Exit Pupil Factor";
-    ui_tooltip = "Changes the angle light leaves the pupil at. Below 1 flattens a wide-angle lens, as real ones are.";
+    ui_tooltip = "Scales the angle at which light leaves the lens, which sets the natural corner falloff. Below 1 flattens a wide-angle lens, as retrofocus designs do; 1 is neutral.";
 > = 1.0;
 
 uniform float CatEye <
@@ -159,7 +155,7 @@ uniform float ApertureSoftness <
     ui_type = "drag"; ui_min = 0.002; ui_max = 0.9; ui_step = 0.002;
     ui_category = "Aperture";
     ui_label = "Edge Softness";
-    ui_tooltip = "How soft the aperture edge is. Below about 0.03 the rays stop getting brighter and only the haze grows.";
+    ui_tooltip = "How soft the aperture edge is. Below about 0.03 the diffraction rays stop getting brighter and only the haze grows.";
 > = 0.15;
 
 uniform float ApertureRim <
@@ -180,7 +176,7 @@ uniform float ApertureRing <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.95; ui_step = 0.01;
     ui_category = "Aperture";
     ui_label = "Ring";
-    ui_tooltip = "Removes the middle of the pupil, giving the donut bokeh of a mirror lens.";
+    ui_tooltip = "Removes the middle of the pupil, giving the donut bokeh of a mirror lens. 0 leaves the disc solid.";
 > = 0.0;
 
 uniform float ApertureSize <
@@ -191,12 +187,11 @@ uniform float ApertureSize <
 > = 0.35;
 
 // Dust lives here because it is part of the pupil: baked into the shared field, it dims the bloom's PSF, the
-// depth of field's bokeh and the flare's ghosts together instead of being a bloom-only feature with three
-// separate implementations.
+// depth of field's bokeh and the flare's ghosts together.
 uniform float LensDirtStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
-    ui_label = "Lens Dirt";
+    ui_label = "Amount";
     ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks. Raise Dust Scatter to turn the blocked light into glare.";
 > = 0.10;
 
@@ -231,22 +226,20 @@ uniform float LensDirtTiling <
 
 uniform int RecommendedOrder <
     ui_type = "list";
-    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Halation\0 11  HC Auto Exposure\0 12  HC Digital Sensor\0 13  HC Mastering\0";
+    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Auto Exposure\0 11  HC Digital Sensor\0 12  HC Mastering\0";
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";
     ui_tooltip = "Reference only, nothing reads it: the order to place the effects in the ReShade list.";
 > = 0;
 
-// Declared last so the Debug section sits at the bottom of the panel, not the top.
-#include "HC_Debug.fxh"
-
+// HC_Debug.fxh is not included: HC_NO_LINK_WARNING above makes it declare nothing here.
 
 /*==============================================================================
     Preset table
 
-    Two rows of four, one per profile, because a struct array is a dialect risk and a float4 array is
-    not. Profile 0 is Manual and is never read: the controls answer for it.
+    Five rows of four, one column set per profile, because a struct array is a dialect risk and a float4
+    array is not. Profile 0 is Manual and is never read: the controls answer for it.
 
         A = focal mm, f-number, max aperture, cat eye
         B = clip start, blade count, blade curvature, pupil size
@@ -254,8 +247,8 @@ uniform int RecommendedOrder <
 
 // Lens presets. [PATENT] where the review cites a prescription, [SPEC] where the figure comes from the
 // mechanical datasheet, and the cat-eye amounts are the ones fitted to the traced corners earlier: 0.62 is a
-// Helios 44-2 at f/2 and 0.85 an RF 85/1.2, which is cat eye 0.73 and 1.0 here because the clip scales with the
-// square of the pupil. Row 0 is Manual and is never read.
+// Helios 44-2 at f/2 and 0.85 an RF 85/1.2, which is Cat Eye 0.73 and 1.0 here because HC_Aperture scales that
+// offset by 0.85 at the default pupil size. Row 0 is Manual and is never read.
 static const int HC_PROFILE_ROWS = 12;
 
 // width, height, pixel pitch, spare. [SPEC] - manufacturer gate dimensions.
@@ -267,7 +260,7 @@ static const int HC_PROFILE_ROWS = 12;
 
 static const float4 HC_GATES[HC_GATE_COUNT] =
 {
-    float4(36.00, 24.00, 8.40, 0.0),   // Full Frame
+    float4(36.00, 24.00, 6.00, 0.0),   // Full Frame, the Neutral reference body's pitch
     float4(24.89, 18.66, 6.40, 0.0),   // Super 35
     float4(23.50, 15.60, 3.76, 0.0),   // APS-C
     float4(17.30, 13.00, 3.30, 0.0),   // Micro Four Thirds
@@ -335,14 +328,14 @@ static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
     7,    // Sigma Foveon Triplet 40/3.5: uncoated character for the look, a pairing rather than a fact
     7,    // Bolex D16    Triplet 40/3.5: the D16 is C-mount standard (PL and EF are separate mounts), so its
           //              glass is C-mount-era 16 mm, which is exactly the Cooke-Triplet era
-    10,   // Sony VX1000  Camcorder 4.4/1.6: the zoom it is bolted to, not a full-frame wide
-    9,    // Pixel 9      Phone 6.9/1.7: its own optic, on its own gate
+    10,   // Sony VX1000  Camcorder 5.9/1.6: the zoom it is bolted to, not a full-frame wide
+    9,    // Pixel 9      Phone 7.1/1.68: its own optic, on its own gate
     2     // Sony FX3     Summilux 35/1.4: the run-and-gun fast prime
 };
 
 static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 {
-    float4(50.0, 2.8, 1.4, 0.50),   // Manual
+    float4(50.0, 2.8, 1.4, 0.35),   // Manual: the slider defaults, so the two encodings agree
     float4(58.0, 2.0, 2.0, 0.73),   // Helios 44-2 58/2      double-Gauss, 8 straight blades
     float4(35.0, 1.4, 1.4, 0.55),   // Summilux-M 35/1.4     short flange, heavy off-axis clipping
     float4(58.0, 1.2, 1.2, 0.85),   // Noct-Nikkor 58/1.2    wide-open barrel bite, coma-corrected field
@@ -351,8 +344,8 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
     float4(85.0, 1.2, 1.2, 1.00),   // RF 85/1.2             the other traced corner
     float4(40.0, 3.5, 3.5, 0.45),   // Cooke Triplet 40/3.5  three elements, strong field curvature
     float4(18.0, 3.5, 3.5, 0.40),   // Wide zoom, short end
-    // Three lenses the fixed-lens bodies need. A 24 mm-equivalent phone optic on a 9.79 x 7.37 gate is 6.9 mm,
-    // not a 35 mm prime squeezed onto it; a 1995 camcorder's zoom starts at 4.4 mm; and a cine body wants a cine
+    // Three lenses the fixed-lens bodies need. A 25 mm-equivalent phone optic on the 9.79 x 7.37 gate is 7.1 mm,
+    // not a 35 mm prime squeezed onto it; a 1995 camcorder's zoom starts at 5.9 mm; and a cine body wants a cine
     // prime, not a stills Planar. Figures are class-typical [EMPIRICAL], like every other row here.
     float4( 7.1, 1.68, 1.68, 0.70), // Phone 7.1/1.68     no iris, so it is always wide open: heavy cat's eye
     float4( 5.9, 1.6, 1.6, 0.55),   // Camcorder 5.9/1.6  a 10x video zoom at its wide end, 3-CCD era
@@ -361,7 +354,7 @@ static const float4 HC_PROFILE_A[HC_PROFILE_ROWS] =
 
 static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
 {
-    float4(0.35,  6.0, 0.00, 0.35), // Manual
+    float4(0.45,  9.0, 0.35, 0.35), // Manual: the slider defaults
     float4(0.35,  8.0, 0.00, 0.35), // eight straight blades: the octagonal opening the 44-2 is named for
     float4(0.45,  9.0, 0.25, 0.35), // rounded, clips from mid-field
     float4(0.30,  7.0, 0.00, 0.35), // seven straight blades, early clip
@@ -376,24 +369,27 @@ static const float4 HC_PROFILE_B[HC_PROFILE_ROWS] =
     float4(0.30,  9.0, 0.60, 0.34)  // cine prime: nine blades, rounded - FD Times on the Ultra Primes
 };
 
-// exit pupil factor, soap-bubble rim, hot center, ring. The exit pupil is what sets the natural cos^4 falloff:
-// a symmetric double-Gauss sits close to the image plane and loses corners fast, a retrofocus wide-angle holds
-// its pupil far out and loses little. The apodization is each design's spherical-aberration signature - a fast
-// vintage prime has a bright rim wide open, a well-corrected modern one is flat with a trace of ring.
+// exit pupil factor, soap-bubble rim, hot center, ring. The factor is focal length over exit-pupil distance, the
+// direction the vignette multiplies the field angle by: below 1 the pupil sits farther out and the natural cos^4
+// falloff flattens, above 1 it steepens. So a retrofocus wide-angle is the flat row and a compact Triplet the
+// steep one. Class-typical [EMPIRICAL], ordered by the glass; the wide rows are set to the corner loss published
+// tests show (a real 18 mm loses 1.3-1.8 EV at 16:9, and the 0.65 row is at the low end before the barrel term).
+// The apodization is each design's spherical-aberration signature: a fast vintage prime has a bright rim wide
+// open, a well-corrected modern one is flat with a trace of ring.
 static const float4 HC_PROFILE_C[HC_PROFILE_ROWS] =
 {
-    float4(1.00, 0.00, 0.00, 0.00), // Manual
-    float4(0.90, 0.15, 0.00, 0.00), // Helios 44-2      symmetric, corners fall away early
-    float4(0.95, 0.10, 0.00, 0.05), // Summilux 35      aspheric, mild rim, hint of ring
+    float4(1.00, 0.10, 0.00, 0.00), // Manual: the slider defaults
+    float4(1.10, 0.15, 0.00, 0.00), // Helios 44-2      symmetric, corners fall away early
+    float4(1.05, 0.10, 0.00, 0.05), // Summilux 35      aspheric, mild rim, hint of ring
     float4(1.00, 0.25, 0.10, 0.00), // Noct 58          undercorrected wide open
     float4(1.00, 0.15, 0.00, 0.00), // Planar 50        classic Gauss rim
-    float4(1.05, 0.05, 0.00, 0.10), // RF 50/1.2L       corrected, ring from the molded asphere
-    float4(1.10, 0.05, 0.00, 0.00), // RF 85/1.2        corrected, pupil held well out
-    float4(0.80, 0.20, 0.15, 0.00), // Cooke Triplet    compact, close pupil, steep falloff
-    float4(1.15, 0.10, 0.00, 0.00), // Wide zoom 18     retrofocus, flattest falloff here
-    float4(1.20, 0.00, 0.05, 0.00), // phone: short and retrofocus, flattest falloff in the table
-    float4(1.15, 0.00, 0.10, 0.00), // camcorder: simple zoom, a little hot centre
-    float4(1.10, 0.05, 0.00, 0.00)  // cine prime: a Distagon, so retrofocus and the pupil sits well out
+    float4(0.95, 0.05, 0.00, 0.10), // RF 50/1.2L       corrected, pupil a little farther out than the Gauss rows
+    float4(0.90, 0.05, 0.00, 0.00), // RF 85/1.2        corrected, pupil held well out
+    float4(1.25, 0.20, 0.15, 0.00), // Cooke Triplet    compact, close pupil, steep falloff
+    float4(0.65, 0.10, 0.00, 0.00), // Wide zoom 18     retrofocus, pupil far out, so the corner holds
+    float4(0.60, 0.00, 0.05, 0.00), // phone: short and retrofocus, flattest falloff in the table
+    float4(0.70, 0.00, 0.10, 0.00), // camcorder: short video zoom, strongly retrofocus, a little hot center
+    float4(0.80, 0.05, 0.00, 0.00)  // cine prime: a Distagon, so retrofocus and the pupil sits well out
 };
 
 /*==============================================================================
@@ -417,23 +413,24 @@ storage2D stHC_PupilFieldState { Texture = HC_PupilFieldState; };
 int ResolvedLens()
 {
     // 0 Manual, 1 From Camera, then one item per lens row - so thirteen items for twelve rows.
-    int item = clamp(LensPreset, 0, HC_PROFILE_ROWS);
-    int p    = (item == 0) ? 0 : HC_LENS_ROW_FROM_ITEM(item);
+    const int item = clamp(LensPreset, 0, HC_PROFILE_ROWS);
+
+    // Manual's -1 falls back to row 0, which is the row the sliders answer for. One return, so the D3D compiler
+    // cannot see a path without a value (it warns X4000 on the two-return form).
+    int row = clamp(HC_LENS_ROW_FROM_ITEM(item), 0, HC_PROFILE_ROWS - 1);
 
     if (item == HC_LENS_FROM_CAMERA)
     {
-        // Manual leaves the camera with no body, so it resolves to the manual lens rather than to nothing.
-        int body = CameraModel - 1;
-        p = (body < 0) ? 0 : HC_BODY_LENS[clamp(body, 0, HC_CAM_PROFILE_COUNT - 1)];
+        // Camera Model 0 is Manual, which has no body: bundle row 0 is the manual lens.
+        const int body = clamp(CameraModel - 1, 0, HC_CAM_PROFILE_COUNT - 1);
+        row = clamp(HC_BODY_LENS[body], 0, HC_PROFILE_ROWS - 1);
     }
 
-    return clamp(p, 0, HC_PROFILE_ROWS - 1);
+    return row;
 }
 
-// The aperture the preset or the sliders resolve to, *without* reading HC_CameraState. Publish writes that
-// texture, so a resolver that read it would hash the previous frame's values - which is exactly how switching
-// Lens Preset used to leave HC_PupilField on the old geometry: the raw sliders never moved, so the signature
-// never changed and the bake early-outed.
+// The aperture the preset or the sliders resolve to, *without* reading HC_CameraState: Publish writes that
+// texture, so a resolver that read it would hash the previous frame's values and the field would key on them.
 ApertureState ResolveAperture()
 {
     ApertureState s;
@@ -518,7 +515,7 @@ float BakeDirt(float2 d, float pupilSize)
     // the wavelength), a clean-ish lens with visible specks sits at 0.05-0.5 %, and the filthiest real glass at
     // about 5 %. 0.146 puts full strength on that 5 %, so the slider spans clean to filthy instead of running
     // three orders past anything a camera can see.
-    #define DIRT_PUPIL_DEPTH 0.146
+    const float DIRT_PUPIL_DEPTH = 0.146;
 
     // The map is a transmission now, so gain pushes the defects deeper instead of washing them out: 1 is the bake as
     // generated, and everything above starts from a clean field and drives only the dirty texels toward black.
@@ -570,16 +567,16 @@ void BakeFieldLowCS(uint3 tid : SV_DispatchThreadID)
     if (!FieldNeeded() || tid.x >= HC_PUPIL_LOW || tid.y >= HC_PUPIL_LOW)
         return;
 
-    const uint step = HC_PUPIL_SIZE / HC_PUPIL_LOW;
-    int2 base = int2(tid.xy) * (int)step;
+    const int step = HC_PUPIL_SIZE / HC_PUPIL_LOW;
+    const int2 base = int2(tid.xy) * step;
     float2 acc = 0.0;
 
     [unroll]
-    for (uint y = 0; y < step; ++y)
+    for (int y = 0; y < step; ++y)
     {
         [unroll]
-        for (uint x = 0; x < step; ++x)
-            acc += tex2Dfetch(stHC_PupilField, base + int2((int)x, (int)y)).xy;
+        for (int x = 0; x < step; ++x)
+            acc += tex2Dfetch(stHC_PupilField, base + int2(x, y)).xy;
     }
 
     tex2Dstore(stHC_PupilFieldLow, int2(tid.xy), float4(acc / (float)(step * step), 0.0, 0.0));
@@ -618,6 +615,13 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     float catEye          = preset ? a.w : CatEye;
     float catEyeStart     = preset ? b.x : CatEyeStart;
 
+    // The barrel clips hardest at the lens's own widest stop, so the fitted cat eye is scaled by the fraction of the
+    // maximum pupil *area* in use: (max aperture / aperture)^2 is exactly 1 wide open and falls as the iris closes.
+    // Capped at 1, so an aperture set below the lens's maximum cannot clip harder than the lens does wide open. A
+    // named preset is always published at its own wide-open stop, so this only moves Manual.
+    float catEyeScale = min(maxAperture / max(fNumber, 1.0), 1.0);
+    catEyeScale *= catEyeScale;
+
     // The aperture block comes from the same resolver the field signature hashes, so the two cannot disagree
     // about what the current lens is.
     ApertureState ap = ResolveAperture();
@@ -644,7 +648,7 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
         return float4(focalMm, max(fNumber, 1.0), max(maxAperture, 0.95), exitPupilFactor);
 
     if (i == HC_CAM_T_PUPIL)
-        return float4(saturate(catEye), min(catEyeStart, 0.89),
+        return float4(saturate(catEye * catEyeScale), min(catEyeStart, 0.89),
                       clamp(sides, 3.0, 32.0), saturate(curvature));
 
     if (i == HC_CAM_T_APOD)
@@ -668,9 +672,14 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
             // The body publishes its own index, and HC_CAM_GATE is one row per body - gate width, gate height,
             // pitch. What it is *not* is the sensor's photosite count: HC Digital Sensor takes that from its own
             // HC_CAM_MP row, so the lens geometry and the pixel grid are separate figures that cannot be derived
-            // from each other and cannot disagree. With no sensor running the index reads -1 and the clamp below takes
-            // the Neutral full-frame row, so this degrades to the old default rather than to a stale body's gate.
-            const int body = clamp((int)(HC_SensorBodyIndex() + 0.5), 0, HC_CAM_PROFILE_COUNT - 1);
+            // from each other and cannot disagree. With no sensor running, or one whose Camera Preset is Manual,
+            // the index reads -1 and this panel's own body is the next best answer; with Manual here too the clamp
+            // still lands on Neutral's full frame.
+            int body = (int)HC_SensorBodyIndex();
+            if (body < 0)
+                body = CameraModel - 1;
+            body = clamp(body, 0, HC_CAM_PROFILE_COUNT - 1);
+
             gate = HC_CAM_GATE[body];
         }
         else

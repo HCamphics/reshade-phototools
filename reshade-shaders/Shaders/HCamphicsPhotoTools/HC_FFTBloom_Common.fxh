@@ -13,32 +13,41 @@
         HC_FFTBloom.fx           PSF read from a DDS kernel in Textures/Kernels
         HC_FFTBloom_Aperture.fx  PSF baked on the GPU from the aperture controls
 
-    Pipeline, 17 passes
+    Pipeline
 
         once per kernel change
         BakeAperture  pupil and dust -> PSF field             (KERNEL_MODE 1 only)
-        DustSum       normalize the dust map
+        DustSum       mean fraction of the pupil the dust blocks
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
         WingSum       mean of the finished PSF, for the dust wing
         BakeWing      dust-scatter wing, as a share of that mean
-        BakeCommit    energy and phase normalization, store the signature
+        BakeCommit    store the signature that gates the chain
         KernelFFTX/Y  transform the kernel
-        KernelCommit  energy, peak and its signature, read from the DC bin
+        KernelCommit  energy, peak and the signature, read from the DC bin
 
         every frame
         ImageFFTX     rows -> spectrum; red and green share one complex transform
         ImageFFTY     columns -> spectrum
         IFFTX         multiply by the kernel spectrum, inverse rows
         IFFTY         inverse columns
+        Glare0-3      veiling-glare pyramid, every frame while Veiling Glare > 0
         Composite     add the glow to the frame, lens dirt, tonemap
+
+    HC_FFTBloom_Aperture.fx dispatches 20 passes (19 compute and the composite); HC_FFTBloom.fx dispatches
+    12 (11 compute and the composite).
 
     The bake passes only do work when a kernel control changes: they compare a hash of those controls
     against the stored signature and return. A pass list is fixed at load time, so they still dispatch.
 
-    Blend Mode decides how the glow meets the scene. Additive is the physical one, since scattered light
-    adds to the image; Lerp is Unreal's artistic composite, where Intensity mixes scene into glow. Beam
-    Emphasis is artistic, not optical; the rest of the aperture group is aperture geometry.
+    Blend Mode decides how the glow meets the scene. The convolution input is PrefilterLinear, a bright pass:
+    with the default threshold the glow is only the light above it. Mode 0, Scatter, accounts for that and is
+    the conserving one: the glow is the spread of the prefiltered scene P, so it adds the spread and takes P
+    back out. h*P = P on a flat field, so a flat frame is unchanged at any Threshold, and at Threshold -1
+    (P == S) it is exactly (1-t)*S + t*(h*S). Additive adds the glow without attenuating the core, which
+    inflates the frame by t*(mean of the glow); Screen is a display formula, not light transport. Scatter is
+    the default, and a stored mode 3 (the removed lerp) falls to it. Beam Emphasis is artistic, not optical;
+    the rest of the aperture group is aperture geometry.
 
     Limits
         - Runs on the tonemapped LDR frame, so clipped highlights have already lost their headroom.
@@ -102,11 +111,9 @@
 
 #define FFT_THREADS   (FFT_SIZE / 2)
 
-// The blue-noise caching in ImageFFTXCS keeps two texels live across loop iterations, which only holds while
-// there are exactly two iterations per lane. A different dispatch width would silently corrupt the spectrum.
-#if FFT_THREADS != (FFT_SIZE / 2)
-    #error "FFT_THREADS must stay FFT_SIZE / 2 (the fused FFT caches two butterflies per lane)"
-#endif
+// The fused row pass caches the two blue samples of its row in registers, so the caching assumes exactly two
+// iterations per lane - which FFT_THREADS = FFT_SIZE / 2 gives for every allowed FFT_SIZE. A different dispatch
+// width would silently corrupt the spectrum, so the two are defined together and never overridden apart.
 
 #define DUST_SUM_THREADS 256
 #define RCP_FFT_SIZE  (1.0 / FFT_SIZE)
@@ -232,14 +239,14 @@ uniform float BloomIntensity <
     ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Intensity";
-    ui_tooltip = "Overall strength of the glow.";
+    ui_tooltip = "Overall strength of the glow; with Scatter, the fraction of light moved into it.";
 > = 0.5;
 
 uniform float Threshold <
     ui_type = "drag"; ui_min = -1.0; ui_max = 5.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Threshold";
-    ui_tooltip = "How bright a pixel must be to glow. -1 makes everything glow, which is Unreal's default.";
+    ui_tooltip = "How bright a pixel must be to glow. -1 disables the threshold, so the whole frame glows; Scatter then becomes the exact physical mix. Raise it to keep the glow on lights.";
 > = 0.85;
 
 uniform float SoftKnee <
@@ -253,16 +260,16 @@ uniform float HighlightShoulder <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.9; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Highlight Shoulder";
-    ui_tooltip = "Reduces how much a pure white glows compared to a brighter source. 0 is off; 0.2 to 0.5 suits SDR games.";
+    ui_tooltip = "Tames how hard a clipped highlight blooms by compressing the brightest input. 0 is off; 0.2 to 0.5 suits SDR games.";
 > = 0.0;
 
 uniform int BlendMode <
     ui_type = "combo";
-    ui_items = "Lerp (energy conserving)\0Additive\0Screen (display only)\0";
+    ui_items = "Scatter (conserving)\0Additive\0Screen (clamped)\0";
     ui_category = "Bloom";
     ui_label = "Blend Mode";
-    ui_tooltip = "How the glow is added to the frame. Lerp is what a lens does and conserves light; Additive is punchier; Screen is clamped.";
-> = 1;
+    ui_tooltip = "Scatter is the physical default: it adds the glow and takes its source back out, so a flat frame is unchanged; Additive adds the glow on top; Screen is a display formula.";
+> = 0;
 
 uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -334,17 +341,24 @@ uniform int KernelFile <
 
 uniform float ApertureCatEyeAngle <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0;
-    ui_category = "Aperture";
+    ui_category = "Kernel";
     ui_label = "Cat Eye Angle";
     ui_tooltip = "Which way the cat-eye shape points. One shape serves the whole frame, so it cannot follow the frame angle.";
 > = 0.0;
 
 uniform float ApertureDispersion <
     ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.005;
-    ui_category = "Aperture";
+    ui_category = "Kernel";
     ui_label = "Dispersion";
     ui_tooltip = "Splits the pupil by color so rays fan into a rainbow. 0 is none; 0.1 to 0.2 is visible.";
 > = 0.12;
+
+uniform float ApertureBeamGain <
+    ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
+    ui_category = "Kernel";
+    ui_label = "Beam Emphasis";
+    ui_tooltip = "Lifts the diffraction rays out of the black. Scaled by how far the lens is stopped down: nothing at f/4, full by f/16, because they do not exist wide open.";
+> = 2.0;
 
 uniform float DustSize <
     ui_type = "drag"; ui_min = 2.0; ui_max = 100.0; ui_step = 1.0;
@@ -353,12 +367,15 @@ uniform float DustSize <
     ui_tooltip = "How big the dust grains are, in microns. Coarse grit throws a tight bright ring; fine dust spreads a wide faint haze. 30 suits normal lens dust.";
 > = 30.0;
 
-uniform float ApertureBeamGain <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
-    ui_category = "Aperture";
-    ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. Scaled by how far the lens is stopped down: nothing at f/4, full by f/16, because they do not exist wide open.";
-> = 2.0;
+// Lens Dirt, Dust Gain and Dust Tiling publish from HC_CameraLink.fx now: they are baked into the shared
+// pupil field, so the same specks dim the PSF, the bokeh and the ghosts. Only the scatter of the blocked
+// light is a bloom post-process, so only that stays here.
+uniform float LensDirtScatter <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Lens Dirt";
+    ui_label = "Dust Scatter";
+    ui_tooltip = "Turns the light that dust blocks into a faint haze and wide halo instead of only dimming. 0 is off.";
+> = 0.0;
 #endif
 
 uniform float3 BloomTint <
@@ -378,26 +395,21 @@ uniform float KernelDehaze <
     ui_tooltip = "Artistic. Deepens the glow shape's midtones per channel, so color survives. 0 is off.";
 > = 0.0;
 
+// Item 6 is the bake spectrum and exists only in the aperture mode; offering it in the kernel mode painted the
+// frame black, because a DDS kernel has no bake to show.
 #if KERNEL_MODE == 1
-
-// Lens Dirt, Dust Gain and Dust Tiling publish from HC_CameraLink.fx now: they are baked into the shared
-// pupil field, so the same specks dim the PSF, the bokeh and the ghosts. Only the scatter of the blocked
-// light is a bloom post-process, so only that stays here.
-uniform float LensDirtScatter <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Lens Dirt";
-    ui_label = "Dust Scatter";
-    ui_tooltip = "Turns the light that dust blocks into a faint haze and wide halo instead of only dimming. 0 is off.";
-> = 0.0;
+    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0Bake Spectrum\0"
+#else
+    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0"
 #endif
 
 uniform int DebugView <
     ui_type = "combo";
-    ui_items = "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0Bake Spectrum\0";
+    ui_items = DEBUG_VIEW_ITEMS;
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "3 shows the pupil and the glow shape side by side. Leave at Final Composite for normal play.";
+    ui_tooltip = "Pupil + Kernel shows the glow shape; the other views show the bloom, its input, the spectrum and the bake. Leave at Final Composite.";
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -498,10 +510,13 @@ sampler sBloomKernel7 { Texture = TexBloomKernel7; AddressU = WRAP; AddressV = W
 #endif
 
 #if KERNEL_MODE == 1
-texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
+// One complex pair per texel and nothing read from .zw, so the bake uses the two-channel format the kernel's B
+// spectrum already uses: half the VRAM and half the bytes per bake pass, and a float4 store into RG is accepted.
+texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT_B; };
 
 texture TexAperture  { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
-texture TexPupil     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RGBA16F; };
+// Two scalars only - the geometric mask and the dust - so RG16F rather than four channels holding one number.
+texture TexPupil     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG16F; };
 texture TexBakeState { Width = 1; Height = 1; Format = R32F; };
 
 sampler sBakeState { Texture = TexBakeState; };
@@ -565,13 +580,6 @@ storage2D stPupil       { Texture = TexPupil; };
 storage2D stBakeState   { Texture = TexBakeState; };
 #endif
 
-#if KERNEL_MODE == 1
-
-// The dust map and its sampler moved to HC_CameraLink.fx: dirt is baked into the shared pupil field, so this
-// effect reads it from there and no longer loads the texture itself.
-
-#endif
-
 /*==============================================================================
     Helpers
 ==============================================================================*/
@@ -620,11 +628,6 @@ float Luminance(float3 c)
 // The exact sRGB piecewise curve, not pow(x, 2.2): the two differ by several percent below 0.04, and the
 // depth of field, the vignette and the flare all use this one, so stacking them has to agree near black.
 // The curve itself lives in HC_Color.fxh now, with the rest of the transfer helpers.
-float3 LinearToSRGB(float3 c)
-{
-    return HCColor_LinearToSRGB(c);
-}
-
 float3 SRGBToLinear(float3 c)
 {
     return HCColor_SRGBToLinear(c);
@@ -755,11 +758,13 @@ float BakeSignature()
     // statistic reads the geometric mask rather than dividing it back out of the attenuated one.
     // 3.1: the diffraction-ray lift is scaled by how far the lens is stopped down.
     // 3.2: the dust wing is the Fraunhofer lobe of the dust size, normalised to carry half the blocked light.
-    #define BAKE_SIGNATURE_VERSION 3.2
+    // 3.3: the apodization block and the two lens terms the dust wing needs joined the key.
+    #define BAKE_SIGNATURE_VERSION 3.3
 
-    // The pupil's own controls are hashed by the link, which bakes them into HC_PupilField once; reading that
-    // hash means this re-bakes exactly when the pupil or the dust changed, without repeating the list. The
-    // cat's eye is not in the field - it stores rn, the clip is applied here - so it stays.
+    // The link's field signature covers the pupil's shape and the dust, because it bakes those into
+    // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the wing
+    // radius scales with the focal length and the gate width, so those six values have to be hashed here.
+    // The cat's eye is not in the field either - it stores rn, the clip is applied here - so it stays.
     float s = 0.5;
     s = HashStep(s, BAKE_SIGNATURE_VERSION);
     s = HashStep(s, HCCam_FieldSignature());
@@ -768,6 +773,12 @@ float BakeSignature()
     s = HashStep(s, ApertureDispersion / 0.5);
     s = HashStep(s, ApertureBeamGain / 8.0);
     s = HashStep(s, HCCam_FNumber() / 32.0);   // the ray gain is scaled by it, so the bake follows the iris
+    s = HashStep(s, HCCam_Softness());         // apodization, applied to rn by the bake rather than the field
+    s = HashStep(s, HCCam_Rim());
+    s = HashStep(s, HCCam_Center());
+    s = HashStep(s, HCCam_Ring());
+    s = HashStep(s, HCCam_FocalMm() / 300.0);  // the dust wing's radius is f * theta1 / gate
+    s = HashStep(s, HCCam_GateW() / 60.0);
 
     s = HashStep(s, LensDirtScatter);
     s = HashStep(s, DustSize / 100.0);
@@ -1298,12 +1309,12 @@ void KernelFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
 }
 
 #if KERNEL_MODE == 1
-[shader("compute")]
+
 /*==============================================================================
     Aperture bake
 ==============================================================================*/
 
-
+[shader("compute")]
 void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BakeNeeded() || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
@@ -1316,8 +1327,8 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     ApertureState pupil = LoadAperture();
     float catEye = HCCam_CatEye();
 
-    // Dirt is inside the mask already - it comes from the shared field, which the link bakes - so this is only
-    // for the alpha channel, where the veiling wing reads how much light the dust blocked.
+    // Dirt is inside the mask already - it comes from the shared field, which the link bakes - so it is stored
+    // beside the bare geometric mask, where the veiling wing reads how much light the dust blocked.
     float dirt = PupilDirt(d);
 
     float2 o = RCP_BAKE_SIZE * 0.25;
@@ -1335,10 +1346,9 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
 
     tex2Dstore(stBakeA, p, float4(m, 0.0, 0.0, 0.0));
 
-    // b is the geometric mask on its own - the pupil's shape with no dirt in it. DustSumCS divides by
-    // the dirt to recover this, which is impossible exactly where the dust is opaque, and opaque
-    // specks are the dirt that blocks the most light. a stays the dust itself.
-    tex2Dstore(stPupil, p, float4(m, m, geom, dirt));
+    // x is the geometric mask on its own, y the dust: DustSumCS needs the pupil's shape without the dirt in it,
+    // and the light that dirt blocks separately, because that light has to reappear as the veiling wing.
+    tex2Dstore(stPupil, p, float4(geom, dirt, 0.0, 0.0));
 }
 
 // One reduction for every bake statistic. Both callers dispatch a single group, so the sum lands on
@@ -1385,15 +1395,15 @@ void DustSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     for (uint i = tid; i < count; i += DUST_SUM_THREADS)
     {
         int2   p   = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
-        float4 pup = tex2Dfetch(stPupil, p);                  // b = geometric mask, a = dirt
+        float4 pup = tex2Dfetch(stPupil, p);                  // x = geometric mask, y = dirt
 
         // The mask straight out of the bake, not divided back out of the attenuated mask. The
         // division was impossible where the dust is opaque - an opaque speck and the outside of the
         // pupil both read zero - and a speck is exactly the dust that blocks the most light, so the
         // figure that sizes the veiling wing ignored all of it.
-        float mask = saturate(pup.b);
+        float mask = saturate(pup.x);
 
-        blocked += (1.0 - pup.a) * mask;
+        blocked += (1.0 - pup.y) * mask;
         weight  += mask;
     }
 
@@ -1433,7 +1443,7 @@ void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     for (uint i = tid; i < count; i += DUST_SUM_THREADS)
     {
         int2  p = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
-        float2 v = tex2Dfetch(stAperture, p).rg;              // SPEC_FMT is RG at the lower quality
+        float2 v = tex2Dfetch(stAperture, p).rg;              // the red and green spectra, as complex pairs
         sum += 0.5 * (v.x + v.y);
     }
 
@@ -1464,11 +1474,13 @@ void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     float  blocked = saturate(stat.x);
     float  meanPsf = max(stat.z, 1e-8);
 
-    // First zero of the lobe, as a fraction of the frame: sin(theta1) = 1.22 lambda / D, the image displacement is
-    // f * theta1, and the gate is 36 mm wide. Resolution drops out of it, because the grid and the radius both
-    // scale with the buffer. 30 um behind a 50 mm lands at 0.031 of a frame, i.e. 60 px at 1080p.
+    // First zero of the lobe: sin(theta1) = 1.22 lambda / D, the image displacement is f * theta1, and the gate is
+    // whatever the link publishes - the same dust covers a larger fraction of a crop sensor. That displacement is
+    // a fraction of the frame width, and ContentSize().x is the fraction of the grid the frame occupies, so the
+    // product is in the grid units dC uses. Resolution drops out either way: the grid and the radius both scale
+    // with the buffer, so 30 um behind a 50 mm on full frame is 0.031 of a frame, i.e. 60 px at 1080p.
     float theta1 = 1.22 * 0.00055 / (max(DustSize, 2.0) * 0.001);
-    float r1     = max(HCCam_FocalMm() * theta1 / 36.0, 2.0 * RCP_BAKE_SIZE);
+    float r1     = max(HCCam_FocalMm() * theta1 / HCCam_GateW() * ContentSize().x, 2.0 * RCP_BAKE_SIZE);
 
     // sigma = 0.53 r1 puts 84 % of a Gaussian's energy inside that first ring, which is what the Airy core holds.
     // The amplitude is exact rather than tuned: the 2D sum of exp(-r^2 / 2 sigma^2) over the grid is
@@ -1597,12 +1609,11 @@ void BakeCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
 }
 #endif
 
-[shader("compute")]
 /*==============================================================================
-    Image fft
+    Kernel commit
 ==============================================================================*/
 
-
+[shader("compute")]
 void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     // Energy, peak, and the signature - all from texels nothing here writes.
@@ -1641,6 +1652,10 @@ bool BloomNeeded()
     // quadrants reading whatever was in the buffers when the chain last ran.
     return BloomIntensity > 0.0 || DebugView == 1 || DebugView == 4 || DebugView == 5;
 }
+
+/*==============================================================================
+    Image fft
+==============================================================================*/
 
 void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
@@ -1850,13 +1865,15 @@ float3 BloomAt(float2 gridUV)
     return tex2D(sImageA, gridUV).xyz;
 }
 
-float3 BloomAtFiltered(float2 gridUV)
+// Four box taps at half a source texel: a plain 2x reduction, so level i is twice the width of level i-1.
+// The veil this effect should add after any front glass has already scattered one of its own: a diffusion filter and the
+// lens's own glare are the same kind of light, so leaving both at full strength reads as two fogs. The diffraction core
+// and the ghost chain are untouched - this only backs off the far wing. See HCFilterVeil in HC_Camera.fxh.
+float VeilWithGlass()
 {
-
-    return BloomAt(gridUV);
+    return VeilingGlare * lerp(1.0, 0.35, saturate(HCFilterVeil() * 2.0));
 }
 
-// Four box taps at half a source texel: a plain 2x reduction, so level i is twice the width of level i-1.
 float3 GlareBox(sampler src, float2 uv, float2 texel)
 {
     return 0.25 * (tex2Dlod(src, float4(uv + float2(-0.5, -0.5) * texel, 0.0, 0.0)).rgb
@@ -1947,7 +1964,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         // Glare does not need the bloom's chain, so it still applies here. The scene is linear and the
         // swapchain is not, which this path used to forget.
         if (VeilingGlare > 0.0)
-            scene += GlareTint * (GlareAt(uv) * VeilingGlare);
+            scene += GlareTint * (GlareAt(uv) * VeilWithGlass());
 
         o = float4(LinearToDisplay(scene), 1.0);
         return;
@@ -1955,24 +1972,29 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 
     float2 gridUV = ScreenToGrid(uv);
 
-    float3 bloom = BloomAtFiltered(gridUV);
+    float3 bloom = BloomAt(gridUV);
     bloom *= BloomTint;
 
     float3 outc;
 
-    if (BlendMode == 0 || BlendMode > 2)
-        outc = lerp(scene, bloom, saturate(BloomIntensity));
+    // Mode 0 is the default and the physical one; an out-of-range value - a preset that stored the removed mode 3 -
+    // lands here rather than on a lerp that no longer exists.
+    if (BlendMode <= 0 || BlendMode > 2)
+    {
+        // Conserving scatter: the glow is the PSF spread of the *prefiltered* scene P (the threshold, shoulder and
+        // boost are applied before the FFT), so the light this pixel put into the spread is P, not the raw scene.
+        // Add the spread and take P back out - a flat field has h*P = P, so it is unchanged at any Threshold, and at
+        // Threshold -1 (P == S) this is exactly (1-t)*S + t*(h*S), the physical mix. Subtracting `scene` instead is
+        // the old lerp, which dims everything below the threshold by (1-t).
+        float3 src = PrefilterLinear(scene, uv) * BloomTint;
+        outc = scene + saturate(BloomIntensity) * (bloom - src);
+    }
     else if (BlendMode == 1)
         outc = scene + bloom * BloomIntensity;
     else if (BlendMode == 2)
         // Clamped on both sides: this is a display formula, and in linear light a scene above 1.0 would make
         // (1 - scene) negative and *subtract* the glow from the brightest objects.
         outc = 1.0 - (1.0 - saturate(scene)) * (1.0 - saturate(bloom * BloomIntensity));
-    else
-        // A fourth mode, "Physical Scatter", used to live here and evaluated to scene + a * (bloom - scene) - which is
-        // the lerp above. A control that does what another control does is a bug report waiting to happen, so it is gone
-        // and a preset that stored 3 keeps the behaviour it had.
-        outc = lerp(scene, bloom, saturate(BloomIntensity));
 
     if (DebugView == 1)
     {
@@ -2009,11 +2031,10 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         }
         else
         {
-            // The bake stores the per-channel aperture mask, so dispersion shows up here as color. The
-            // blue channel is the bare geometric mask now, so it has to be attenuated for display the
-            // way red and green already are.
+            // The pupil is a scalar mask, not a per-channel bake: dispersion is a frequency-domain step in
+            // BakePSFCS, so it cannot show up here as color. The view is the mask, faded where dirt blocks it.
             float4 pup = tex2Dlod(sPupil, float4(k, 0.0, 0.0));
-            v = saturate(float3(pup.r, pup.g, pup.b * pup.a));
+            v = saturate(float3(pup.x, pup.x, pup.x) * pup.y);
         }
 #else
         // A DDS kernel has no pupil: full PSF on the left, its core at 2x on the right.
@@ -2037,18 +2058,15 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         float  m0 = max(length(a0.xy) + length(a0.zw) + length(b0.xy), 1e-20);
         outc = saturate(log(1.0 + 200.0 * (m / m0)) / log(201.0)).xxx;
     }
+#if KERNEL_MODE == 1
     else if (DebugView == 6)
     {
-#if KERNEL_MODE == 1
-
         float2 uv8 = frac(uv + 0.5);
         float4 s8  = tex2Dlod(sBakeSpec, float4(uv8, 0.0, 0.0));
         float  m8  = length(s8.xy) + length(s8.zw);
         outc = saturate(log(1.0 + 200.0 * m8) / log(201.0)).xxx;
-#else
-        outc = float3(0.0, 0.0, 0.0);
-#endif
     }
+#endif
     else if (DebugView == 5)
     {
 
@@ -2089,7 +2107,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     // Veiling glare is light the lens scattered, not part of the glow, so it does not belong in the
     // Blend Mode choice - added in linear light, after the blend, and never over a debug view.
     if (VeilingGlare > 0.0 && DebugView == 0)
-        outc += GlareTint * (GlareAt(uv) * VeilingGlare);
+        outc += GlareTint * (GlareAt(uv) * VeilWithGlass());
 
     outc = max(outc, 0.0);
     outc = LinearToDisplay(outc);
@@ -2101,27 +2119,18 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     #define TECHNIQUE_NAME  HC_FFTBloom_Aperture
     #define TECHNIQUE_LABEL "HC FFT Bloom - Procedural Aperture"
     #define TECHNIQUE_TIP \
-        "Unreal-style FFT convolution bloom driven by an analytic aperture.\n" \
-        "\n" \
-        "The PSF (blade shape, curvature, ring, dispersion, dust) is baked on\n" \
-        "the GPU once per settings change, then the frame is convolved with it\n" \
-        "in the frequency domain, so cost is independent of kernel size.\n" \
-        "Threshold -1 = physically based (everything blooms).\n" \
-        "\n" \
-        "Debug view 3 shows the pupil and kernel, 4 the image spectrum, 6 the bake."
+        "Bloom whose glow shape is baked from the aperture in HC Camera Link,\n" \
+        "so blades, dust and cat-eye reach it. Cost does not grow with the glow size.\n" \
+        "Threshold -1 makes everything glow.\n" \
+        "Debug view 3 shows the pupil and glow shape."
 #else
     #define TECHNIQUE_NAME  HC_FFTBloom
     #define TECHNIQUE_LABEL "HC FFT Convolution Bloom - Kernel Texture"
     #define TECHNIQUE_TIP \
-        "Unreal-style FFT convolution bloom with a kernel texture.\n" \
-        "\n" \
-        "Convolves the frame with the PSF selected in 'Kernel File'\n" \
-        "(reshade-shaders/Textures/Kernels) in the frequency domain, giving\n" \
-        "arbitrary bloom shapes (starbursts, diffusion) at a cost independent\n" \
-        "of kernel size. Threshold -1 = physically based (everything blooms).\n" \
-        "\n" \
-        "Debug views 3 and 5 check the kernel and the padding.\n" \
-        "For a fully procedural PSF enable HC_FFTBloom_Aperture instead."
+        "Bloom whose glow shape comes from the kernel texture in Textures/Kernels.\n" \
+        "Cost does not grow with the glow size. Threshold -1 makes everything glow.\n" \
+        "Debug views 3 and 5 check kernel and padding.\n" \
+        "For a procedural shape use HC FFT Bloom - Procedural Aperture."
 #endif
 
 /*==============================================================================

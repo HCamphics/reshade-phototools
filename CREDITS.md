@@ -11,6 +11,7 @@ are provenance for the claims below, not files you can open in a clone.
 | Potmesil & Chakravarty, *Synthetic Image Generation with a Lens and Aperture Camera Model* (1981) | the layered near/far model this follows |
 | Sheng et al., *Dr.Bokeh* (arXiv 2308.08843) | colour bleeding and partial occlusion at boundaries |
 | AMD FidelityFX DoF 1.1 | half-res gather, CoC dilation, bilateral down/upsampling |
+| Blender EEVEE, `dof_gather_lib.glsl` (GPL - read, never copied) | near/far accumulators and the bokeh lookup |
 | Unreal, Cinematic Depth of Field | near/far split, dilated CoC, the `Occlusion` idea behind `Halo Spread` |
 | Abadie, *A Life of a Bokeh* (SIGGRAPH 2018) | UE4 DiaphragmDOF, and what a real aperture does at the frame edge |
 | Kleber Garcia, *Circular Separable DoF*, with Niemitalo's notes | the separable family and why a hard disc does not suit it |
@@ -46,19 +47,18 @@ are provenance for the claims below, not files you can open in a clone.
 | reference | what it gave |
 |---|---|
 | Beer-Lambert absorption, `T = exp2(-density * eps)` per channel | the ND half: dyes differ, so a filter's cast grows with density |
-| the diffusion families (Pro-Mist, Black Pro-Mist, Glimmerglass, Black Diffusion FX) as their makers and the cinematography literature describe them | four modes, including the halation ordering working cinematographers give. Follows the descriptions, not a measurement of any one filter |
+| the diffusion families (Pro-Mist, Black Pro-Mist, Glimmerglass, Black Diffusion FX) as their makers and the cinematography literature describe them | four modes, ordered as working cinematographers describe them. Follows the descriptions, not a measurement of any one filter |
 | near-infrared contamination in ND glass | IR leaks past ~700 nm and dominates once the visible signal is cut by 64x - which is why the IRND flag belongs to the preset, not the scene |
 | Malus's law and the variable-ND cross | the azimuth term behind the four-lobed X. Not a full polarization renderer |
 
 The absorption coefficients are illustrative values chosen to reproduce the described behaviour; a real filter is a
 measured spectral curve, and two samples of one model differ.
 
-## Coating, halation, vignetting
+## Coating and vignetting
 
 | reference | what it gave |
 |---|---|
 | Fresnel reflectance per air-glass surface, quarter-wave coating | ~4% reflected uncoated, ~1.5% single MgF2, ~0.2% modern - the basis of `HC_LensCoating`, and why a single coat reflects amber-magenta |
-| film halation as described in cinematography literature | light past the emulsion reflecting off the base; wide, red-orange, a separate effect from the bloom. Sensor-stack halation is the same shape at a smaller radius |
 | the cos^4 chief-ray law | the corner of a 50 mm loses 0.5 EV, an 85 mm 0.18 EV - correct, and invisible, hence the second term |
 | optical (barrel) vignetting | an oblique bundle is cut by barrel length, so a fast prime loses 1.5-2.5 EV wide open and clears as it stops down. Modelled on the aperture; the focal-length dependence is held constant, which is the simplification |
 | - | **not modelled:** sensor micro-lens / chief-ray-angle falloff. No published curve per sensor to drive it |
@@ -127,7 +127,6 @@ development notes rather than averaged.
 | Jim Kasson's OLPF measurements | a 24 MP stack splits the beam 0.5-0.71 px, i.e. 29-57 % of the contrast at Nyquist. The `Anti-alias` default is 0.35 |
 | Dr Hubert Nasse (Zeiss) on bokeh and spherical aberration | the sign convention and the edge-to-centre behaviour of a bokeh disc, and that the shape factor falls as `1/N^2` with aperture |
 | ITU-R BT.2408 | graphics white at 203 cd/m2 - considered and declined, because seven of the effect's eight call sites already meant 100 and moving them would shift every preset |
-| Kodak Vision3 5219 and CineStill 800T documentation | the remjet backing and what stripping it does: a tight red rim plus a wide spill, which is the two-lobe halation |
 | Panavision C-Series and Cooke Anamorphic /i SF notes | that the horizontal streak is a front-anamorphot signature, which is why `Streak` defaults to zero on a prime |
 | Malus's law through crossed polarisers | the signed quadrupole a variable ND shows, and its growth with the angle of incidence - corners measured at -0.63 / +0.51 EV for a 50 mm at 6 stops |
 

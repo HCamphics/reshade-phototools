@@ -130,6 +130,40 @@ bool HCBloomTwice(int own)
     return peer.y > 0.5 && age == 0u;
 }
 
+// What glass HC Lens Filters has fitted, so the glow effects can stop double-counting a veil the front glass already put
+// in the frame. Same contract as the two bloom slots above: declared once here, a masked frame stamp, and a reader that
+// reports "no glass" rather than a stale value. It is a texture and not a uniform on purpose - Performance Mode bakes
+// uniforms into constants per effect, so a uniform could never carry another effect's state.
+//
+//   texel 0   ndStops   scatterAmount   veilWeight   stamp
+//   texel 1   gndStops  spotStops       glassType    diffusion mode
+//
+texture HC_FilterState { Width = 2; Height = 1; Format = RGBA32F; };
+
+sampler sHC_FilterState
+{
+    Texture   = HC_FilterState;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = POINT;
+    MinFilter = POINT;
+    MipFilter = POINT;
+};
+
+#define HC_FILTER_STAMP_MASK 0xFFFFu
+
+// Far-field veil the front glass is already adding, or 0 when it is not running. One frame of slack, like the sensor's
+// body: Camera Link and the sensor both run after the lens filters in the recommended order.
+float HCFilterVeil()
+{
+    const float4 s = tex2Dfetch(sHC_FilterState, int2(0, 0));
+
+    const uint stamp = (uint)max(s.w, 0.0);
+    const uint age   = (HC_FRAMECOUNT - stamp) & HC_FILTER_STAMP_MASK;
+
+    return (age <= 1u) ? saturate(s.z) : 0.0;
+}
+
 // The body HC Digital Sensor is rendering, or -1 when it is not rendering one.
 //
 // The published value is the body row plus one, so an unwritten texel - (0, 0, 0, 0) - means "no sensor", not "body
@@ -188,7 +222,7 @@ float HC_SensorBodyIndex()
 #define HC_CAM_DEF_RING          0.0
 #define HC_CAM_DEF_SIZE          0.35
 // The body an unlinked suite renders as: Neutral, the reference row, which is what HC Digital Sensor's own
-// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no colour.
+// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no color.
 #define HC_CAM_DEF_BODY          0.0
 
 // One texel, by index. The +0.5 is the texel center: sampling exactly on a boundary with POINT
@@ -206,7 +240,7 @@ bool HCCam_Linked()
     float4 head = HCCam_Texel(HC_CAM_T_HEAD);
 
     return head.x == HC_CAM_MAGIC
-        && head.y >= HC_CAM_VERSION
+        && head.y == HC_CAM_VERSION
         && ((HC_FRAMECOUNT - (uint)head.z) & HC_CAM_STAMP_MASK) <= 1u;
 }
 
@@ -469,7 +503,7 @@ sampler sWarning
     MinFilter   = LINEAR;
     MipFilter   = POINT;
     // The art is a hard-edged grayscale icon, so a gamma decode would bend its anti-aliased edges and the mask
-    // below reads it as coverage rather than as a colour.
+    // below reads it as coverage rather than as a color.
     SRGBTexture = FALSE;
 };
 

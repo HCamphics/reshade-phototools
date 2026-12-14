@@ -17,13 +17,13 @@
 
     Pipeline, quarter resolution unless noted:
 
-        FlareBright    threshold and halve the scene
+        FlareBright    threshold and quarter the scene
         FlareStreakH   separable horizontal pass, per-channel length
         FlareStreakV   three taps, so the line has thickness
         FlareGhost     six scaled, mirrored, aperture-shaped samples
         FlareComposite full: add both to the frame
 
-    Needs no depth and no other effect. The back buffer is assumed to be sRGB-encoded, as in the vignette.
+    Needs no depth and no other effect.
 
     Author:  HCamphics
     Repo:    https://github.com/HCamphics/reshade-phototools
@@ -34,7 +34,6 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
-#include "HC_Lens.fxh"
 #include "HC_Color.fxh"
 
 #define FLARE_W ((BUFFER_WIDTH  + 3) / 4)
@@ -42,11 +41,11 @@
 #define RCP_FLARE_W (1.0 / (float)FLARE_W)
 #define RCP_FLARE_H (1.0 / (float)FLARE_H)
 
-// Taps each way for the streak, and how far apart they sit. Twelve taps of four pixels reach 48 px each way -
-// 96 px, about 5% of a 1920-wide frame, not "the whole frame width" as this comment used to claim.
+// Taps each way for the streak, and the floor on their spacing: STREAK_STEP is a minimum, not the step, because a
+// long streak spreads the taps out to cover its kernel.
 //
 // The step and the profile's length both scale with the frame height, so a bar covers the same fraction of the
-// picture at 1080p and at 4K. The step used to be raw pixels, which halved the bar's relative width on a 4K render.
+// picture at 1080p and at 4K.
 #define STREAK_TAPS 12
 #define STREAK_STEP 4.0
 #define STREAK_RES  (BUFFER_HEIGHT / 1080.0)
@@ -69,7 +68,7 @@ uniform float Streak <
     ui_type = "drag"; ui_min = 0.0; ui_max = 3.0; ui_step = 0.01;
     ui_category = "Flare";
     ui_label = "Streak";
-    ui_tooltip = "The horizontal anamorphic band. 0 is off, and 0 is the default: the streak is a signature of anamorphic optics, so a 50 mm at f/2.8 shows none. Raise it to put the lens on an anamorphic body.";
+    ui_tooltip = "Horizontal anamorphic band. 0 is off and is the default, because a 50 mm at f/2.8 shows none. Raise it to put the lens on an anamorphic body.";
 > = 0.0;
 
 uniform float StreakLength <
@@ -144,11 +143,8 @@ uniform int DebugView <
     Helpers and resources
 ==============================================================================*/
 
-// Same two curves as the vignette: exact standards, and each effect compiles on its own.
-// ReShade reports the buffer's encoding: 1 sRGB, 2 scRGB (linear), 3 HDR10 (ST.2084 in Rec.2020). Running the sRGB
-// curves on a PQ frame bends the transfer and flattens the highlights the flare is made of. The three cases come
-// from HC_Color.fxh: this file had the macros for them and never used them, which is how a PQ frame ended up
-// decoded with the sRGB curve anyway.
+// The buffer's encoding is decoded once, in HC_Color.fxh. Running the sRGB curves on a PQ frame bends the
+// transfer and flattens the highlights the flare is made of.
 
 // The bright pass: linear scene scaled by how far it sits above the threshold, so color survives and only
 // the light itself flares.
@@ -200,7 +196,7 @@ static const float2 GHOST_DISK[8] =
 ==============================================================================*/
 
 // The iris is what makes these artifacts, so both scale with the aperture the link publishes. Referenced to
-// f/2.8, the stock value, so an unlinked lens renders exactly what it did before.
+// f/2.8, which is what an unlinked suite falls back to.
 float FlareApertureGain()
 {
     return clamp(HCCam_FNumber() / 2.8, 0.25, 4.0);
@@ -209,8 +205,8 @@ float FlareApertureGain()
 [shader("compute")]
 void FlareBrightCS(uint3 tid : SV_DispatchThreadID)
 {
-    // The early-out stays, but not in front of the debug view: Bright Pass has to keep showing what the threshold
-    // let through, and returning here left it displaying whatever the last active frame wrote.
+    // Not in front of the debug view: Bright Pass has to keep showing what the threshold let through, and
+    // returning here would leave it showing whatever the last frame with a flare on wrote.
     if (Streak <= 0.0 && Ghosts <= 0.0 && DebugView != 3)
         return;
     if (tid.x >= FLARE_W || tid.y >= FLARE_H)
@@ -243,12 +239,14 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     float  L  = max(StreakLength, 0.004) * 120.0 * FlareApertureGain() * STREAK_RES;
     float3 Lc = L * float3(1.0, 1.0 + 0.18 * StreakDispersion, 1.0 + 0.42 * StreakDispersion);
 
-    // Direction slides the sampled window: 0.5 is symmetric, the ends are one-sided.
+    // Direction slides the sampled window and clips the far side, so the ends trail one way and 0.5 keeps both.
+    // The clip ramps over one tap so the dropped side fades rather than tearing.
     float bias = (StreakDirection - 0.5) * L;
+    float cut  = abs(2.0 * StreakDirection - 1.0);
+    float side = (StreakDirection < 0.5) ? -1.0 : 1.0;
 
-    // The taps have to cover the kernel: 2.5 sigma either side, never below the pixel stride, so a short streak
-    // looks and costs what it did and a long one is actually long. A fixed 48 px stair put every tap inside the
-    // first 0.8 sigma of a 60 px kernel, which read as a stub at every setting.
+    // The taps have to cover the kernel: 2.5 half-widths (L) either side, never tighter than STREAK_STEP, so a
+    // short streak stays cheap and a long one is actually long.
     float  stride = max(2.5 * L / (float)STREAK_TAPS, STREAK_STEP * STREAK_RES);
 
     float3 sum  = 0.0;
@@ -258,14 +256,16 @@ void FlareStreakHCS(uint3 tid : SV_DispatchThreadID)
     for (int i = -STREAK_TAPS; i <= STREAK_TAPS; ++i)
     {
         float  d   = (float)i * stride;
-        float  sx  = uv.x + (d + bias) * BUFFER_RCP_WIDTH;
+        float  x   = d + bias;
+        float  sx  = uv.x + x * BUFFER_RCP_WIDTH;
         float2 suv = float2(saturate(sx), uv.y);
         float3 s   = tex2Dlod(sFlareBright, float4(suv, 0.0, 0.0)).rgb;
 
         // A tap that leaves the frame fades over the outer 2.5% instead of piling onto the border texel,
         // which is what drew a bright line down the edge of the frame.
         float  edge = saturate((0.5 - abs(sx - 0.5)) * 40.0);
-        float3 w    = rcp(1.0 + (d * d) * rcp(Lc * Lc)) * edge;
+        float  win  = 1.0 - cut * (1.0 - smoothstep(-0.5 * stride, 0.5 * stride, x * side));
+        float3 w    = rcp(1.0 + (d * d) * rcp(Lc * Lc)) * edge * win;
         sum  += s * w;
         wsum += w;
     }
@@ -313,18 +313,16 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     ApertureState pupil = LoadAperture();
 
     // The blob's shape in screen space: a circle needs x divided by the aspect ratio, and an anamorphic lens stretches
-    // it vertically. The stop magnifies the pupil's image, so the aperture gain scales the blob - it used to scale the
-    // ghost's *position*, which meant turning the ring slid the ghosts across the frame.
+    // it vertically. The stop magnifies the pupil's image, so the aperture gain scales the blob.
     const float2 blobShape = float2(1.0 / ReShade::AspectRatio, max(HCCam_Anamorphic(), 1e-3))
                            * (GHOST_BLOB / FlareApertureGain());
 
     // Glass disperses a magnification, so the three channels see three slightly different ghosts, which fringes a real
-    // ghost's rim. Applied to the whole offset: scaling only the distance from the frame center left a centred light's
-    // ghost perfectly neutral.
+    // ghost's rim. Applied to the whole offset, so a centred light's ghost fringes too.
     const float3 dispersion = float3(0.97, 1.0, 1.03);
 
-    // Element spacing sets where a ghost lands, so raising Ghost Scale pushes it further out. Dividing by the control
-    // pulled them inward as it was raised - the opposite of what the tooltip promised.
+    // Element spacing sets where a ghost lands: GHOST_SCALE is a divisor, so raising Ghost Scale pushes a ghost
+    // further out.
     const int ghosts = clamp(GhostCount, 1, GHOST_COUNT_MAX);
 
     [loop]
@@ -352,8 +350,8 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
             wsum += ap;
         }
 
-        // Later elements reflect less, and sit further out where the frame edge cuts them. The count is the loop bound
-        // now, so a two-ghost flare costs two ghosts' work instead of six.
+        // Later elements reflect less, and sit further out where the frame edge cuts them. The count is the loop
+        // bound, so a two-ghost flare costs two ghosts' work.
         const float weight = 1.0 / (1.0 + 0.6 * (float)k);
         sum += blob / max(wsum, 1e-6) * (weight * saturate(1.0 - 0.5 * dot(d0, d0)));
     }
@@ -361,11 +359,10 @@ void FlareGhostCS(uint3 tid : SV_DispatchThreadID)
     tex2Dstore(stGhosts, int2(tid.xy), float4(sum, 1.0));
 }
 
-float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+float4 FlareCompositeInner(float2 uv : TEXCOORD0)
 {
-    float3 scene  = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
-    float3 streak = tex2Dlod(sStreakV, float4(uv, 0.0, 0.0)).rgb;
-    float3 ghosts = tex2Dlod(sGhosts,  float4(uv, 0.0, 0.0)).rgb;
+    float3 streak = (Streak > 0.0) ? tex2Dlod(sStreakV, float4(uv, 0.0, 0.0)).rgb : 0.0;
+    float3 ghosts = (Ghosts > 0.0) ? tex2Dlod(sGhosts,  float4(uv, 0.0, 0.0)).rgb : 0.0;
 
     float3 outc;
 
@@ -378,7 +375,8 @@ float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : S
     else if (Streak <= 0.0 && Ghosts <= 0.0)
         return tex2D(ReShade::BackBuffer, uv);          // nothing to add: hand the frame back untouched
     else
-        outc = scene + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts);
+        outc = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb)
+             + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts);
 
     return float4(HCColor_LinearToBuffer(outc), 1.0);
 }
@@ -387,9 +385,11 @@ float4 FlareCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : S
     Technique
 ==============================================================================*/
 
+// SV_Position is not read but must stay first: the input registers are assigned by declaration
+// order, and a lone TEXCOORD0 binds to the unwritten position slot, so uv would read (0, 0).
 float4 FlareCompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    return HCWarn(FlareCompositeInner(vpos, uv), uv);
+    return HCWarn(FlareCompositeInner(uv), uv);
 }
 
 technique HC_LensFlare <
@@ -403,4 +403,3 @@ technique HC_LensFlare <
     pass FlareGhost     { ComputeShader = FlareGhostCS<8, 8, 1>;   DispatchSizeX = (FLARE_W + 7) / 8; DispatchSizeY = (FLARE_H + 7) / 8; DispatchSizeZ = 1; }
     pass FlareComposite { VertexShader = PostProcessVS; PixelShader = FlareCompositePS; }
 }
-

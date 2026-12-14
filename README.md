@@ -35,9 +35,9 @@ kindest of regards to them.
 
 ## Planned
 
-- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB or HDR10 buffer is each
-  handled in its own encoding. Two gaps remain: Rec.2020 primaries are still fed through Rec.709 matrices under
-  PQ, and there is no HLG path. Both want tuning on an actual HDR display, which needs the hardware first.
+- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB, HDR10 or HLG buffer is each
+  handled in its own encoding. One gap remains: Rec.2020 primaries are still fed through Rec.709 matrices under
+  PQ. It wants tuning on an actual HDR display, which needs the hardware first.
 - **A finished add-on helper.** `addon/` exists and drives a set of lens controls; user-made lens presets are still
   to do.
 
@@ -56,7 +56,6 @@ kindest of regards to them.
 | `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
 | `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
-| `HC_Halation.fx` | the warm glow of light bouncing back through the film base (not digital camera) | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
 | `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
@@ -92,14 +91,16 @@ other effects no longer have those controls.
 - **Put `HC Camera Link` above the other HC effects.**
 - **`Camera Model` carries the whole camera.** Pick a body and it brings its colour, its tone, its sensor figures
   and the glass that body is sold with - one control, not a body combo in one shader and a lens combo in another.
-  Manual leaves everything to the sliders below it.
+  Manual leaves everything to the sliders below it, and naming a body in HC Digital Sensor's own combo overrides it
+  for that shader.
 - **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
   glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
   The twelve lenses include the fixed ones the bodies are bolted to: `Phone 7.1` for the Pixel (its real 7.1 mm
   f/1.68 optic, with no iris), `Camcorder 5.9` for the VX1000's 10x zoom, and `Cine 32` for the cinema bodies, so
   a phone is not wearing a full-frame prime.
-- **`Camera Preset` in HC Digital Sensor is the fallback, not the override.** With a link running, the camera
-  model owns the body - that combo is what a suite with no `HC Camera Link` renders as.
+- **`Camera Preset` in HC Digital Sensor overrides the camera model.** It defaults to *From Camera Link*, so a
+  suite that never touches it still has one control owning the whole camera - and if you do pick a body there, that
+  body wins over the link. *Manual* is the sliders, with no body at all.
 - **`Sensor Gate` in the link is the size of the sensor**, and by default it is *From Sensor Body*: the gate comes
   from the body the camera model selects, so a Super35 camera crops and falls off like one without you matching two
   controls by hand. Pick one of the fixed sizes to override it. The sensor itself takes nothing from that rectangle -
@@ -109,11 +110,12 @@ other effects no longer have those controls.
 Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about
 the shot: `Follow Lens Preset` in the chromatic aberration, `Coating Era` in the lens coating (*From Lens Preset*),
 and `Anamorphic` and `Longitudinal CA` in the depth of field. With the lens preset on Manual - which is what
-Neutral bundles - or with no link at all, all four fall back to their sliders.
+Neutral bundles - or with no link at all, the three sliders fall back to their values and Coating Era falls back
+to Modern Nano, the reference coating.
 
 ## Requirements
 
-- ReShade 6.8 or newer.
+- ReShade 6.8 or newer (6.9.0 tested).
 - Any API with compute shader support: D3D11, D3D12, Vulkan, OpenGL 4.3+.
 - D3D9 and D3D10 are not supported - they have no compute shaders.
 
@@ -147,4 +149,3 @@ generated code.
 ## Credits
 
 Every reference this project used is listed in [CREDITS.md](CREDITS.md).
-

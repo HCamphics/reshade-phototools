@@ -1,35 +1,29 @@
 /*==============================================================================
 
-    HC Chromatic Aberration - the two kinds, which are not the same thing.
+    HC Chromatic Aberration - the two fringes the depth of field cannot make.
 
-    Lateral. Magnification varies with wavelength, so the three channels land at slightly different
-    distances from the optical axis. Zero on axis, grows with field radius, and does not care about depth
-    or aperture: 0.5 px at the corner on a Helios, 1.3 on a Rokkor 58/1.4. One radial scale per channel with
-    green anchored, and the slider is in *pixels at the frame corner* so a published measurement can be
-    typed straight in.
+    Lateral is a radial scale per channel: green anchored, zero on axis, and independent of depth and
+    aperture. Blue moves against red at half the displacement, which is what fast glass measures (0.4 to
+    0.6), and the slider is red's displacement in pixels at the frame corner, so a published per-channel
+    measurement can be typed in. No channel gain is applied - a flat frame stays flat - so the scale is a
+    look, not a photometry change.
 
-    Longitudinal. Focus distance varies with wavelength: red and blue cannot be in focus at the same plane
-    as green, so they fringe on either side of it - magenta in front, green behind, nothing at the plane -
-    and it fades fast as the iris closes (1.4 to f/4 is most of it).
+    Longitudinal puts red and blue together against green - the depth of field's (-1, 1, -1) grouping - as
+    a displacement rather than a per-channel blur. That is magenta on one side of the focus plane, green on
+    the other, nothing at the plane, and it fades as the iris closes (1.4 to f/4 is most of it). The color
+    is the part the DoF's own blur cannot make on a sharp edge, which is why there are two modes:
 
-    The depth of field already does longitudinal, correctly, inside its own blur: its per-channel disc
-    radii are driven by the signed CoC, so blurred pixels fringe and in-focus ones do not. That leaves
-    exactly one case for this effect, and it is the one the DoF cannot produce: an edge that is *sharp but
-    fringed*, which is what fast primes look like wide open (spherochromatism). Which is why there are two
-    LoCA modes:
-
-        Sharp edges   a fringe on near-plane contrast only, fading out as the CoC grows, so it hands over
-                      to the depth of field instead of doubling it
-        Depth aware   the same radial machinery driven by the signed CoC instead, for running this effect
-                      on its own. Magenta in front, green behind, and by construction zero at the plane -
-                      but it is the same phenomenon the DoF models, so do not enable both.
+        Sharp edges   edge contrast drives it, and it fades as (1 - |CoC|/2) so the depth of field takes over
+                      from 2 px of blur. Magenta on both sides of the edge: the gradient always points at
+                      the bright side, so the pair cannot show its green half here - only in the depth mode
+        Depth aware   the signed CoC drives it instead, so it needs no DoF and swaps magenta for green
+                      across the focus plane
 
     Pipeline:
         CAColor   full   three channel samples, plus four luma taps in the edge mode
 
-    Needs depth only for the LoCA fades; lateral works with no depth at all. Order in the preset does not
-    matter beyond running it after the effects that produce the image (depth of field, bloom).
-
+    Depth is read only for the longitudinal fades. Run it after whatever produced the image (depth of field,
+    bloom); order in the preset does not matter beyond that.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see in the repository root.
@@ -38,13 +32,19 @@
 
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
+#include "HC_Color.fxh"
 #include "HC_Camera.fxh"
 #include "HC_Lens.fxh"
 
-// Pixels of fringe at LoCA = 1 for a full-contrast edge. The offsets are clamped to a couple of pixels
-// whatever this says, because a badly-scaled fringe is worse than none.
+// Scales the luma gradient into pixels: a full-contrast SDR edge at LoCA = 1 yields 1.5 px, clamped to
+// LOCA_MAX_PX because a badly-scaled fringe is worse than none.
 static const float LOCA_EDGE_PX = 3.0;
 static const float LOCA_MAX_PX  = 2.5;
+
+// Blue's share of the lateral displacement. Measured fast glass puts blue at 0.4 to 0.6 of red, not the
+// mirror this used to assume; one constant, no control. The axial pair has no per-channel measurement, so
+// it keeps the depth of field's 1:1 grouping.
+static const float LOCA_BLUE_RATIO = 0.5;
 
 // LoCA is a wide-open phenomenon; by f/4 there is almost nothing left to see.
 static const float LOCA_REF_FNUMBER = 1.4;
@@ -71,7 +71,7 @@ uniform float LateralCA <
     ui_type = "drag"; ui_min = -2.5; ui_max = 2.5; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
     ui_label = "Lateral CA";
-    ui_tooltip = "Color fringing toward the frame corners, in pixels: about 0.5 for a Helios, 1.3 for a Rokkor 58. Negative flips it.";
+    ui_tooltip = "Red's displacement at the frame corner, in pixels: about 0.5 for a Helios, 1.3 for a Rokkor 58. Blue moves the other way at half that. Negative flips it.";
 > = 0.25;
 
 uniform float LateralFalloff <
@@ -85,7 +85,7 @@ uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal CA";
-    ui_tooltip = "The one kind of fringing depth of field cannot make: a sharp edge that splits magenta and green.";
+    ui_tooltip = "Sharp edges reads as a magenta band on a hard edge; Depth aware swaps that for green across the focus plane. 0 is off, and it fades as the iris closes.";
 > = 0.20;
 
 uniform int LoCAMode <
@@ -93,7 +93,7 @@ uniform int LoCAMode <
     ui_items = "Sharp edges\0Depth aware\0";
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal Mode";
-    ui_tooltip = "Sharp Edges hands over to the depth of field as blur grows; Depth Aware works without it.";
+    ui_tooltip = "On sharp edges the fringe is gone by 2 px of blur, where the depth of field takes over; Depth aware drives it from the signed focus blur instead and needs no DoF.";
 > = 0;
 
 uniform int LoCATint <
@@ -101,7 +101,7 @@ uniform int LoCATint <
     ui_items = "Magenta / green\0Yellow / green\0";
     ui_category = "Chromatic Aberration";
     ui_label = "Longitudinal Tint";
-    ui_tooltip = "Yellow instead of green on one side, as the SLRmagic 50/0.95 does.";
+    ui_tooltip = "Keeps the fringe yellow instead of magenta by moving green with red, as the SLRmagic 50/0.95 does.";
 > = 0;
 
 
@@ -113,10 +113,10 @@ uniform bool FollowLens <
 
 uniform float FocusDistance <
     ui_type = "drag"; ui_min = 0.05; ui_max = 100.0; ui_step = 0.01;
-    ui_category = "Lens";
+    ui_category = "Chromatic Aberration - Advanced";
     ui_category_closed = true;
     ui_label = "Focus Distance";
-    ui_tooltip = "Must match the depth of field. Only the Longitudinal modes read it.";
+    ui_tooltip = "Must match the depth of field, in its depth units. Only the Longitudinal modes read it.";
 > = 2.0;
 
 // The focal length and the aperture come from HC_CameraLink.fx through HC_Camera.fxh. Focus stays here:
@@ -125,11 +125,11 @@ uniform float FocusDistance <
 
 uniform int DebugView <
     ui_type = "combo";
-    ui_items = "Final\0Lateral only\0LoCA only\0Shift Map\0";
+    ui_items = "Final\0Lateral only\0Longitudinal only\0Shift Map\0";
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Lateral and Longitudinal isolate one kind of fringing; Shift Map shows how far pixels moved.";
+    ui_tooltip = "Lateral and Longitudinal isolate one kind of fringing; Shift Map shows the largest channel displacement.";
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -153,14 +153,11 @@ float CARadiusNorm(float2 uv)
 }
 
 // The fringe test compares neighbouring luminances, and doing that on encoded values weights shadows far too
-// heavily: a dark step reads as high contrast when it is not. Convert first, with the same piecewise curve
-// the vignette, the depth of field and the flare use, so stacked effects agree near black.
+// heavily: a dark step reads as high contrast when it is not. The pack's buffer curve decodes first, so an
+// HDR10 or HLG buffer is read as the light the edge actually has.
 float CALuma(float3 c)
 {
-    c = max(c, 0.0);
-    float3 lin = (c <= 0.04045) ? c * 0.07739938 : pow(mad(c, 0.94786733, 0.052132703), 2.4);
-
-    return dot(lin, float3(0.2126, 0.7152, 0.0722));
+    return dot(HCColor_BufferToLinear(c), float3(0.2126, 0.7152, 0.0722));
 }
 
 // The lens's own amounts when the link is publishing a lens preset, the sliders otherwise. Manual is a real
@@ -192,8 +189,7 @@ float CADepth(float2 uv)
     return ReShade::GetLinearizedDepth(uv) * RESHADE_DEPTH_LINEARIZATION_FAR_PLANE;
 }
 
-// Signed circle of confusion in pixels for a given linear depth, positive in front of the plane.
-// Takes the depth rather than a uv so a caller that already has it does not fetch and linearise it twice.
+// Signed CoC in pixels at a linear depth; the caller passes the depth so it is linearised once.
 float CACoC(float depth)
 {
     float S1 = max(FocusDistance, 1e-3);
@@ -224,37 +220,30 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
     // corner - so the fractional magnification is that divided by the corner's distance in pixels.
     float eLat = (DebugView == 2) ? 0.0 : CALateral() * CACornerFactor() * shape;
 
-    // Longitudinal, in the two modes described in the header. Nothing here runs when the control is off or
-    // when the debug view is isolating the other mechanism.
     float  eDepth  = 0.0;
     float2 gradOff = float2(0.0, 0.0);
+    float  loca    = CALongitudinal();
 
-    if (CALongitudinal() > 0.0 && DebugView != 1)
+    if (loca > 0.0 && DebugView != 1)
     {
-        // One depth fetch and one linearisation for both users below: the CoC is derived from this
-        // value rather than fetching the depth buffer a second time for the same pixel.
+        // One depth fetch and one linearisation for both users below.
         float depth = CADepth(uv);
 
         // Baked UI sits at a depth of about zero; fringing it is how a HUD ends up with colored text.
         if (depth > 5e-4)
         {
             float coc  = CACoC(depth);
-            float fade = CALongitudinal() * CAApertureFade();
+            float fade = loca * CAApertureFade();
 
             if (LoCAMode == 1)
             {
-                // Radial chroma scale from the signed CoC: red out in front of the plane, blue out behind
-                // it, nothing at the plane. Only visible where there is contrast, which is exactly right -
-                // a flat wall does not fringe.
-                // saturate(|coc| / 8) * sign(coc) is clamp(coc / 8, -1, 1): one clamp instead of abs,
-                // divide, saturate and sign. Bit-identical in float32 (verified over +/-500 and the ends).
+                // Radial scale from the signed CoC, red and blue together against green, so the pair swaps
+                // sides across the plane. 0.02 is 2% of the field radius once the CoC passes 8 px.
                 eDepth = fade * clamp(coc * 0.125, -1.0, 1.0) * 0.02;
             }
             else
             {
-                // Sharp-edge fringe, handing the phenomenon over to the depth of field as the blur grows:
-                // its own LoCA is proportional to the disc radius, so the two meet rather than add.
-                // 1 - saturate(x) is saturate(1 - x) for finite x: same value, one instruction fewer.
+                // The DoF's fringe grows with the disc radius, so this one fades out as it does and the two meet.
                 float hand = saturate(1.0 - abs(coc) / 2.0);
 
                 float lW = CALuma(tex2D(ReShade::BackBuffer, clamp(uv - float2(t.x, 0.0), inset, 1.0 - inset)).rgb);
@@ -262,30 +251,37 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
                 float lN = CALuma(tex2D(ReShade::BackBuffer, clamp(uv - float2(0.0, t.y), inset, 1.0 - inset)).rgb);
                 float lS = CALuma(tex2D(ReShade::BackBuffer, clamp(uv + float2(0.0, t.y), inset, 1.0 - inset)).rgb);
 
-                // Luma gradient per pixel. Red is pushed along it and blue against it, so one side of an
-                // edge gains both and reads magenta while the other loses both and reads green.
+                // Luma gradient per pixel. Red and blue follow it and green opposes it.
                 float2 grad = float2(lE - lW, lS - lN) * 0.5;
                 gradOff = grad * (LOCA_EDGE_PX * fade * hand) * t;
 
                 float len = length(gradOff / t);
-                // Above LOCA_MAX_PX the ratio is below 1, below it saturate clamps to 1: the same
-                // result as the ternary, without the branch (exact at len == LOCA_MAX_PX, both give 1).
+                // Clamp the offset's length to LOCA_MAX_PX, so a badly scaled fringe cannot smear further.
                 gradOff *= saturate(LOCA_MAX_PX / max(len, 1e-6));
             }
         }
     }
 
-    float2 uvR = 0.5 + d * (1.0 + eLat + eDepth) + gradOff;
-    float2 uvB = 0.5 + d * (1.0 - eLat - eDepth) - gradOff;
-    float2 uvG = uv;
+    // Per-channel scale and offset, so the channel grouping is one decision: green anchors the lateral split,
+    // and the longitudinal pair moves red and blue together against green (the DoF's (-1, 1, -1) grouping).
+    float  sR = 1.0 + eLat + eDepth;
+    float  sG = 1.0 - eDepth;
+    float  sB = 1.0 - eLat * LOCA_BLUE_RATIO + eDepth;
 
-    // The yellow tint lowers the blue push and gives green the rest, which turns red-plus-blue into
-    // red-plus-green on the bright side.
+    float2 offR =  gradOff;
+    float2 offG = -gradOff;
+    float2 offB =  gradOff;
+
+    // Yellow tint: keep 30% of the blue push and move green with red, so the magenta side reads yellow.
     if (LoCATint == 1)
     {
-        uvB = 0.5 + d * (1.0 - eLat - eDepth) - gradOff * 0.3;
-        uvG = uv + gradOff * 0.7;
+        offB = -gradOff * 0.3;
+        offG =  gradOff * 0.7;
     }
+
+    float2 uvR = 0.5 + d * sR + offR;
+    float2 uvG = 0.5 + d * sG + offG;
+    float2 uvB = 0.5 + d * sB + offB;
 
     if (DebugView == 3)
         return float4((length((uvR - uv) / t) / 4.0).xxx, 1.0);
@@ -312,9 +308,8 @@ float4 CAColor_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
 technique HC_ChromaticAberration <
     ui_label = "HC Chromatic Aberration";
-    ui_tooltip = "Colored fringing toward the frame corners, plus the purple and green fringe that depth of field cannot make.";
+    ui_tooltip = "Colored fringing toward the frame corners, plus the sharp-edge fringe that depth of field cannot make.";
 >
 {
     pass CAColor { VertexShader = PostProcessVS; PixelShader = CAColor_PS; }
 }
-

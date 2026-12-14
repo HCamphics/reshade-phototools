@@ -1,6 +1,155 @@
 # Changelog
 
+## 2026-12-13 - the longitudinal fringes are longitudinal
+
+`HC_ChromaticAberration.fx` moved red and blue *apart* in both `Longitudinal CA` modes, which is a lateral split:
+red on one side of a contrast edge and yellow on the other, and no magenta anywhere. The pair now moves together
+against green, the channel grouping the depth of field's per-channel discs use, so a hard edge reads as a magenta
+band across it and `Depth aware` swaps that band for green across the focus plane. `Lateral CA` also puts blue at
+half the red displacement now, because measured fast glass does (0.4-0.6 of red), and the slider is red's share of
+the corner. Separately, the edge test now decodes the buffer through `HCColor_BufferToLinear`, so an HDR10 or HLG
+buffer is read as the light it holds instead of as sRGB codes.
+
+### Check this first
+
+**Every preset with `Longitudinal CA` above 0 now fringes in a different color, and a preset that shows any lateral
+fringing has slightly less blue in it.** The default (`Longitudinal CA 0.20`, `Lateral CA 0.25`) is affected: an
+edge that used to read red on its dark side and yellow on its bright side reads a magenta band across the edge, and
+the lateral blue fringe is half as strong as it was, so the corner separation is 0.75x the old one at the same
+slider value. Nothing was renamed and no default moved, so saved presets still apply; the look is what changed.
+`Longitudinal Tint` keeps its yellow palette.
+
+## 2026-12-13 - audit round: the fixes that change a look
+
+The thirteen-effect audit fixed several things that were mathematically wrong rather than merely untidy. Read this
+before comparing screenshots.
+
+### Check this first
+
+- **Lens corner falloff changed.** HC Camera Link's exit-pupil column had its sign inverted against the vignette:
+  retrofocus lenses were darkening the corners more than the lens table said. Wide lenses are now flatter (Wide Zoom
+  18 at the 3:2 corner: -3.08 EV -> -1.37 EV; the phone preset no longer goes black), while a Cooke, a Helios and a
+  Summilux are slightly darker because their exit pupils really are further out. The same link row now also drives
+  the cat-eye through `Max Aperture`, so stopping down removes the cat eye instead of leaving it keyed to size; at
+  the default f/2.8 on an f/1.4 lens the corner cat eye drops to about a quarter of its old strength.
+- **Lens filters: 85B and 80A were swapped.** The item labelled "85B warms" rendered blue. The rows are swapped and
+  the labels now say `85B (warms)` / `80A (cools)`.
+- **Graduated ND orientation.** Rotation 0 now puts the dense half at the top, as the control and its comment always
+  said; previously it darkened the bottom, so a sky needed a 180 degree rotation to be held back.
+- **Coating Era** defaults to *From Lens Preset*. A linked vintage lens now renders its own era instead of Modern
+  Nano; an unlinked or Manual frame still resolves to Modern Nano.
+- **Auto Exposure and Digital Sensor on Manual.** The body index was truncated before the "-1 means Manual" test, so
+  a manual sensor body silently metered and rendered the Neutral row. Both now use the Manual sliders. If you rely
+  on the old fallback, set the body explicitly.
+- **AgX** was fed linear sRGB through Blender's Rec.2020 inset matrix; it now crosses primaries first, so saturated
+  colour matches Blender's AgX. The Tint control no longer adds or removes about 0.2 EV.
+- **FFT bloom's dust halo** was 1.67x too wide (a frame-fraction radius applied as a PSF-grid radius); it is now
+  gate- and focal-scaled, and a focal-length or mask-control change re-bakes instead of leaving a stale PSF.
+
+### The rest
+
+- HC Auto Exposure: HLG reads its real ceiling (3.77, not 3.92), PQ/HLG weights and dither; the highlight presets
+  keep their 0.163 EV meter bias at the cap.
+- HC Digital Sensor: buffer decode goes through `HCColor_BufferToLinear`, so HDR10 and HLG are decoded once.
+- HC Mastering: HDR10/HLG cross Rec.2020 at the grade edges (no more ICtCp double-cross); Show Clipping paints in
+  buffer units; the link banner is gone.
+- HC Lens Distortion: Auto-Zoom may crop below 1, so an anamorphic desqueeze of 0.5 no longer paints bars; the
+  corner takes the cylinder scale; Bypass also requires `Zoom Trim 1.0`; a negative radial scale is floored.
+- HC Lens Flare: disabled Streak/Ghosts debug views read black instead of a stale frame; Streak Direction is now
+  genuinely one-sided.
+- HC Lens Coating: the Contrast Loss view leaves through the buffer transfer (HDR10 reads nits, not codes).
+- HC Lens Vignette: channel debug views are encoded the same way as the final view.
+- HC Depth of Field: HLG buffers blend linearly; a Halo Spread above 1 reaches its value; half-resolution CoC taps
+  read the block's true four texels; the gather samples one colour level, so the quarter-res path that went black
+  under DXVK is gone.
+- HC FFT Bloom: the pupil bake is RG16F (saves 12.6 MB at 1024^2) with the mask and dust stored separately.
+- Removed the unused `Denoise3x3` helper and the unusable `HC_Denoise.fxh` convenience path.
+
+## 2026-12-13 - The bloom scatters like light
+
+`Blend Mode` now defaults to **Scatter (conserving)**, and the hidden lerp at mode 3 is gone. Scatter adds the glow
+and takes back the light that produced it, so a flat frame is unchanged at any `Threshold`; with `Threshold -1` it is
+exactly the physical mix of the scene with its point-spread function. The old default, `Additive`, put the glow on top
+without attenuating the core, which brightened every frame by the intensity.
+
+### Check this first
+
+**A frame with the bloom at its default now has a different glow.** The highlights lose the fraction of their light
+that moved into the glow instead of gaining it, so midtones and flat surfaces no longer lift, and a scene with a bright
+lamp shows the glow around it rather than on top of it. `Additive` and `Screen` are still selectable if you want the
+old look. A preset that stored `Blend Mode 3` (the removed lerp) now renders with Scatter.
+
+## 2026-12-13 - Halation is removed
+
+**`HC_Halation.fx` is gone.** It modelled light bouncing inside the film base (and, at a smaller radius, the sensor
+stack), which is a film-emulation effect rather than part of a digital camera. Nothing replaces it; a saved preset
+that enables the technique simply ignores the missing effect, and the recommended order is now twelve stages.
+
+## 2026-12-12 - the glass
+
+The lens filters were rebuilt against measurement instead of intuition. Six changes alter how an existing preset
+renders, so read the first list before loading an old one. Every number below is either arithmetic from the code, a
+sourced figure, or explicitly tagged `[ESTIMATE]`.
+
+### Check these first
+
+- **Neutral diffusion carries no tint any more.** Pro-Mist, Black Pro-Mist and Black Diffusion FX were scattering
+  through an amber veil; multi-wavelength bench data (468 / 550 / 650 nm) shows Black Pro-Mist scatter independent of
+  wavelength, because clear beads and carbon specks are macroscopic against the visible spectrum. A warm halo is now a
+  *mode* (`Warm Pro-Mist`), not a bias every neutral preset carried unseen. If your preset looked slightly golden, it
+  will look neutral now.
+- **The far field of the halo is back.** Four octaves reached 40 px, which at 1080p is only one degree - and the one
+  measured law for these filters (a `theta^-2.12` straylight fit over 4-30 degrees) says the tail keeps going. Eight taps on
+  the 1/40 level now put back the share the pyramid was truncating, weighted 1.06 by integration rather than by taste.
+  Highlights will look softer *around* the source and less like a hard-edged disc.
+- **The variable ND is a polariser projection now.** It was a symmetric quadrupole, which cannot produce the measured
+  behaviour: a crossed pair is a two-arm dark bowtie whose arm sits on the rotation axis below the zero crossing and
+  splits past it, reaching zero transmission near 24 degrees of angle of incidence at OD3. The model reproduces that
+  (22.0-23.4 degrees across substrate indices) and no longer caps out for lenses wider than 22.8 mm. `Cross Intensity`
+  means "how far the pair is crossed", so a wide-angle preset will show a stronger X than before at the same number.
+- **A variable-density leak no longer eats the frame.** The compensated infrared term was linear in stops and reached
+  roughly 100x scene luma at 10 stops; it is now a hot-mirror floor scaled by the compensation (`1/T.g`), which puts a
+  10-stop uncoated filter at a 0.15x red shadow floor instead of a saturated frame.
+- **New glass.** Graduated ND (soft / medium / hard, ramped in gate millimetres), a conversion-glass combo (85B, 80A,
+  #8 yellow, #11 green, #25 red, didymium) and a centre filter for ultra-wides. All three are zero-cost: they are
+  attenuations inside the tap the effect already made.
+- **Four new diffusion families.** Warm Pro-Mist, Soft/FX, Ultra Con and Black Glimmerglass, appended so no existing
+  preset's mode index moves.
+
+### Every value that moved
+
+| Where | Was | Now | Why |
+|---|---|---|---|
+| `DIFF_TINT_NEAR` / `DIFF_TINT_FAR`, neutral modes | `(1.018, 0.998, 0.968)` / `(1.053, 0.993, 0.914)` | **`(1,1,1)`** | 468-650 nm says the scatter is achromatic; the warm tail was an unverified fiction |
+| `DIFF_TINT_*`, Glimmerglass | warm pair | faint cool, `[ESTIMATE]` | surface-relief sparkle is the least evidenced family; its users describe a cool cast |
+| `DIFF_TRAIT`, Black Pro-Mist | `0.10 / 0.95 / 1.00` | **`0.15 / 0.45 / 0.90`** | the specks take half the tail, not seventeen times it; BPM itself follows the measured law |
+| Far tail | absent | eight taps, weight **1.06** | `0.5581 x 1.90`, from integrating `r^-2.12` over [40..400] against [2..40] px |
+| `ScatterField` normalisation | scalar denominator | **vector**, per channel | a tinted numerator over a scalar denominator pulled flat white 1.5 % yellow |
+| `IrLeak` | `(stops - IrStart) * 0.02`, `/max(T.g, 1e-3)` | **`saturate(stops - IrStart) * 1.5e-4`**, `/max(T.g, 1e-4)` | a hot-mirror floor is a property of the camera, not a ramp; bracket 5e-5 to 1e-3 `[ESTIMATE]` |
+| `CrossFactor` | `exp2(gate * 1.9 * (q^2 - 0.55) * off * widen)` | **`(sin delta - 1/2 sin^2 theta_mat * q)² / sin^2 delta`**, floored `2.5e-4` | `q` inside a shifted sinusoid is the projection; `q^2` is a symmetric cross |
+| `CrossFactor` onset | one stop | **two stops** | the tooltip promised two, and a crossed pair has no threshold |
+| `CrossFactor` cap | `widen <= 3` (bound at 22.8 mm) | gone | the projection approaches `1/(2n^2)` as the field widens and needs no clamp |
+| Soft/FX weights | `(0.80, 0.20, 0, 0)` | **`(0.55, 0.45, 0, 0)`** | a Softar is a 50/50 blend with a small blur, and the first pair was indistinguishable from Black Diffusion FX |
+| `DIFF_MODES` | 4 | **8** | four new families, appended |
+
+### New controls
+
+`Graduated ND`: density, edge (soft/medium/hard), rotation, position. `Conversion Glass`: one combo of six dyed
+filters. `Center ND`: density. The diffusion combo grows from four modes to eight.
+
+### Fixed
+
+- **The ND-cast preview duplicated the infrared law.** Sharing one helper now, so
+  the preview and the pass could drift; there is one `IrLeak()` now and both call it.
+- **`ChildUV` assumed the first octave was exactly half** while the divisor is a define. It derives from `SCR_DIV0`
+  now, behind an `#error`, so changing the divisor fails the build instead of misaligning the level.
+- **The cell integration's documentation described a shader that no longer existed** - a quarter/eighth/1/16 chain with
+  2x2 boxes and a 9-tap tent, where the code is 2/6/16/40 with a 5-tap binomial. Six comment blocks corrected, and the
+  grade ladder tagged `[ESTIMATE]` because no manufacturer publishes one.
+- **A dead test in the scatter gate**: `ScatterAmount() > 0.0` could never be false.
+
 ## 2026-12-09 - the optics audit
+
 
 A pass over every physical default, cross-checked against published lens tests and two independent literature
 reviews, plus a set of correctness fixes that came out of the same work. The short version: **several defaults
