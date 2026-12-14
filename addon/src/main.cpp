@@ -1212,9 +1212,26 @@ void end_section(bool tabs)
         ImGui::EndTabItem();
 }
 
-void draw_dirt(effect_runtime *runtime, bool tabs)
+// Sub-sections: a label and a rule inside a group, not a thirteenth collapsing header. `sub_section` always
+// answers true so a caller written for a collapsible block keeps its shape.
+bool sub_section(const char *name)
 {
-    if (!begin_section("Lens Dirt - Advanced", tabs, false))
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", name);
+    ImGui::Separator();
+    ImGui::PushItemWidth(content_width() * 0.58f);
+    return true;
+}
+
+void sub_end()
+{
+    ImGui::PopItemWidth();
+}
+
+
+void draw_dirt(effect_runtime *runtime)
+{
+    if (!sub_section("Lens Dirt - Advanced"))
         return;
 
     if (g.dirt.empty())
@@ -1266,7 +1283,7 @@ void draw_dirt(effect_runtime *runtime, bool tabs)
             text_wrapped(kNotice, "Every layer is at 0, so the preview is clean glass.");
     }
 
-    end_section(tabs);
+    sub_end();
 }
 
 
@@ -1727,9 +1744,9 @@ optics_snapshot compute_optics(effect_runtime *runtime)
 //
 // An earlier version offered four invented combinations ("Deakins Open Gate", "70s Soviet Street", ...), which
 // meant the panel held a fifth vocabulary for the same idea and could not name a lens the pack ships.
-void draw_setup(effect_runtime *runtime, bool tabs)
+void draw_setup(effect_runtime *runtime)
 {
-    if (!begin_section("Camera Setup", tabs, true))
+    if (!sub_section("Camera Setup"))
         return;
 
     const bool body = draw_choice(runtime, "HC_DigitalSensor.fx", "CameraPreset");
@@ -1739,19 +1756,19 @@ void draw_setup(effect_runtime *runtime, bool tabs)
     if (!body && !lens && !gate)
         text_wrapped(kBad, "Neither the camera link nor the digital sensor is loaded, so there is no rig to describe.");
 
-    end_section(tabs);
+    sub_end();
 }
 
-void draw_body(effect_runtime *runtime, bool tabs)
+void draw_body(effect_runtime *runtime)
 {
-    if (!begin_section("Camera Body", tabs, true))
+    if (!sub_section("Camera Body"))
         return;
 
     const int preset = read_int_default(runtime, lookup_uniform("HC_DigitalSensor.fx", "CameraPreset"), -1);
     if (preset < 0)
     {
         text_wrapped(kBad, "HC Digital Sensor is not loaded, so there is no body to describe.");
-        end_section(tabs);
+        sub_end();
         return;
     }
 
@@ -1767,18 +1784,18 @@ void draw_body(effect_runtime *runtime, bool tabs)
     else
         text_dim_wrapped("A published body sets these itself. Choose Manual to edit them.");
 
-    end_section(tabs);
+    sub_end();
 }
 
-void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
+void draw_lens_section(effect_runtime *runtime, float panel_w)
 {
-    if (!begin_section("Lens and Aperture", tabs, true))
+    if (!sub_section("Lens and Aperture"))
         return;
 
     if (g.lens.empty())
     {
         text_wrapped(kBad, "HC Camera Link is not loaded: there is no lens to drive.");
-        end_section(tabs);
+        sub_end();
         return;
     }
 
@@ -1820,19 +1837,19 @@ void draw_lens_section(effect_runtime *runtime, bool tabs, float panel_w)
                          "Manual and keeps the value you set.");
     }
 
-    end_section(tabs);
+    sub_end();
 }
 
-void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
+void draw_sensor(effect_runtime *runtime, float panel_w)
 {
-    if (!begin_section("Sensor", tabs, true))
+    if (!sub_section("Sensor"))
         return;
 
     const effect_uniform_variable gate_var = lookup_uniform("HC_CameraLink.fx", "SensorGate");
     if (gate_var == 0)
     {
         text_wrapped(kBad, "HC Camera Link is not loaded: there is no gate to draw.");
-        end_section(tabs);
+        sub_end();
         return;
     }
 
@@ -1857,20 +1874,20 @@ void draw_sensor(effect_runtime *runtime, bool tabs, float panel_w)
                        gate.width_mm, gate.height_mm, diagonal,
                        std::fabs(stops_under) < 0.005f ? 0.0f : stops_under);
 
-    end_section(tabs);
+    sub_end();
 }
 
 // The glass in front of the lens: diffusion and the ND stack. Every control is drawn from the shader's own
 // annotations, so a filter the pack adds appears here without an edit, and a retuned range cannot be drawn stale.
-void draw_lens_filters(effect_runtime *runtime, bool tabs)
+void draw_lens_filters(effect_runtime *runtime)
 {
-    if (!begin_section("Lens Filters - Advanced", tabs, false))
+    if (!sub_section("Lens Filters - Advanced"))
         return;
 
     if (lookup_uniform("HC_LensFilters.fx", "DiffMode") == 0)
     {
         text_wrapped(kBad, "HC Lens Filters is not loaded, so there is no glass in front of this lens.");
-        end_section(tabs);
+        sub_end();
         return;
     }
 
@@ -1896,12 +1913,12 @@ void draw_lens_filters(effect_runtime *runtime, bool tabs)
         && read_float_default(runtime, lookup_uniform("HC_LensFilters.fx", "VndIntensity"), 0.0f) > 0.0f)
         text_dim_wrapped("Density is 0, so the cross has nothing to darken against.");
 
-    end_section(tabs);
+    sub_end();
 }
 
-void draw_mastering(effect_runtime *runtime, bool tabs)
+void draw_mastering(effect_runtime *runtime)
 {
-    if (!begin_section("Mastering", tabs, true))
+    if (!sub_section("Mastering"))
         return;
 
     if (!draw_choice(runtime, "HC_Mastering.fx", "WorkingSpace"))
@@ -1918,16 +1935,16 @@ void draw_mastering(effect_runtime *runtime, bool tabs)
     draw_slider(runtime, "HC_DigitalSensor.fx", "Contrast");
     draw_slider(runtime, "HC_DigitalSensor.fx", "Saturation");
 
-    end_section(tabs);
+    sub_end();
 }
 
 // The viewfinder mattes and guides, drawn on the background list so they sit over the frame without a window of their
 // own. They are guides for composing a shot, so they follow the gate the lens is computed for unless asked otherwise.
 
 
-void draw_optics(effect_runtime *runtime, bool tabs)
+void draw_optics(effect_runtime *runtime)
 {
-    if (!begin_section("Optics", tabs, false))
+    if (!sub_section("Optics"))
         return;
 
     const optics_snapshot optics = compute_optics(runtime);
@@ -1972,7 +1989,7 @@ void draw_optics(effect_runtime *runtime, bool tabs)
                      "that this ImGui binding cannot call safely. The depth, distortion and latitude figures above "
                      "are the same numbers.");
 
-    end_section(tabs);
+    sub_end();
 }
 
 // A combo over a list of file names, built as the packed string ImGui::Combo wants. The manual BeginCombo/Selectable
@@ -2103,15 +2120,15 @@ void draw_reflected_control(effect_runtime *runtime, const look_control &control
         ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
-void draw_reflection(effect_runtime *runtime, bool tabs)
+void draw_reflection(effect_runtime *runtime)
 {
-    if (!begin_section("Effect Controls - Advanced", tabs, false))
+    if (!sub_section("Effect Controls - Advanced"))
         return;
 
     if (g.look_controls.empty())
     {
         text_wrapped(kBad, "No pack effect has enumerated a labelled control yet: enable an HC effect, then reload.");
-        end_section(tabs);
+        sub_end();
         return;
     }
 
@@ -2159,11 +2176,287 @@ void draw_reflection(effect_runtime *runtime, bool tabs)
     text_dim_wrapped("Drawn from each shader's own annotations: a control the pack gains shows up here without the "
                      "add-on knowing its name.");
 
-    end_section(tabs);
+    sub_end();
 }
 
 // ---------------------------------------------------------------------------------------- panel
 
+
+void draw_stack_check(effect_runtime *runtime)
+{
+    (void)runtime;
+    sub_section("Stack Check - Advanced");
+
+    const int link = link_index();
+
+    if (g.techniques.empty())
+        ImGui::TextColored(kBad, "No HC techniques are loaded.");
+    else if (link < 0)
+        ImGui::TextColored(kBad, "HC Camera Link is not loaded: the rest of the pack runs on fallbacks.");
+    else
+    {
+        if (!g.techniques[link].enabled)
+            ImGui::TextColored(kBad, "HC Camera Link is disabled: the rest of the pack runs on fallbacks.");
+        if (link != 0)
+            ImGui::TextColored(kNotice, "HC Camera Link is technique %d, not first.", link + 1);
+        if (g.techniques[link].enabled && link == 0)
+            ImGui::TextColored(kGood, "The link is first and enabled.");
+    }
+
+    ImGui::Spacing();
+
+    // One checkbox per technique: the pack's effects are meant to be switched from one place, and a user
+    // hunting for HC_DoF in a list of forty effects is the reason this exists.
+    for (technique_row &row : g.techniques)
+    {
+        bool enabled = row.enabled;
+        const std::string label = technique_label(row.name);
+        if (ImGui::Checkbox(label.c_str(), &enabled))
+        {
+            runtime->set_technique_state(row.handle, enabled);
+            row.enabled = enabled;
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(g.techniques.empty());
+    if (ImGui::Button("Apply Recommended Order"))
+        apply_recommended_order(runtime);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Re-check"))
+        g.dirty = true;
+
+    ImGui::SetItemTooltip("Reorders only the HC techniques, inside the slots they already occupy.");
+    sub_end();
+
+}
+
+void draw_lens_presets(effect_runtime *runtime)
+{
+    (void)runtime;
+    sub_section("Lens Presets - Advanced");
+
+    if (g.lens.empty())
+    {
+        ImGui::TextColored(kBad, "HC Camera Link is not loaded, so there is nothing to write to.");
+    }
+    else
+    {
+        const int chosen = file_combo("File", g.lens_files, g.selected_lens);
+        if (chosen >= 0 && chosen != g.selected_lens)
+        {
+            g.selected_lens = chosen;
+            reshade::set_config_value(runtime, "HC_PHOTOTOOLS_HELPER", "SelectedLens",
+                                      g.lens_files[chosen].c_str());
+        }
+
+        ImGui::BeginDisabled(g.selected_lens < 0);
+        if (ImGui::Button("Apply"))
+        {
+            hc::lens lens;
+            std::string error;
+            const std::filesystem::path path = lens_directory() / g.lens_files[g.selected_lens];
+
+            if (!hc::load_lens(path, lens, error))
+                set_message(error);
+            else if (apply_lens(runtime, lens))
+                set_message("Applied " + lens.name + " from " + path.filename().string() + ".");
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        if (ImGui::Button("Reload List"))
+        {
+            refresh_lens_files();
+            set_message("Re-read LensPresets.");
+        }
+
+        ImGui::Spacing();
+        ImGui::InputText("Name", g.save_name, sizeof(g.save_name));
+        if (ImGui::IsItemActive())
+            runtime->block_input_next_frame();   // the name is typed, not played
+
+        if (ImGui::Button("Save Lens Preset"))
+        {
+            std::string error;
+            const std::string stem = sanitise_name(g.save_name);
+            const std::string file = stem + ".ini";
+            const hc::lens current = capture_current(runtime, stem.c_str());
+
+            if (!hc::save_lens(lens_directory() / file, current.name, "HC_CameraLink.fx",
+                               current.entries, error))
+            {
+                set_message(error);
+            }
+            else
+            {
+                refresh_lens_files();
+
+                // Select what was just written, rather than leaving the panel pointing at whatever was
+                // selected before and making the user hunt for the file they created.
+                for (std::size_t i = 0; i < g.lens_files.size(); ++i)
+                    if (g.lens_files[i] == file)
+                    {
+                        g.selected_lens = static_cast<int>(i);
+                        break;
+                    }
+
+                set_message("Wrote LensPresets/" + file + ".");
+            }
+        }
+
+        ImGui::SetItemTooltip("Writes the link's current controls as a lens file. It is a text file next "
+                              "to this add-on; hand editing is expected.");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+
+        // The FOV link lives here rather than in the status section because it *drives* the lens: with it on,
+        // the focal length above is no longer the user's to set.
+        ImGui::BeginDisabled(g.igcs_fov == 0);
+        if (ImGui::Checkbox("Follow the game's FOV", &g.fov_follow))
+        {
+            // Re-calibrate to whatever the lens is at the moment it is switched on, whichever direction.
+            g.fov_ref_degrees = 0.0f;
+            g.fov_ref_focal   = 0.0f;
+        }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Ties the focal length to the field of view IGCS Connector reports, so zooming "
+                              "the game's camera zooms the optics. The lens as it stands when this is switched "
+                              "on is the reference; the Focal Length control is driven while it is on.");
+
+        float degrees = 0.0f;
+        if (g.igcs_fov == 0)
+            ImGui::TextDisabled("IGCS Connector not found: it is the only thing that reports the game's FOV.");
+        else if (!game_fov(runtime, degrees))
+            ImGui::TextDisabled("IGCS Connector is loaded, but no camera tool is connected yet.");
+        else if (g.fov_follow && g.fov_ref_focal > 0.0f)
+            ImGui::TextDisabled("%.1f deg now; %.1f mm at %.1f deg is the reference.",
+                                degrees, g.fov_ref_focal, g.fov_ref_degrees);
+        else
+            ImGui::TextDisabled("%.1f deg.", degrees);
+
+        sub_end();
+    }
+
+}
+
+void draw_looks(effect_runtime *runtime)
+{
+    (void)runtime;
+    sub_section("Looks - Advanced");
+
+    // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
+    // installed or its uniforms have not been enumerated yet.
+    int effect_count = 0;
+    for (std::size_t i = 0; i < g.look_controls.size(); ++i)
+        if (i == 0 || g.look_controls[i].effect != g.look_controls[i - 1].effect)
+            ++effect_count;
+
+    ImGui::TextDisabled("%d controls across %d effects", static_cast<int>(g.look_controls.size()), effect_count);
+
+    const int chosen_look = file_combo("File##look", g.look_files, g.selected_look);
+    if (chosen_look >= 0)
+        g.selected_look = chosen_look;
+
+    ImGui::BeginDisabled(g.selected_look < 0);
+    if (ImGui::Button("Apply Look"))
+    {
+        std::vector<hc::preset_entry> entries;
+        std::string name;
+        std::string error;
+        const std::filesystem::path path = look_directory() / g.look_files[g.selected_look];
+
+        if (!hc::load_preset(path, entries, name, error))
+            set_message(error);
+        else
+            apply_look(runtime, entries);
+    }
+    ImGui::EndDisabled();
+
+    ImGui::SameLine();
+    if (ImGui::Button("Reload List##look"))
+    {
+        refresh_look_files();
+        set_message("Re-read Looks.");
+    }
+
+    ImGui::Spacing();
+    ImGui::InputText("Look name", g.look_name, sizeof(g.look_name));
+    if (ImGui::IsItemActive())
+        runtime->block_input_next_frame();   // the name is typed, not played
+
+    if (ImGui::Button("Save Look"))
+    {
+        std::string error;
+        const std::string stem = sanitise_name(g.look_name);
+        const std::string file = stem + ".ini";
+        const std::vector<hc::preset_entry> entries = capture_look(runtime);
+
+        if (entries.empty())
+        {
+            set_message("Nothing to save: no HC effect has enumerated a labelled control yet.");
+        }
+        else if (!hc::save_preset(look_directory() / file, stem, entries, error))
+        {
+            set_message(error);
+        }
+        else
+        {
+            refresh_look_files();
+
+            for (std::size_t i = 0; i < g.look_files.size(); ++i)
+                if (g.look_files[i] == file)
+                    g.selected_look = static_cast<int>(i);
+
+            set_message("Wrote Looks/" + file + " (" + std::to_string(entries.size()) + " controls).");
+        }
+    }
+
+    ImGui::SetItemTooltip("Saves every labelled control of the pack as a ReShade preset: a section per "
+                          "effect, one line per uniform. ReShade itself can load the file too.");
+    sub_end();
+
+}
+
+void draw_status(effect_runtime *runtime)
+{
+    (void)runtime;
+    sub_section("Status - Advanced");
+
+    for (const resolved_control &control : g.status)
+    {
+        const std::string label = std::string(control.spec->effect) + " / " + control.spec->uniform;
+
+        if (control.spec->kind == hc::type::boolean)
+        {
+            bool value = false;
+            runtime->get_uniform_value_bool(control.var, &value, 1);
+            ImGui::Text("%s = %s", label.c_str(), value ? "on" : "off");
+        }
+        else
+        {
+            int32_t value = 0;
+            runtime->get_uniform_value_int(control.var, &value, 1);
+            ImGui::Text("%s = %d", label.c_str(), value);
+        }
+    }
+
+    if (g.status.empty())
+        ImGui::TextUnformatted("Neither the chromatic aberration nor the coating is loaded.");
+
+    text_dim_wrapped("Follow Lens Preset off, or Coating Era on Manual, means those effects ignore "
+                     "the lens and use their own sliders.");
+
+    ImGui::Spacing();
+    ImGui::Checkbox("Camera line in the OSD", &g.osd);
+    ImGui::SetItemTooltip("Adds focal length, aperture, ISO and exposure compensation to ReShade's "
+                          "on-screen display. Read-only.");
+
+    sub_end();
+
+}
 
 void draw_panel(effect_runtime *runtime, bool tabs)
 {
@@ -2188,287 +2481,51 @@ void draw_panel(effect_runtime *runtime, bool tabs)
     const float panel_w = content_width();
 
 
-    // The mockup's order: the rig first, then what the rig is pointed at, then the look, then the checks. Every
-    // section below is also a tab, so the add-on's own window shows the same six in a tab bar and ReShade's narrow
-    // settings column shows them as collapsing headers.
-    draw_setup(runtime, tabs);
-    draw_body(runtime, tabs);
-    draw_lens_section(runtime, tabs, panel_w);
-    draw_sensor(runtime, tabs, panel_w);
-    draw_lens_filters(runtime, tabs);
-    draw_mastering(runtime, tabs);
-    draw_optics(runtime, tabs);
-    draw_reflection(runtime, tabs);
-
-    // ---- the pack's order and state
-    if (begin_section("Stack Check - Advanced", tabs, false))
+    // Six groups, in the order the frame travels: the rig, what it sees, the glass, the filters, the grade, then
+    // the machinery. Thirteen collapsing headers made a person hunt through accordions for a control they could
+    // already name; the sub-labels inside a group still say which part of the pack owns what.
+    if (begin_section("Setup", tabs, true))
     {
-        const int link = link_index();
-
-        if (g.techniques.empty())
-            ImGui::TextColored(kBad, "No HC techniques are loaded.");
-        else if (link < 0)
-            ImGui::TextColored(kBad, "HC Camera Link is not loaded: the rest of the pack runs on fallbacks.");
-        else
-        {
-            if (!g.techniques[link].enabled)
-                ImGui::TextColored(kBad, "HC Camera Link is disabled: the rest of the pack runs on fallbacks.");
-            if (link != 0)
-                ImGui::TextColored(kNotice, "HC Camera Link is technique %d, not first.", link + 1);
-            if (g.techniques[link].enabled && link == 0)
-                ImGui::TextColored(kGood, "The link is first and enabled.");
-        }
-
-        ImGui::Spacing();
-
-        // One checkbox per technique: the pack's effects are meant to be switched from one place, and a user
-        // hunting for HC_DoF in a list of forty effects is the reason this exists.
-        for (technique_row &row : g.techniques)
-        {
-            bool enabled = row.enabled;
-            const std::string label = technique_label(row.name);
-            if (ImGui::Checkbox(label.c_str(), &enabled))
-            {
-                runtime->set_technique_state(row.handle, enabled);
-                row.enabled = enabled;
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::BeginDisabled(g.techniques.empty());
-        if (ImGui::Button("Apply Recommended Order"))
-            apply_recommended_order(runtime);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Re-check"))
-            g.dirty = true;
-
-        ImGui::SetItemTooltip("Reorders only the HC techniques, inside the slots they already occupy.");
+        draw_setup(runtime);
         end_section(tabs);
     }
 
-    // ---- lens presets
-    if (begin_section("Lens Presets - Advanced", tabs, false))
+    if (begin_section("Body and Sensor", tabs, true))
     {
-        if (g.lens.empty())
-        {
-            ImGui::TextColored(kBad, "HC Camera Link is not loaded, so there is nothing to write to.");
-        }
-        else
-        {
-            const int chosen = file_combo("File", g.lens_files, g.selected_lens);
-            if (chosen >= 0 && chosen != g.selected_lens)
-            {
-                g.selected_lens = chosen;
-                reshade::set_config_value(runtime, "HC_PHOTOTOOLS_HELPER", "SelectedLens",
-                                          g.lens_files[chosen].c_str());
-            }
-
-            ImGui::BeginDisabled(g.selected_lens < 0);
-            if (ImGui::Button("Apply"))
-            {
-                hc::lens lens;
-                std::string error;
-                const std::filesystem::path path = lens_directory() / g.lens_files[g.selected_lens];
-
-                if (!hc::load_lens(path, lens, error))
-                    set_message(error);
-                else if (apply_lens(runtime, lens))
-                    set_message("Applied " + lens.name + " from " + path.filename().string() + ".");
-            }
-            ImGui::EndDisabled();
-
-            ImGui::SameLine();
-            if (ImGui::Button("Reload List"))
-            {
-                refresh_lens_files();
-                set_message("Re-read LensPresets.");
-            }
-
-            ImGui::Spacing();
-            ImGui::InputText("Name", g.save_name, sizeof(g.save_name));
-            if (ImGui::IsItemActive())
-                runtime->block_input_next_frame();   // the name is typed, not played
-
-            if (ImGui::Button("Save Lens Preset"))
-            {
-                std::string error;
-                const std::string stem = sanitise_name(g.save_name);
-                const std::string file = stem + ".ini";
-                const hc::lens current = capture_current(runtime, stem.c_str());
-
-                if (!hc::save_lens(lens_directory() / file, current.name, "HC_CameraLink.fx",
-                                   current.entries, error))
-                {
-                    set_message(error);
-                }
-                else
-                {
-                    refresh_lens_files();
-
-                    // Select what was just written, rather than leaving the panel pointing at whatever was
-                    // selected before and making the user hunt for the file they created.
-                    for (std::size_t i = 0; i < g.lens_files.size(); ++i)
-                        if (g.lens_files[i] == file)
-                        {
-                            g.selected_lens = static_cast<int>(i);
-                            break;
-                        }
-
-                    set_message("Wrote LensPresets/" + file + ".");
-                }
-            }
-
-            ImGui::SetItemTooltip("Writes the link's current controls as a lens file. It is a text file next "
-                                  "to this add-on; hand editing is expected.");
-
-            ImGui::Spacing();
-            ImGui::Separator();
-
-            // The FOV link lives here rather than in the status section because it *drives* the lens: with it on,
-            // the focal length above is no longer the user's to set.
-            ImGui::BeginDisabled(g.igcs_fov == 0);
-            if (ImGui::Checkbox("Follow the game's FOV", &g.fov_follow))
-            {
-                // Re-calibrate to whatever the lens is at the moment it is switched on, whichever direction.
-                g.fov_ref_degrees = 0.0f;
-                g.fov_ref_focal   = 0.0f;
-            }
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Ties the focal length to the field of view IGCS Connector reports, so zooming "
-                                  "the game's camera zooms the optics. The lens as it stands when this is switched "
-                                  "on is the reference; the Focal Length control is driven while it is on.");
-
-            float degrees = 0.0f;
-            if (g.igcs_fov == 0)
-                ImGui::TextDisabled("IGCS Connector not found: it is the only thing that reports the game's FOV.");
-            else if (!game_fov(runtime, degrees))
-                ImGui::TextDisabled("IGCS Connector is loaded, but no camera tool is connected yet.");
-            else if (g.fov_follow && g.fov_ref_focal > 0.0f)
-                ImGui::TextDisabled("%.1f deg now; %.1f mm at %.1f deg is the reference.",
-                                    degrees, g.fov_ref_focal, g.fov_ref_degrees);
-            else
-                ImGui::TextDisabled("%.1f deg.", degrees);
-
-            end_section(tabs);
-        }
-    }
-
-
-    // ---- the dirt: the options, and the map they make
-    draw_dirt(runtime, tabs);
-
-
-    // ---- a look: every control of the pack in one file
-    if (begin_section("Looks - Advanced", tabs, false))
-    {
-        // How much of the pack a look reaches, so "nothing applied" is never a mystery when an effect is not
-        // installed or its uniforms have not been enumerated yet.
-        int effect_count = 0;
-        for (std::size_t i = 0; i < g.look_controls.size(); ++i)
-            if (i == 0 || g.look_controls[i].effect != g.look_controls[i - 1].effect)
-                ++effect_count;
-
-        ImGui::TextDisabled("%d controls across %d effects", static_cast<int>(g.look_controls.size()), effect_count);
-
-        const int chosen_look = file_combo("File##look", g.look_files, g.selected_look);
-        if (chosen_look >= 0)
-            g.selected_look = chosen_look;
-
-        ImGui::BeginDisabled(g.selected_look < 0);
-        if (ImGui::Button("Apply Look"))
-        {
-            std::vector<hc::preset_entry> entries;
-            std::string name;
-            std::string error;
-            const std::filesystem::path path = look_directory() / g.look_files[g.selected_look];
-
-            if (!hc::load_preset(path, entries, name, error))
-                set_message(error);
-            else
-                apply_look(runtime, entries);
-        }
-        ImGui::EndDisabled();
-
-        ImGui::SameLine();
-        if (ImGui::Button("Reload List##look"))
-        {
-            refresh_look_files();
-            set_message("Re-read Looks.");
-        }
-
-        ImGui::Spacing();
-        ImGui::InputText("Look name", g.look_name, sizeof(g.look_name));
-        if (ImGui::IsItemActive())
-            runtime->block_input_next_frame();   // the name is typed, not played
-
-        if (ImGui::Button("Save Look"))
-        {
-            std::string error;
-            const std::string stem = sanitise_name(g.look_name);
-            const std::string file = stem + ".ini";
-            const std::vector<hc::preset_entry> entries = capture_look(runtime);
-
-            if (entries.empty())
-            {
-                set_message("Nothing to save: no HC effect has enumerated a labelled control yet.");
-            }
-            else if (!hc::save_preset(look_directory() / file, stem, entries, error))
-            {
-                set_message(error);
-            }
-            else
-            {
-                refresh_look_files();
-
-                for (std::size_t i = 0; i < g.look_files.size(); ++i)
-                    if (g.look_files[i] == file)
-                        g.selected_look = static_cast<int>(i);
-
-                set_message("Wrote Looks/" + file + " (" + std::to_string(entries.size()) + " controls).");
-            }
-        }
-
-        ImGui::SetItemTooltip("Saves every labelled control of the pack as a ReShade preset: a section per "
-                              "effect, one line per uniform. ReShade itself can load the file too.");
+        draw_body(runtime);
+        draw_sensor(runtime, panel_w);
         end_section(tabs);
     }
 
-    // ---- what the downstream effects are doing with the lens
-    if (begin_section("Status - Advanced", tabs, false))
+    if (begin_section("Lens and Optics", tabs, true))
     {
-        for (const resolved_control &control : g.status)
-        {
-            const std::string label = std::string(control.spec->effect) + " / " + control.spec->uniform;
-
-            if (control.spec->kind == hc::type::boolean)
-            {
-                bool value = false;
-                runtime->get_uniform_value_bool(control.var, &value, 1);
-                ImGui::Text("%s = %s", label.c_str(), value ? "on" : "off");
-            }
-            else
-            {
-                int32_t value = 0;
-                runtime->get_uniform_value_int(control.var, &value, 1);
-                ImGui::Text("%s = %d", label.c_str(), value);
-            }
-        }
-
-        if (g.status.empty())
-            ImGui::TextUnformatted("Neither the chromatic aberration nor the coating is loaded.");
-
-        text_dim_wrapped("Follow Lens Preset off, or Coating Era on Manual, means those effects ignore "
-                         "the lens and use their own sliders.");
-
-        ImGui::Spacing();
-        ImGui::Checkbox("Camera line in the OSD", &g.osd);
-        ImGui::SetItemTooltip("Adds focal length, aperture, ISO and exposure compensation to ReShade's "
-                              "on-screen display. Read-only.");
-
+        draw_lens_section(runtime, panel_w);
+        draw_optics(runtime);
         end_section(tabs);
     }
 
+    if (begin_section("Filters and Dirt", tabs, false))
+    {
+        draw_lens_filters(runtime);
+        draw_dirt(runtime);
+        end_section(tabs);
+    }
+
+    if (begin_section("Mastering and Looks", tabs, true))
+    {
+        draw_mastering(runtime);
+        draw_looks(runtime);
+        end_section(tabs);
+    }
+
+    if (begin_section("Diagnostics", tabs, false))
+    {
+        draw_stack_check(runtime);
+        draw_lens_presets(runtime);
+        draw_status(runtime);
+        draw_reflection(runtime);
+        end_section(tabs);
+    }
 
     if (tabs)
         ImGui::EndTabBar();
