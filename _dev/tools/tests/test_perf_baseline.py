@@ -39,7 +39,7 @@ fails = []
 checks = []
 
 
-def run(baseline, argv=('HC_LensFilters', '--check-baseline')):
+def run(baseline, argv=('HC_LensFilters', '--check-baseline', '--no-lab')):
     if baseline is None:
         (tmp / 'baseline.json').unlink(missing_ok=True)
     else:

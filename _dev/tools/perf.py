@@ -5,7 +5,9 @@
     python3 _dev/tools/perf.py HC_DigitalSensor --case vx1000 --res 4k --stats
 
 Runs a dummy D3D11 host under Wine with ReShade injected and a timestamp-probing add-on, and reports
-min / median / p95 GPU milliseconds per pass. No game, no DRM, no desktop.
+min / median / p95 GPU milliseconds per pass. Scene runs use the real player;
+the Wine window runs in the offscreen nested-KWin lab by default, so the main
+desktop is not taken over. Use --no-lab only as a development escape hatch.
 
 Why the staging: ReShade compiles *every* .fx under EffectSearchPaths at startup - ~60 s for the full
 pack - and one compile error floods the log (and, under --stats, the ACO dump). So each run gets a fresh
@@ -21,6 +23,7 @@ Two toolchain facts this depends on, both verified here:
 """
 
 import argparse
+import atexit
 import copy
 import json
 import os
@@ -383,6 +386,9 @@ def main(argv=None):
     ap.add_argument("--scene", help="run in a player folder under bench/ (e.g. SponzaUnity) instead of the dummy host")
     ap.add_argument("--no-link", action="store_true",
                     help="drop HC_CameraLink from the chain (T1 probe: analytic pupil versus the baked-field fetch)")
+    ap.add_argument("--no-lab", action="store_true",
+                    help="run on the main display instead of the offscreen lab (development escape hatch; "
+                         "HC_BENCH_NO_LAB=1 does the same)")
     ap.add_argument("--save-baseline", action="store_true")
     ap.add_argument("--check-baseline", action="store_true")
     args = ap.parse_args(argv)
@@ -413,6 +419,33 @@ def main(argv=None):
         if args.case not in wanted:
             sys.exit(f"perf.py: no case {args.case!r} for {args.effect} ({', '.join(sorted(wanted))})")
         wanted = {args.case: wanted[args.case]}
+
+    lab = None
+    if args.no_lab or os.environ.get("HC_BENCH_NO_LAB", "").lower() in ("1", "true", "yes"):
+        print("[perf] lab=disabled (WARNING: running on the main display)")
+    else:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from lab import Lab, LabError
+        except ImportError as exc:
+            sys.exit(f"perf.py: cannot import the offscreen lab ({exc}); use --no-lab only if you accept "
+                     "running on the main display")
+        try:
+            lab = Lab(width, height)
+            existing = lab.status()
+            if existing and existing.get("children"):
+                sys.exit("perf.py: the offscreen lab has a manual scene running; close it first "
+                         "(python3 _dev/tools/lab.py stop)")
+            started = lab.ensure()
+            state = lab.status()
+            if started:
+                atexit.register(lab.stop)
+            print(f"[perf] lab={'started' if started else 'reused'} display=:{state['display']} "
+                  f"wayland={state['wayland']} size={state['width']}x{state['height']}")
+            os.environ.update(lab.env())
+        except LabError as exc:
+            sys.exit(f"perf.py: offscreen lab failed: {exc}\n"
+                     "Fix the lab, or use --no-lab only if you accept running on the main display.")
 
     wine = find_wine()
     pfx = setup_prefix(wine)
