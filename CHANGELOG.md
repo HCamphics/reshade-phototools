@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-15 - HC Scopes
+
+`HC_Scopes.fx` joins the pack: display-referred monitoring and assists after the final grade. It includes a wave parade, vectorscope, RGB histogram, false color (`ARRI IRE`, `EL Zone`, `V-Log IRE`, `HDR Nits`), zebra stripes, focus peaking and anamorphic desqueeze. `HDR Nits` and `Use HDR Zebra` read absolute BT.2408 anchors at 26, 203 and 1000 nits through `HCColor_BufferToLinear`.
+
+`HC Auto Exposure` gains the 256x144 `HC_SceneTap` pass that publishes exposed linear light before the sensor tone, so EL Zone and V-Log IRE read the scene rather than the finished look. `HC Digital Sensor` no longer duplicates the scope views: False Color and Zebra leave its Debug View and Fixed Pattern becomes index 4. The scope technique is skipped while a screenshot is saved and recommended last in the ordering list. The histogram, trace sampling and vectorscope span remain the computed versions from the scope work, including temporal sub-cell jitter for strided sampling and bilinear traces.
+
+## 2026-12-15 - HC Motion and HC Shutter
+
+`HC_Motion.fx` is the one-frame motion field for the shutter and publishes it as `HC_MotionFlow` (quarter-res flow, confidence and luma), `HC_MotionFlowFull` (depth/normal-guided full-res upsample) and the 36-bit `HC_MotionStamp`; `HC_Motion.fxh` declares the shared fields once. The estimator is a five-level pyramid (`L4` 7x7 Census search, `L3..L1` candidate tournaments, `L0` ZMSAD/Sophia), with clocked luma/log-depth pyramids, 8-tap Census descriptors, checkerboard propagation, error-guided filters, a confidence-weighted soft median, sky search caps and zero-motion floors, frame-rotated pass/phase order, and a blue-noise-rotated inverse-compositional Sophia solver with geometry-gated weights and a rotation-invariant aperture prior. A 10x10 cached normal tile and 12x12/16x16 groupshared tiles keep the neighbourhoods off the group edges. Debug views (motion vectors, flow field, confidence, warp check, split, coarse field) compile only with `HC_MOTION_DEBUG=1`.
+
+
+
+`HC_Debug.fxh` gives `HCWarn` a pass-through when `HC_NO_LINK_WARNING` is defined globally, and the motion/shutter effects guard their own definitions, so the `HC_MOTION_DEBUG` tiers still compile with a preset-level `HC_NO_LINK_WARNING=1`.
+
+`HC_Shutter.fx` is now the single-pass composite: shutter-angle motion blur and rolling-shutter skew sample HC Motion's field, and the effect keeps its AC/PWM lamp flicker banding and EFCS shading. Enable `HC Motion` above `HC Shutter`; with Motion off or listed later, the shutter sees zero flow and still applies flicker and EFCS. The recommended ordering is now fifteen stages: Motion (10), Shutter (11), Auto Exposure (12), Digital Sensor (13), Mastering (14), Scopes (15).
+
+The `[shutter]` harness covers the shared field contract, the pass layout and compile tiers, the estimator structure and mirrors, the sky/halo/Sophia fixes, and the 2x2 depth/normal regression; `HC_Motion.fx` compiles to 19 entry points (20 with debug), `HC_Shutter.fx` to 2. On SponzaUnity at 1080p, the latest short bench reads HC Motion 0.591 ms median (min 0.567, p95 0.958); the first ReShade compile is 39.6 s with no warnings.
+
 ## 2026-12-13 - the longitudinal fringes are longitudinal
 
 `HC_ChromaticAberration.fx` moved red and blue *apart* in both `Longitudinal CA` modes, which is a lateral split:

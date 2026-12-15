@@ -277,11 +277,11 @@ uniform float ClipKnee <
 
 uniform int DebugView <
     ui_type = "combo";
-    ui_items = "Final\0Sensor Noise\0Color Only\0Tone Only\0False Color\0Zebra\0Fixed Pattern\0";
+    ui_items = "Final\0Sensor Noise\0Color Only\0Tone Only\0Fixed Pattern\0";
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
-    ui_tooltip = "Sensor Noise shows only the grain, Color Only and Tone Only isolate those stages, False Color maps exposure in stops, Zebra paints clipped pixels magenta, Fixed Pattern shows the static defects.";
+    ui_tooltip = "Sensor Noise shows only the grain, Color Only and Tone Only isolate those stages, Fixed Pattern shows the static defects; false color and zebra live in HC Scopes.";
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -386,7 +386,7 @@ storage2D stHC_SensorBody { Texture = HC_SensorBody; };
 
 // Weights follow the buffer: an HDR10 buffer is Rec.2020 while the sensor's matrices are Rec.709, so ToSensor and
 // ToDisplay cross the primaries around them. Narrow-gamut weights on a wide-gamut signal is a hue-dependent error
-// in every luminance here - the noise magnitude, the white balance, the false color view, the zebra.
+// in every luminance here - the noise magnitude, the white balance, the saturation.
 #if HC_BUFFER_PQ
 static const float3 LUMA = float3(0.2627, 0.6780, 0.0593);
 #else
@@ -1192,7 +1192,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     if (DebugView == 1)
         return float4(noiseMag.xxx, 1.0);
 
-    if (DebugView == 6)
+    if (DebugView == 4)
     {
         // The static defects on their own, centred on mid-gray: red the photo-response map, green the column
         // strip, blue the row strip. The only view here that is the same every frame, which is how you tell a
@@ -1292,28 +1292,6 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
         // for any HDR pixel and pull it down to SDR white. Identical on [0, 1].
         float3 toeX = saturate(lin);
         lin += toe * (toeX - toeX * toeX);
-    }
-
-    if (DebugView == 4)
-    {
-        // Stops from middle gray in the ARRI monitor's palette. The point is to read exposure, not to look nice.
-        float st = log2(max(dot(lin, LUMA), 1e-6) / 0.18);
-        float3 fc = (st < -4.0) ? float3(0.10, 0.05, 0.35)
-                  : (st < -2.0) ? float3(0.10, 0.25, 0.75)
-                  : (st <  0.0) ? float3(0.15, 0.55, 0.30)
-                  : (st <  2.0) ? float3(0.85, 0.80, 0.20)
-                  : (st <  4.0) ? float3(0.90, 0.45, 0.10)
-                                : float3(0.90, 0.10, 0.10);
-        return float4(fc, 1.0);
-    }
-
-    if (DebugView == 5)
-    {
-        // Zebra: any channel at or above display white, over a dimmed image so the framing stays readable. The peak
-        // channel, not the luma, because the sensor clips per channel and that is the case a photographer most needs
-        // to see. Dimmed in linear light, so two stops down stays two stops down on a PQ curve.
-        float3 enc = HCColor_LinearToBuffer(lin * 0.25);
-        return (max(lin.r, max(lin.g, lin.b)) >= 0.98) ? float4(1.0, 0.0, 1.0, 1.0) : float4(enc, 1.0);
     }
 
     float luma = dot(lin, LUMA);

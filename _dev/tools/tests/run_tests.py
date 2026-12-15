@@ -151,7 +151,7 @@ def test_compile():
         # An HDR10 buffer is a preprocessor branch in the effects that decode the buffer colour space, and
         # nothing compiled that branch: the sensor's Rec.2020 crossing, the meter's peak and the master's display
         # decode all live behind it. One compile per such file is cheap; a broken PQ path is not.
-        if f.name in ('HC_DigitalSensor.fx', 'HC_AutoExposure.fx', 'HC_Mastering.fx', 'HC_DoF.fx'):
+        if f.name in ('HC_DigitalSensor.fx', 'HC_AutoExposure.fx', 'HC_Mastering.fx', 'HC_DoF.fx', 'HC_Scopes.fx'):
             rc3, n3, log3 = entry_count(f, ('BUFFER_COLOR_SPACE=3',))
             check('%s BUFFER_COLOR_SPACE=3' % f.name, rc3 == 0,
                   ' | '.join(log3.strip().splitlines()[:2]))
@@ -566,6 +566,18 @@ def test_camera_link():
                      if re.search(r'RenderTarget\s*=\s*HC_CameraState', f.read_text(encoding='utf-8')))
     check('only the link writes the state', writers == ['HC_CameraLink.fx'], str(writers))
 
+    # The newer shared contracts each have exactly one writer and one home header.
+    for tex, writer, home in (('HC_SceneTap', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
+                              ('HC_SceneTapStamp', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
+                              ('HC_MotionFlow', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
+                              ('HC_MotionStamp', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh')):
+        declared = sorted(f.name for f in sources()
+                          if re.search(r'texture\s+%s\b' % tex, f.read_text(encoding='utf-8')))
+        check('%s is declared only in %s' % (tex, home), declared == [home], str(declared))
+        writers = sorted(f.name for f in sources()
+                         if re.search(r'storage2D\s+\w+\s*\{\s*Texture\s*=\s*%s\s*;' % tex, f.read_text(encoding='utf-8')))
+        check('only %s writes %s' % (writer, tex), writers == [writer], str(writers))
+
     # The lens preset combo, the table it indexes and the clamp in the publish pass must agree, or a user gets a
     # named preset that silently does nothing.
     rows = re.search(r'HC_PROFILE_ROWS\s*=\s*(\d+)', link)
@@ -885,8 +897,13 @@ def test_camera_link():
     check('the smear keeps the peak row and the column total',
           'g_smearY' in emu_t and 'col.z * SMEAR_TRANSFER' in emu_t and 'tY * BUFFER_RCP_HEIGHT' in emu_t)
 
-    # Zebra marks any channel at white, because the sensor clips per channel.
-    check('zebra marks any channel at white', 'max(lin.r, max(lin.g, lin.b)) >= 0.98' in emu_t)
+    # False Color and Zebra moved to HC_Scopes (display-referred, final frame); the sensor keeps its own stage views
+    # and Fixed Pattern moves to index 4.
+    _scopes = find_shader('HC_Scopes.fx').read_text(encoding='utf-8')
+    check('the sensor no longer duplicates the scope debug views',
+          'DebugView == 5' not in emu_t and 'Fixed Pattern' in emu_t and 'DebugView == 4' in emu_t)
+    check('the zebra lives in HC_Scopes on the peak display channel',
+          'peak >= ZebraThreshold' in _scopes and 'Show Zebra' in _scopes)
 
     # The kelvin slider is spaced in mireds, derived from the constants in the shader rather than written down
     # twice: equal kelvin steps at the two ends of the range must not move the gain equally. 3000 to 2000 K is
@@ -1160,9 +1177,12 @@ ORDER_KEYWORDS = {
     'HC_FFTBloom_Aperture.fx': 'FFT Bloom',
     'HC_LensFlare.fx': 'Lens Flare',
     'HC_LensDistortion.fx': 'Lens Distortion',
+    'HC_Motion.fx': 'HC Motion',
+    'HC_Shutter.fx': 'HC Shutter',
     'HC_DigitalSensor.fx': 'Digital Sensor',
     'HC_AutoExposure.fx': 'Auto Exposure',
     'HC_Mastering.fx': 'Mastering',
+    'HC_Scopes.fx': 'Scopes',
 }
 
 
@@ -1181,7 +1201,7 @@ def test_ordering_list():
 
     items = annot(m.group(1), 'ui_items') or ''
     rows = [s for s in re.split(r'\\0', items) if s.strip()]
-    check('ordering list has twelve stages', len(rows) == 12, '%d rows' % len(rows))
+    check('ordering list has fifteen stages', len(rows) == 15, '%d rows' % len(rows))
 
     for name, keyword in ORDER_KEYWORDS.items():
         check('%s appears in the ordering list' % name, keyword in items)
@@ -2174,8 +2194,11 @@ def test_autoexposure():
           'a dithered value can leave 0..1 and the swapchain would clip it silently')
 
     # A photo tool has to return the same frame for the same input. A frame-count term in the dither makes it animate,
-    # which is the one thing a screenshot cannot survive.
-    check('the dither does not animate', 'HC_FRAMECOUNT' not in fx,
+    # which is the one thing a screenshot cannot survive. The tap-stamp writer is the one legitimate use of the
+    # frame count in this file, so the check reads the dither function itself rather than the whole source.
+    _dither_fn = re.search(r'float AeTriDither\(.*?\n\}', fx, re.S)
+    check('the dither does not animate',
+          _dither_fn is not None and 'HC_FRAMECOUNT' not in _dither_fn.group(0),
           'a framecount phase makes the pattern boil and the screenshot irreproducible')
     check('the dither is off at zero gain',
           'saturate(max(s0.x, 0.0))' in fx and 'AE_DITHER_CODES' in fx,
@@ -3369,6 +3392,11 @@ def test_addon_contract():
     check('the add-on recommends every shipped technique',
           set(listed) == techniques, str(sorted(set(listed) ^ techniques)))
     check('the recommended order has no duplicates', len(listed) == len(set(listed)), str(len(listed)))
+    # HC Motion must sit above HC Shutter: the shutter reads the field's frame stamp, so a later-listed
+    # estimator leaves it with zero flow. The add-on sorts by this list; pin that ordering, not just the set.
+    check('the add-on order keeps HC Motion before HC Shutter',
+          'HC_Motion' in listed and 'HC_Shutter' in listed
+          and listed.index('HC_Motion') < listed.index('HC_Shutter'), str(listed[:12]))
 
     # The add-on derives an effect file name from every technique in that list (`name + ".fx"`) to enumerate the
     # uniforms a look captures. That derivation is only sound while the technique name and the file stem agree, so
@@ -4348,6 +4376,1149 @@ def test_perf_baseline():
 
 
 
+def test_scopes():
+    print('[scopes] HC Scopes vectorscope, sampling and cleanup')
+    fx = find_shader('HC_Scopes.fx').read_text(encoding='utf-8')
+
+    # The vectorscope maps Cb/Cr to the panel at +/-0.6 (filmcraft-scopes' span), so the 100% targets sit inside
+    # the square instead of hanging on its edges. filmcraft's reference pins BT.709 100% red at (103, 21) on a
+    # 255-cell grid; the 100% blue target must be fully inside the panel.
+    W709 = (0.2126, 0.7152, 0.0722)
+
+    def scope_uv(rgb):
+        y = sum(a * b for a, b in zip(rgb, W709))
+        cb = 0.5 * (rgb[2] - y) / (1.0 - W709[2])
+        cr = 0.5 * (rgb[0] - y) / (1.0 - W709[0])
+        return (0.5 + cb / 1.2, 0.5 - cr / 1.2)
+
+    red = scope_uv((1.0, 0.0, 0.0))
+    blue = scope_uv((0.0, 0.0, 1.0))
+    check('vectorscope 100% red at the filmcraft anchor (103, 21)',
+          abs(red[0] * 255 - 103) < 1.1 and abs(red[1] * 255 - 21) < 1.1,
+          str((red[0] * 255, red[1] * 255)))
+    check('vectorscope 100% blue target is inside the panel',
+          0.0 < blue[0] < 1.0 and 0.0 < blue[1] < 1.0, str(blue))
+    check('vectorscope span is the +/-0.6 mapping',
+          '1.0 / 1.2' in fx and '(uv.x - 0.5) * 1.2' in fx)
+
+    # The review fixes must stay in: no sample-count UAV, deterministic count, groupshared histogram, scRGB
+    # encoding, bilinear traces, fwidth graticules, no add-on display texture/pass, V-Log purple below 7.3.
+    check('sample count is deterministic (no stCount atomic)',
+          'int SampleCount()' in fx and 'stCount' not in fx and 'TexCount' not in fx)
+    check('histogram accumulates in groupshared and flushes once',
+          'groupshared uint gHist[768]' in fx and 'barrier();' in fx and 'atomicAdd(gHist[' in fx)
+    check('scRGB is sRGB-encoded before the scope maths',
+          '#if BUFFER_COLOR_SPACE == 2' in fx and 'HCColor_LinearToSRGB(saturate(c))' in fx)
+    check('scope traces use bilinear fetches',
+          'float WaveBilinear(' in fx and 'float VecBilinear(' in fx)
+    check('graticules scale with fwidth and the histogram has top-edge strokes',
+          'fwidth(r)' in fx and 'fwidth(uv)' in fx and 'float3 stroke = 1.0 - step(' in fx)
+    check('wave parade normalises by the column fraction',
+          'float density = cnt / samplesPerColumn;' in fx and 'totalSamples / 12.0' not in fx)
+    check('add-on display texture and pass are removed',
+          'ScopeDisplayCS' not in fx and 'HC_ScopeDisplay' not in fx and 'pass ScopeDisplay' not in fx)
+    check('V-Log purple covers everything below 10.3 IRE',
+          'if (ire < 10.3)' in fx and 'ire >= 7.3' not in fx)
+    check('zebra phase scrolls with the ReShade timer',
+          'source = "timer"' in fx and 'ScopeTimerMs * 0.001' in fx)
+    check('the unused ReShadeUI include is gone',
+          '#include "ReShadeUI.fxh"' not in fx)
+
+
+def test_shutter():
+    print('[shutter] HC Motion estimator, HC Shutter composite and debug view')
+    import math
+    import random
+
+    shared = find_shader('HC_Motion.fxh').read_text(encoding='utf-8')
+    est = find_shader('HC_MotionEstimate.fxh').read_text(encoding='utf-8')
+    motion_fx = find_shader('HC_Motion.fx').read_text(encoding='utf-8')
+    shutter = find_shader('HC_Shutter.fx').read_text(encoding='utf-8')
+
+    def mag_of(name):
+        for text in (shared, est):
+            m = re.search(r'sampler(?:2D(?:<\w+>)?)?\s+%s\s*\{([^}]*)\}' % name, text, re.S)
+            if m:
+                return re.search(r'MagFilter\s*=\s*(\w+)', m.group(1)).group(1)
+        return None
+
+    # --- split contract: shared field + stamp in HC_Motion.fxh, estimator private in HC_MotionEstimate.fxh ---
+    check('HC Motion publishes shared flow and 36-bit stamp declared once in HC_Motion.fxh',
+          'texture HC_MotionFlow { Width = HMOTION_W0; Height = HMOTION_H0; Format = RGBA16F; };' in shared
+          and 'texture HC_MotionStamp { Width = 1; Height = 1; Format = RG32F; };' in shared
+          and 'TexHMotionCurrL0' not in shared and 'stHMotionFlow4' not in shared)
+    check('estimator transients and storages live in the private header',
+          'texture TexHMotionPrevL0' in est and 'storage2D stHC_MotionFlow' in est
+          and 'storage2D stHC_MotionStamp' in est)
+    check('the shared consumer gates a stale flow stamp',
+          'bool HCMotionFlowFresh()' in shared and 'bool HCMotionStampIs(uint frame)' in shared
+          and 'if (!HCMotionFlowFresh())\n        return float2(0.0, 0.0);' in shared
+          and 'sHC_MotionStamp' in shared and '(frame >> 20) & 0xFFFFu' in shared)
+    check('the shared field is full-res and the consumer samples it after the stale-stamp gate',
+          'texture HC_MotionFlowFull { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };' in shared
+          and 'sampler sHC_MotionFlowFull' in shared
+          and 'return tex2Dfetch(sHC_MotionFlowFull, c).xy;' in shared
+          and 'max(s.z, 0.01)' not in shared)
+    check('HC Shutter reads the shared field and keeps no motion passes',
+          '#include "HC_Motion.fxh"' in shutter
+          and 'HCMotionSampleFlow(uv, HCMotionLuma(orig.rgb))' in shutter
+          and '[shader("compute")]' not in shutter
+          and len(re.findall(r'\n    pass ', shutter)) == 1)
+    check('HC Motion is its own effect with 17 compute passes and a full-res upsample pass',
+          'technique HC_Motion <' in motion_fx and 'ui_label = "HC Motion"' in motion_fx
+          and len(re.findall(r'ComputeShader =', motion_fx)) == 17
+          and 'pass MotionUpsample' in motion_fx and 'RenderTarget = HC_MotionFlowFull' in motion_fx
+          and len(re.findall(r'\[shader\("compute"\)\]', motion_fx)) == 17
+          and motion_fx.count('pass DebugComposite') == 1)
+    check('the ordering list puts HC Motion before HC Shutter',
+          ' 10  HC Motion' in find_shader('HC_CameraLink.fx').read_text(encoding='utf-8')
+          and ' 11  HC Shutter' in find_shader('HC_CameraLink.fx').read_text(encoding='utf-8'))
+
+    # --- estimator structure pins: depth pyramid, geometry, costs, propagation, filters, confidence ---
+    check('five pyramid levels, coarsest 1/64',
+          'HMOTION_W4 ((BUFFER_WIDTH  + 63) / 64)' in shared
+          and 'HMOTION_W3 ((BUFFER_WIDTH  + 31) / 32)' in shared)
+    check('luma pyramids L1..L4 pack luma and log2 depth; L0 depth is R32F log2 depth',
+          est.count('Format = RG16F;') == 12
+          and 'texture TexHMotionCurrL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format = R16F; };' in est
+          and 'texture TexHMotionDepthCurrL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format = R32F; };' in est
+          and 'texture TexHMotionDepthPrevL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format = R32F; };' in est
+          and 'HCMotionDepthFromZ' in est and 'HC_DEPTH_SENTINEL' in est
+          and 'HCMotionDepthAverage4' in est)
+    check('census descriptors at L1..L4 pair 8-tap luma and log-depth descriptors with typed samplers/storages',
+          est.count('Format = R32U;') == 16
+          and est.count('sampler2D<uint> sHMotionCensus') == 8
+          and est.count('sampler2D<uint> sHMotionDepthCensus') == 8
+          and est.count('storage2D<uint> stHMotionCensus') == 8
+          and est.count('storage2D<uint> stHMotionDepthCensus') == 8
+          and 'uint2 HCMotionCensusPair(sampler2D sData, int2 p, int2 size)' in est
+          and 'static const int2 taps[8]' in est
+          and 'return uint2((ltL << 8) | gtL, (ltD << 8) | gtD);' in est
+          and 'countbits' in est and 'HCMotionCensusCostN' in est)
+    check('census is 8-tap with Weber luma and fixed log2 depth deadbands, normalized by 9x16',
+          'HC_CENSUS_EPS_MIN   = 0.005' in est and 'HC_CENSUS_EPS_KAPPA = 0.03' in est
+          and 'HC_DEPTH_CENSUS_EPS = 0.003' in est
+          and 'max(HC_CENSUS_EPS_MIN, HC_CENSUS_EPS_KAPPA * refL)' in est
+          and 'const float epsD = HC_DEPTH_CENSUS_EPS;' in est
+          and 'sum / (9.0 * 16.0)' in est)
+    check('zero motion is a soft noise-floor bonus (one 8-tap patch bit), not an acceptance margin',
+          'HC_ZERO_BONUS_ZMSAD  = 0.0035' in est and 'HC_ZERO_BONUS_CENSUS = 1.0 / 144.0' in est
+          and 'HC_ZERO_BONUS_MAD    = 0.025' in est
+          and 'HC_PROP_MARGIN_CENSUS = 1.0 / 288.0' in est and 'HC_PROP_MARGIN_ZMSAD  = 0.0005' in est
+          and 'c = max(c - zeroBonus, 0.0);' in est
+          and 'HC_CENSUS_MARGIN' not in est and 'HCMotionRefineMargin' not in est
+          and 'if (minCost < zeroCost' not in est)
+    check('depth relief is blended into matching only in low-luma-contrast patches with depth',
+          'float HCMotionShadowAlpha(' in est
+          and 'HC_DEPTH_SHADOW_LUMA_MAD  = 0.015' in est
+          and 'HC_DEPTH_SHADOW_DEPTH_MAD = 0.005' in est
+          and 'HC_DEPTH_SHADOW_ALPHA     = 0.65' in est
+          and 'HCMotionShadowAlpha(lumaMad, depthMad, HCMotionDepthGeomValid(depthC))' in est
+          and 'c += alpha * HCMotionCensusCostN(curD, sPrevD, p + off, cs);' in est
+          and 'c += alpha * HCMotionDepthZMSADSample(curDepth, sPrevDepth, uv + cand, texel);' in est)
+    check('candidate costs include the prev-closer occlusion-ordering penalty',
+          'HC_DEPTH_OCC_START   = 0.08' in est and 'HC_DEPTH_OCC_RANGE   = 0.15' in est
+          and 'HC_DEPTH_OCC_PENALTY = 0.04' in est
+          and 'float HCMotionOcclusionPenalty(' in est
+          and 'c += HCMotionOcclusionPenalty(Dc, Dp);' in est)
+    check('a frame-wide L4 mean-luma pass drives a scene-cut flag',
+          'void HCMotionMeanL4(int2 p)' in est
+          and 'abs(mean - prevMean) > HC_SCENE_CUT_THRESHOLD' in est
+          and 'HC_SCENE_CUT_THRESHOLD = 0.15' in est
+          and 'pass MotionMeanL4' in motion_fx
+          and 'MotionMeanL4CS' in motion_fx
+          and 'if (HCMotionSceneCutFlag() < 0.5)' in est)
+    check('coarse matching stages prev Census in groupshared and scores a 7x7 depth/occlusion search plus temporal seed',
+          'void HCMotionCoarse(int2 p, uint3 gtid)' in est
+          and 'for (int oy = -3; oy <= 3; ++oy)' in est
+          and 'gMotionCoarsePrevCensus[j] = tex2Dfetch(sHMotionCensusPrevL4, c);' in est
+          and 'gMotionCoarsePrevDepthCensus[j] = tex2Dfetch(sHMotionDepthCensusPrevL4, c);' in est
+          and 'float cost = HCMotionCensusCostFromN(curL, prevL);' in est
+          and 'const int2 po = int2(round(pf * size));' in est
+          and 'if (abs(po.x) > 3 || abs(po.y) > 3)' in est
+          and 'tex2Dstore(stHMotionFlow4, p, float4(float2(bestOff) * texel, 0.0, 0.0));' in est)
+    check('census refine dedups candidates into one cost loop, searches 3x3 locally and propagates in a loop with cached normals',
+          'float2 HCMotionRefineCensus(' in est
+          and 'int2 candOff[8];' in est
+          and 'for (int ci = 0; ci < candCount; ++ci)' in est
+          and 'const int2 seedOff = bestOff;' in est
+          and 'bestFlow = float2(lo) * texel;' in est
+          and 'for (int it = 0; it < 2; ++it)' in est
+          and '((gtid.x + gtid.y) & 1u) == (((uint)phase) ^ ((uint)frameFlip))' in est
+          and 'const bool neighborValid = HCMotionInFrame(np, cs);' in est
+          and 'const float3 Pn = HCMotionTilePos(tn, uv, tc, texel, tanHalf);' in est
+          and 'const float3 Nn = HCMotionGetTileNrm(tn);' in est
+          and 'clamp(exp2(depthN - depthC), 0.75, 1.35)' in est
+          and 'HC_TILE_PENALTY_CENSUS * (1.0 - lumaW * depthW * geomW)' in est
+          and 'const float errRatio = 1.0 + log2(1.0 + max(0.0, errC / (errJ + 1e-5) - 0.5));' in est
+          and 'const float3 Nc = HCMotionGetTileNrm(tc);' in est
+          and 'const float3 Pj = HCMotionTilePos(t, uv, tc, texel, tanHalf);' in est
+          and 'const float3 Nj = HCMotionGetTileNrm(t);' in est
+          and 'HCMotionGeomWeight(Pc, Nc, depthC, Pj, Nj, dj)' in est)
+    check('the 4-neighbour checkerboard loops are not unrolled',
+          '[loop]\n                for (int q = 0; q < 4; ++q)' in est
+          and '[unroll]\n                for (int q = 0; q < 4; ++q)' not in est)
+    check('sky texels cap L4 to +-1 texel and keep a 0.35 zero-motion floor at every refine level',
+          'const bool isSky = (depthC >= HC_SKY_DEPTH);' in est
+          and 'if (isSky && (abs(ox) > 1 || abs(oy) > 1))' in est
+          and est.count('zeroBonus = max(zeroBonus, 0.35 * HC_ZERO_BONUS_CENSUS);') == 2
+          and 'zeroBonus = max(zeroBonus, 0.35 * HC_ZERO_BONUS_ZMSAD);' in est)
+    check('the cooperative halo ring picks zero over raw parent flow and includes zero in neighborAvg',
+          est.count('gMotionFlowTile[tIdx] = (zCost <= pCost) ? float2(0.0, 0.0) : pFlow;') == 2
+          and 'int cohCount = 1;' in est
+          and 'float2 cohSum = 0.0;' in est)
+    check('checkerboard propagation rotates pass/phase order per frame and requires a hysteresis margin',
+          'int2 HCMotionPropOffset(bool diagonal, int q)' in est
+          and 'HC_FRAMECOUNT & 1u' in est
+          and 'HCMotionPropOffset(((it + frameFlip) & 1) != 0, q)' in est
+          and 'costN + penalty + HC_PROP_MARGIN_CENSUS < bestCost' in est
+          and 'costN + penalty + HC_PROP_MARGIN_ZMSAD + cohN < bestAdj' in est)
+    check('L0 refine dedups candidates into one ZMSAD loop, searches 3x3 locally, propagates in a loop and uses cached normals',
+          'float2 HCMotionRefineL0(' in est
+          and 'out float uniq, out float totalCost)' in est
+          and 'HCMotionL0CandidateCost(' in est
+          and 'float2 candFlow[24];' in est
+          and 'const float2 seedFlow = bestFlow;' in est
+          and 'const float2 cf = seedFlow + float2((float)lx, (float)ly) * texel;' in est
+          and 'for (int it = 0; it < 2; ++it)' in est
+          and '((gtid.x + gtid.y) & 1u) == (((uint)phase) ^ ((uint)frameFlip))' in est
+          and 'anchorSum += gMotionFlowTile[tIdx] * w;' in est
+          and 'const float2 filteredFlow = (filtW > 1e-6) ? filtSum / filtW : gMotionFlowTile[tcIdx];' in est
+          and 'flow = HCMotionSophiaStepL0(sPrevLuma, sPrevDepth, uv, texel, flow, anchorFlow, lkTc, tanHalf, curv);' in est
+          and 'if (length((candFlow[ci] - flow) * childSize) >= 0.9)' in est
+          and 'if (farCost > 1e8 && max(curv.x, curv.y) > 1e-6)' in est
+          and 'const float2 probeAxis = (curv.x >= curv.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);' in est
+          and 'const float2 cPosFlow = flow + 2.0 * probeAxis * texel;' in est
+          and 'const float2 cNegFlow = flow - 2.0 * probeAxis * texel;' in est
+          and 'uniq = (farCost > 1e8) ? 1.0 : saturate((farCost - totalCost) / (farCost + HC_UNIQ_EPS));' in est)
+    check('Sophia is at L0 with decoupled diagonal curvature, zero-mean residuals and trust-region clipping',
+          'float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2 uv, float2 texel,' in est
+          and 'float2 flow, float2 anchor, int2 tileCenter, float2 tanHalf,' in est
+          and 'out float2 outCurvature)' in est
+          and 'const int window = 4;' in est and 'const int size = 6;' in est
+          and 'gMotionLkCurr' in est and 'gMotionLkDepth' in est
+          and 'HCMotionSampleLkTile' in est and 'HCMotionSampleLkDepth' in est
+          and 'curvLuma = max(curvLuma / weightSum - gradientMean * gradientMean, 0.0);' in est
+          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_SOPHIA_TRACE_SHADOW);' in est
+          and 'curvDepth += w * (gd * gd);' in est
+          and 'const float gdU = 0.125 * (depths[' in est
+          and 'const float ed = 0.25 * (tex2Dlod(sPrevDepthTex' in est
+          and 'HC_SOPHIA_FLOOR        = 3.5e-5' in est
+          and 'HC_SOPHIA_APERTURE     = 0.20' in est
+          and 'HC_SOPHIA_CONTRAST_MAD = 1.0 / 255.0' in est
+          and 'float curvXY = 0.0;' in est
+          and 'curvXY += w * (g.x * g.y);' in est
+          and 'curvXY = curvXY / weightSum - gradientMean.x * gradientMean.y;' in est
+          and 'const float cornerness = (4.0 * det) / max(trace * trace, 1e-12);' in est
+          and 'const float aperture = HC_SOPHIA_APERTURE * (1.0 - cornerness) * trace;' in est
+          and 'const int numSteps = (madPreset < HC_SOPHIA_CONTRAST_MAD) ? 1 : 3;' in est
+          and 'sHMotionBlueNoise' in est and 'BlueNoiseHC512.png' in est
+          and 'const float2 axisU = float2(cosP, -sinP);' in est
+          and 'const float2 axisV = float2(sinP, cosP);' in est
+          and 'inside0' in est
+          and 'float meanE = 0.0;' in est and 'float meanEd = 0.0;' in est
+          and 'static const float trustRadius[3] = { 0.75, 0.45, 0.25 };' in est
+          and 'const float2 totalGrad = gradObj + prior * (position - target);' in est
+          and 'const float2 step = clamp(totalGrad / denom, -trustRadius[n], trustRadius[n]);' in est
+          and 'outCurvature = curv;' in est
+          and 'HCMotionGetTileNrm(tileCenter - int2(2, 2));' in est
+          and 'HCMotionGetTileNrm(ts - int2(2, 2));' in est
+          and 'HCMotionGeomWeight(Pc, Nc, centerDepth, Ps, Ns, dSample)' in est
+          and 'HCMotionDepthWeight(centerDepth, dSample)' in est
+          and 'HCMotionLKInside(at.x, texel.x * HC_SOPHIA_BORDER)' in est
+          and 'outCurvature = float2(0.0, 0.0);' in est
+          and 'if (weightSum < 1e-5)' in est
+          and 'if (max(curv.x, curv.y) < 1e-12)' in est
+          and 'if (ssum < 1e-5)' in est
+          and 'HCMotionLKEigen' not in est and 'HCMotionLKStepL0' not in est
+          and 'HC_LK_' not in est)
+    check('view-space geometry uses HC Camera focal/gate with a 60 degree fallback and corrected NDC projection',
+          'float2 HCMotionTanHalfFov()' in est
+          and 'if (HCCam_Linked())' in est and 'HCCam_FocalMm()' in est and 'HCCam_GateH()' in est
+          and '0.5 * HCCam_GateH() / focal' in est and '0.577350269' in est
+          and 'float3 HCMotionViewPos(float2 uv, float D, float2 tanHalf)' in est
+          and 'ndc.x * tanHalf.x * z, ndc.y * tanHalf.y * z, z' in est
+          and 'float3 HCMotionDepthNormal(float2 uv, float Dc, float Dl, float Dr, float Du, float Dd, float2 texel, float2 tanHalf)' in est
+          and 'abs(Dr - Dc) < abs(Dc - Dl)' in est and 'abs(Dd - Dc) < abs(Dc - Du)' in est
+          and 'cross(Pdy, Pdx)' in est and 'if (n.z > 0.0)' in est
+          and 'float HCMotionGeomWeight(float3 Pc, float3 Nc, float Dc, float3 Pn, float3 Nn, float Dn)' in est
+          and 'pow(dn, HC_GEOM_NORMAL_POW)' in est
+          and 'void HCMotionFillTileNormals(uint flat, int2 origin, float2 texel, float2 tanHalf)' in est
+          and 'float3 HCMotionGetTileNrm(int2 t)' in est
+          and 'gMotionNormTile[idx] = HCMotionTileNrm(t, uvT, t, texel, tanHalf);' in est
+          and 'HC_GEOM_NORMAL_POW   = 8.0' in est and 'HC_GEOM_PLANE_SIGMA  = 0.015' in est)
+    check('depth weight and disocclusion use log2 depth with neutral one-sided/sky fallbacks',
+          'float HCMotionDepthWeight(float Dc, float Dn)' in est
+          and 'if (!vc && !vn)\n        return 1.0;' in est
+          and 'if (vc != vn)\n        return 0.001;' in est
+          and 'HC_DEPTH_REL_SIGMA   = 0.08' in est
+          and 'HC_DEPTH_DISOCC_TOL  = 0.05' in est
+          and 'HC_DEPTH_DISOCC_SIGMA = 0.08' in est
+          and 'const float dOcc = max(0.0, depthC - depthWarp - HC_DEPTH_DISOCC_TOL);' in est
+          and 'HC_SKY_DEPTH         = -0.007232' in est)
+    check('filter confidence is exp(-18*C1) times floored uniqueness and warped-depth occlusion, without a contrast gate',
+          'const float resFactor = exp(-HC_RESIDUAL_CONF_GAIN * max(totalC, 0.0));' in est
+          and 'const float cUniq = lerp(HC_UNIQ_FLOOR, 1.0, saturate(gMotionUniqTile[tcIdx]));' in est
+          and 'const float confidence = saturate(resFactor * cUniq * cOcc);' in est
+          and 'HC_RESIDUAL_CONF_GAIN = 18.0' in est and 'HC_UNIQ_FLOOR        = 0.35' in est
+          and 'saturate(mad / 0.01)' not in est
+          and 'lerp(0.5, 1.0, spatial)' not in est
+          and 'flow *= smoothstep' not in est)
+    check('filter uses a confidence-weighted soft 3x3 vector median with log-depth and geometry weights',
+          'const float preConf = exp(-HC_RESIDUAL_CONF_GAIN * max(gMotionCostTile[tIdx], 0.0))' in est
+          and 'medW[j] = lumaW * depthW * geomW * (0.1 + preConf);' in est
+          and 'score += medW[j] * length((vi - medFlow[j]) * pxScale);' in est
+          and 'flatPatch' not in est and 'wTex' not in est
+          and 'sHMotionFlowFwd2' not in est and 'HC_MOTION_LRC_TOL' not in est)
+    check('occlusion falls back to neighbour flow-jump gating when depth is unavailable',
+          'float cOcc = 1.0;' in est
+          and 'cOcc = exp(-(dOcc * dOcc) / (2.0 * HC_DEPTH_DISOCC_SIGMA * HC_DEPTH_DISOCC_SIGMA));' in est
+          and 'jumpPx = max(jumpPx, length((flow - gMotionFlowTile[t.y * 12 + t.x]) * pxScale));' in est
+          and 'cOcc = saturate(1.0 - max(0.0, jumpPx - 4.0) / 16.0);' in est)
+    check('the filter writes only the shared flow; a separate commit writes history, depth, mean and stamp',
+          'void HCMotionCommit(int2 p)' in est
+          and 'TexHMotionPrevL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format = RGBA16F; };' in est
+          and 'tex2Dstore(stHC_MotionFlow, p, float4(flow, confidence, lumaC));' in est
+          and 'tex2Dstore(stHMotionPrevL0, p, float4(luma, f.x, f.y, f.z));' in est
+          and 'tex2Dstore(stHMotionDepthPrevL0, p, float4(depth, 0.0, 0.0, 0.0));' in est
+          and 'tex2Dstore(stHC_MotionStamp, int2(0, 0), float4((float)((HC_FRAMECOUNT & 0xFFFFFu) + 1u),' in est
+          and 'tex2Dstore(stHMotionPrevL0, p, float4(lumaC, flow.x, flow.y, confidence));' not in est
+          and 'tex2Dstore(stHMotionDepthPrevL0, p, float4(depthC, 0.0, 0.0, 0.0));' not in est
+          and 'sHMotionPrevL0Point' in est)
+    check('a reset frame writes zero flow/confidence and the commit still stores luma, depth, mean and stamp',
+          'tex2Dstore(stHC_MotionFlow, p, float4(0.0, 0.0, 0.0, luma));' in est
+          and 'const float4 f = tex2Dfetch(sHC_MotionFlow, p);' in est
+          and 'tex2Dstore(stHMotionPrevL0, p, float4(luma, f.x, f.y, f.z));' in est
+          and 'tex2Dstore(stHMotionMeanL4Prev, int2(0, 0), float4(tex2Dfetch(sHMotionMeanL4, int2(0, 0)).r, 0.0, 0.0, 0.0));' in est)
+    check('filtered flow is RGBA16F with confidence and luma',
+          'tex2Dstore(stHC_MotionFlow, p, float4(flow, confidence, lumaC))' in est)
+    check('raw L0 flow carries flow, total cost and uniqueness',
+          'texture TexHMotionFlow0Raw { Width = HMOTION_W0; Height = HMOTION_H0; Format = RGBA16F; };' in est
+          and 'tex2Dstore(stHMotionFlow0Raw, int2(tid.xy), float4(flow, totalCost, uniq));' in motion_fx)
+    check('the ForwardL2 pass and LRC are gone; history is committed in its own pass',
+          'HCMotionForwardL2' not in est and 'HCMotionCommit' in est
+          and 'MotionForwardL2' not in motion_fx and 'MotionCommit' in motion_fx
+          and 'TexHMotionFlowFwd2' not in est and 'sHMotionFlowFwd2' not in est
+          and 'HC_MOTION_LRC_TOL' not in est)
+    for s in ('sHMotionFlow4', 'sHMotionFlow3', 'sHMotionFlow2', 'sHMotionFlow1',
+              'sHMotionFlow0Raw', 'sHMotionPrevL0Point', 'sHC_MotionFlow', 'sHC_MotionStamp',
+              'sHMotionMeanL4', 'sHMotionMeanL4Prev', 'sHMotionSceneCut'):
+        check('%s is POINT' % s, mag_of(s) == 'POINT', str(mag_of(s)))
+    for s in ('sHMotionCurrL0', 'sHMotionCurrL1', 'sHMotionPrevL0', 'sHMotionPrevL1',
+              'sHMotionCensusCurrL1', 'sHMotionCensusPrevL4',
+              'sHMotionDepthCensusCurrL1', 'sHMotionDepthCensusPrevL4'):
+        check('%s stays LINEAR/POINT as declared' % s, mag_of(s) in ('LINEAR', 'POINT'), str(mag_of(s)))
+    check('depth samplers are POINT/current and LINEAR/previous',
+          mag_of('sHMotionDepthCurrL0') == 'POINT' and mag_of('sHMotionDepthPrevL0') == 'LINEAR')
+    check('downsample uses the 8-tap filter and a valid log-depth 2x2 average',
+          '0.37487566' in est and '2.907' in est and 'float acc = 0.0;' in est
+          and 'float HCMotionDepthAverage4(' in est and est.count('HCMotionDepthAverage4(') >= 8)
+    check('groupshared tiles are flat 1D arrays',
+          'groupshared uint   gMotionCoarseCurrCensus[100];' in est
+          and 'groupshared uint   gMotionCoarsePrevCensus[256];' in est
+          and 'groupshared float  gMotionCurrTile[144];' in est
+          and 'groupshared float  gMotionDepthTile[144];' in est
+          and 'groupshared float2 gMotionFlowTile[144];' in est
+          and 'groupshared uint   gMotionCensusTile[144];' in est
+          and 'groupshared uint   gMotionDepthCensusTile[144];' in est
+          and 'groupshared float3 gMotionNormTile[100];' in est
+          and 'groupshared float  gMotionLkCurr[256];' in est
+          and 'groupshared float  gMotionLkDepth[256];' in est
+          and not re.search(r'groupshared[^;]*\]\s*\[', est))
+    check('the composite samples opposite the backward flow',
+          'uv - shiftPx * float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT)' in shutter)
+    check('HC Shutter consumes the full-res field without its own upsample',
+          'HCMotionSampleFlow(uv, HCMotionLuma(orig.rgb))' in shutter
+          and 'exp2(-16.0 * abs(fullLuma - s.a))' not in shared)
+    check('full-res depth/normal-guided upsample uses the 2x2 L0 footprint, regression, clamping and low-contrast weight',
+          'float4 HCMotionUpsampleFlow(float2 uv)' in est
+          and 'const float zFull = ReShade::GetLinearizedDepth(uv);' in est
+          and 'const float3 nFull = HCMotionReconstructNormalFull(uv, zFull);' in est
+          and 'const float2 l0Size = float2((float)HMOTION_W0, (float)HMOTION_H0);' in est
+          and 'const float lowFactor = lerp(1.0, 0.25, saturate(1.0 - madL * 255.0));' in est
+          and 'const float2 flowOut = clamp(a + b * zFull, minFlow, maxFlow);' in est
+          and 'const float wConf = max(data[k].z * lowFactor, 0.05);' in est
+          and 'const float err = abs(zFull - exp2(dl0));' in est
+          and 'tex2Dstore(stHMotionNormalL0, p, float4(Nc, HCMotionDepthGeomValid(depthC) ? 1.0 : 0.0));' in est
+          and 'texture TexHMotionNormalL0' in est)
+    check('luma packing adds the Launchpad pedestal and the debug overlay has no stationary dot lattice',
+          'HC_MOTION_LUMA_PEDESTAL = 0.05' in shared
+          and 'return l / (1.0 + l) + HC_MOTION_LUMA_PEDESTAL;' in shared
+          and 'const bool   valid = magPx >= 0.35;' in est
+          and 'gridCov' not in est)
+
+    # --- compile tiers ---
+    rc, n, log = entry_count(find_shader('HC_Motion.fx'))
+    check('HC_Motion.fx compiles to 19 entry points', rc == 0 and n == 19,
+          '%d entry points | %s' % (n, log.strip()[:120]))
+    rc, n, log = entry_count(find_shader('HC_Shutter.fx'))
+    check('HC_Shutter.fx compiles to 2 entry points', rc == 0 and n == 2,
+          '%d entry points | %s' % (n, log.strip()[:120]))
+
+    check('debug view is off by default and behind HC_MOTION_DEBUG',
+          re.search(r'#define HC_MOTION_DEBUG 0', shared) is not None
+          and re.search(r'#if HC_MOTION_DEBUG\s*\nuniform int DebugView', motion_fx) is not None
+          and '#if HC_MOTION_DEBUG' not in shutter)
+    check('debug menu belongs to HC Motion and offers arrows, field, confidence, warp, split and coarse',
+          'Off\\0Motion Vectors\\0Flow Field\\0Motion Confidence\\0Warp Check\\0Motion Split\\0Coarse Field\\0' in motion_fx
+          and 'HCMotionDebugArrows' in est and 'HCMotionToColor' in est
+          and 'HCMotionConfidenceColor' in est
+          and 'float4 HCMotionDebugPS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target' in motion_fx
+          and re.search(r'#if HC_MOTION_DEBUG\n    // After the commit/upsample[^\n]*\n    pass DebugComposite', motion_fx) is not None)
+    rc, n, log = entry_count(find_shader('HC_Motion.fx'), ('HC_MOTION_DEBUG=1',))
+    check('HC_Motion.fx compiles with HC_MOTION_DEBUG=1 without warnings',
+          rc == 0 and n == 20 and not any('warning' in line.lower() for line in log.splitlines()),
+          ' | '.join(log.strip().splitlines()[:2]))
+    rc, n, log = entry_count(find_shader('HC_Motion.fx'), ('HC_MOTION_DEBUG=1', 'HC_NO_LINK_WARNING=1'))
+    check('HC_Motion.fx compiles with HC_MOTION_DEBUG=1 and HC_NO_LINK_WARNING=1',
+          rc == 0 and n == 20 and not any('warning' in line.lower() for line in log.splitlines()),
+          ' | '.join(log.strip().splitlines()[:2]))
+    for defs in (('HC_MOTION_DEBUG=1',), ('HC_MOTION_DEBUG=1', 'HC_NO_LINK_WARNING=1')):
+        rc, n, log = entry_count(find_shader('HC_Shutter.fx'), defs)
+        check('HC_Shutter.fx compiles with %s' % '+'.join(defs),
+              rc == 0 and n == 2 and not any('warning' in line.lower() for line in log.splitlines()),
+              ' | '.join(log.strip().splitlines()[:2]))
+    for space in ('BUFFER_COLOR_SPACE=3', 'BUFFER_COLOR_SPACE=4'):
+        rc, n, log = entry_count(find_shader('HC_Motion.fx'), (space,))
+        check('HC_Motion.fx compiles with %s to 19 entry points without warnings' % space,
+              rc == 0 and n == 19 and not any('warning' in line.lower() for line in log.splitlines()),
+              ' | '.join(log.strip().splitlines()[:2]))
+        rc, n, log = entry_count(find_shader('HC_Shutter.fx'), (space,))
+        check('HC_Shutter.fx compiles with %s to 2 entry points without warnings' % space,
+              rc == 0 and n == 2 and not any('warning' in line.lower() for line in log.splitlines()),
+              ' | '.join(log.strip().splitlines()[:2]))
+    check('UI splits Shutter / Lamp Flicker / Shutter - Advanced / Debug',
+          shutter.count('ui_category = "Shutter";') == 3
+          and shutter.count('ui_category = "Lamp Flicker";') == 4
+          and shutter.count('ui_category = "Shutter - Advanced";') == 4)
+
+    # --- numeric mirrors ---
+    rnd = random.Random(1234)
+
+    def est_const(name):
+        m = re.search(r'static const float %s\s*=\s*([^;]+);' % name, est)
+        if not m:
+            raise KeyError(name)
+        expr = m.group(1).strip()
+        if not re.fullmatch(r'[0-9eE+*/().\-\s]+', expr):
+            raise KeyError(name + ': ' + expr)
+        return float(eval(expr, {'__builtins__': {}}, {}))
+
+    census_eps_min = est_const('HC_CENSUS_EPS_MIN')
+    census_kappa = est_const('HC_CENSUS_EPS_KAPPA')
+    depth_census_eps = est_const('HC_DEPTH_CENSUS_EPS')
+    zero_bonus_zmsad = est_const('HC_ZERO_BONUS_ZMSAD')
+    zero_bonus_census = est_const('HC_ZERO_BONUS_CENSUS')
+    zero_bonus_mad = est_const('HC_ZERO_BONUS_MAD')
+    prop_margin_census = est_const('HC_PROP_MARGIN_CENSUS')
+    prop_margin_zmsad = est_const('HC_PROP_MARGIN_ZMSAD')
+    luma_sigma = est_const('HC_LUMA_SIGMA')
+    depth_rel_sigma = est_const('HC_DEPTH_REL_SIGMA')
+    depth_diso_tol = est_const('HC_DEPTH_DISOCC_TOL')
+    depth_diso_sigma = est_const('HC_DEPTH_DISOCC_SIGMA')
+    shadow_luma_mad = est_const('HC_DEPTH_SHADOW_LUMA_MAD')
+    shadow_depth_mad = est_const('HC_DEPTH_SHADOW_DEPTH_MAD')
+    shadow_alpha_gain = est_const('HC_DEPTH_SHADOW_ALPHA')
+    occ_start = est_const('HC_DEPTH_OCC_START')
+    occ_range = est_const('HC_DEPTH_OCC_RANGE')
+    occ_penalty = est_const('HC_DEPTH_OCC_PENALTY')
+    geom_plane_sigma = est_const('HC_GEOM_PLANE_SIGMA')
+    geom_normal_pow = est_const('HC_GEOM_NORMAL_POW')
+    tile_penalty_census = est_const('HC_TILE_PENALTY_CENSUS')
+    tile_penalty_zmsad = est_const('HC_TILE_PENALTY_ZMSAD')
+    conf_gain = est_const('HC_RESIDUAL_CONF_GAIN')
+    uniq_floor = est_const('HC_UNIQ_FLOOR')
+    uniq_eps = est_const('HC_UNIQ_EPS')
+    scene_cut_threshold = est_const('HC_SCENE_CUT_THRESHOLD')
+    sky_depth = est_const('HC_SKY_DEPTH')
+    no_depth_limit = est_const('HC_NO_DEPTH_LIMIT')
+    sophia_sigma = est_const('HC_SOPHIA_SIGMA')
+    sophia_prior = est_const('HC_SOPHIA_PRIOR')
+    sophia_floor = est_const('HC_SOPHIA_FLOOR')
+    sophia_border = est_const('HC_SOPHIA_BORDER')
+    sophia_trace_shadow = est_const('HC_SOPHIA_TRACE_SHADOW')
+    sophia_aperture = est_const('HC_SOPHIA_APERTURE')
+    sophia_contrast_mad = est_const('HC_SOPHIA_CONTRAST_MAD')
+    coherence_mad = est_const('HC_COHERENCE_MAD')
+    coherence_weight = est_const('HC_COHERENCE_WEIGHT')
+    luma_pedestal = float(re.search(r'HC_MOTION_LUMA_PEDESTAL\s*=\s*([0-9.]+);', shared).group(1))
+
+    def zmsad(a, b):
+        ma = sum(a) / 9.0
+        mb = sum(b) / 9.0
+        return sum(abs((x - ma) - (y - mb)) for x, y in zip(a, b)) / 9.0
+
+    a = [0.2 + 0.3 * rnd.random() for _ in range(9)]
+    b = [x * 0.8 + 0.1 for x in a]
+    check('ZMSAD ignores an additive exposure shift',
+          abs(zmsad(a, b) - zmsad(a, [x + 0.37 for x in b])) < 1e-9)
+
+    # Census descriptor mirror (8 immediate 3x3 taps, MCT 3x3 reference, Weber luma / fixed log2
+    # depth deadband, packed gt/lt with 8 bits each) and normalized cost (bits per descriptor / 16).
+    taps = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if not (dx == 0 and dy == 0)]
+    ring = [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+
+    def census_desc(f, x, y, depth=False):
+        ref = sum(f(x + dx, y + dy) for dx, dy in ring) / 9.0
+        eps = depth_census_eps if depth else max(census_eps_min, census_kappa * ref)
+        gt = 0
+        lt = 0
+        for i, (dx, dy) in enumerate(taps):
+            v = f(x + dx, y + dy)
+            if v > ref + eps:
+                gt |= (1 << i)
+            if v < ref - eps:
+                lt |= (1 << i)
+        return (lt << 8) | gt
+
+    def hamming(x, y):
+        return bin(x ^ y).count('1')
+
+    def comp(v):
+        return v / (1.0 + v)
+
+    def tex(x, y):
+        return (0.35 + 0.10 * math.sin(x * 1.3 + 0.4) + 0.09 * math.cos(y * 1.7 - 0.2)
+                + 0.07 * math.sin((x - y) * 0.9))
+
+    def luma_tex(x, y):
+        return comp(max(tex(x, y), 0.0)) + luma_pedestal
+
+    d0 = census_desc(luma_tex, 0, 0)
+    for name, tf in (('an additive exposure lift', lambda v: v + 0.10),
+                     ('a +1 EV gain', lambda v: v * 2.0),
+                     ('a -2 EV shadow', lambda v: v * 0.25),
+                     ('a gamma change', lambda v: v ** 1.5)):
+        d = census_desc(lambda x, y: comp(min(1.0, max(0.0, tf(tex(x, y))))) + luma_pedestal, 0, 0)
+        check('luma Census is invariant to %s' % name, hamming(d0, d) <= 2, '%d bits' % hamming(d0, d))
+    check('luma Census separates a wrong one-texel offset', hamming(d0, census_desc(luma_tex, 1, 0)) > 4,
+          '%d bits' % hamming(d0, census_desc(luma_tex, 1, 0)))
+
+    def noisy(seed):
+        r = random.Random(seed)
+        vals = {(x, y): max(0.0, 0.04 + r.gauss(0, 0.002)) for y in range(-2, 3) for x in range(-2, 3)}
+        return census_desc(lambda x, y: comp(vals[(x, y)]) + luma_pedestal, 0, 0)
+    check('luma Census is stable on a flat noisy patch', hamming(noisy(1), noisy(2)) <= 2,
+          '%d bits' % hamming(noisy(1), noisy(2)))
+
+    def depth_tex(x, y):
+        return -3.0 + 0.4 * math.sin(x * 1.9 + 0.2) + 0.3 * math.cos(y * 2.3 - 0.4) + 0.2 * math.sin((x + y) * 1.7)
+    dd0 = census_desc(depth_tex, 0, 0, depth=True)
+    check('depth Census is invariant to a multiplicative depth change (constant log2 shift)',
+          hamming(dd0, census_desc(lambda x, y: depth_tex(x, y) + 0.37, 0, 0, depth=True)) <= 2,
+          '%d bits' % hamming(dd0, census_desc(lambda x, y: depth_tex(x, y) + 0.37, 0, 0, depth=True)))
+    check('depth Census separates a wrong one-texel offset',
+          hamming(dd0, census_desc(depth_tex, 1, 0, depth=True)) > 4,
+          '%d bits' % hamming(dd0, census_desc(depth_tex, 1, 0, depth=True)))
+
+    def norm_cost(bits):
+        return bits / 16.0
+    check('Census Hamming cost is normalized to bits per 16-bit descriptor',
+          abs(norm_cost(0) - 0.0) < 1e-12 and abs(norm_cost(8) - 0.5) < 1e-12 and abs(norm_cost(16) - 1.0) < 1e-12)
+    check('the zero bonus equals one bit across the 3x3 patch',
+          abs(zero_bonus_census - 1.0 / 144.0) < 1e-12 and abs(norm_cost(1.0 / 9.0) - 1.0 / 144.0) < 1e-12)
+
+    # Zero bonus / true-min selection mirror: zero is a candidate, gets the noise-floor bonus only in
+    # low-MAD patches, the adjusted cost is clamped at 0, and no acceptance margin is applied.
+    def adjusted(cost, is_zero, luma_mad, bonus):
+        if is_zero:
+            return max(cost - bonus * max(0.0, min(1.0, 1.0 - luma_mad / zero_bonus_mad)), 0.0)
+        return cost
+
+    def select_min(zero_raw, candidates, luma_mad, bonus):
+        best_cost = adjusted(zero_raw, True, luma_mad, bonus)
+        best_off = (0, 0)
+        for cost, off in candidates:
+            c = adjusted(cost, off == (0, 0), luma_mad, bonus)
+            if c < best_cost:
+                best_cost = c
+                best_off = off
+        return best_off, best_cost
+
+    check('tournament selection is true-min, order-independent and has no margin',
+          select_min(5.0, [(0.9, (1, 0)), (0.0, (2, 0))], 0.1, zero_bonus_census)[0] == (2, 0)
+          and select_min(5.0, [(0.0, (2, 0)), (0.9, (1, 0))], 0.1, zero_bonus_census)[0] == (2, 0)
+          and select_min(0.5, [(0.0, (1, 0))], 0.1, zero_bonus_census)[0] == (1, 0)
+          and select_min(5.0, [(3.0, (2, 0)), (3.0, (1, 0))], 0.1, zero_bonus_census)[0] == (2, 0))
+    check('the noise-floor zero bonus prefers zero only in low-MAD patches and clamps at zero',
+          select_min(0.01, [(0.009, (1, 0))], 0.004, zero_bonus_zmsad)[0] == (0, 0)
+          and select_min(0.01, [(0.009, (1, 0))], 0.1, zero_bonus_zmsad)[0] == (1, 0)
+          and adjusted(0.0005, True, 0.0, zero_bonus_zmsad) == 0.0
+          and select_min(0.01, [(0.006, (1, 0))], 0.004, zero_bonus_census)[0] == (0, 0))
+
+    # Coarse Census search mirror: 30x17 L4 grid, true shift (3,-2), true-min scan with no margin.
+    W4, H4 = 30, 17
+    s_true = (3, -2)
+
+    def field(x, y):
+        return comp(0.40 + 0.12 * math.sin(x * 0.31 + 0.2) + 0.10 * math.sin(y * 0.43 - 0.5)
+                    + 0.07 * math.sin((x + y) * 0.23 + 1.0))
+
+    def clampg(x, y):
+        return max(0, min(W4 - 1, x)), max(0, min(H4 - 1, y))
+
+    def desc_curr(x, y):
+        return census_desc(lambda xx, yy: field(*clampg(xx, yy)), x, y)
+
+    def desc_prev(x, y):
+        return census_desc(lambda xx, yy: field(clampg(xx - s_true[0], yy - s_true[1])[0],
+                                                clampg(xx - s_true[0], yy - s_true[1])[1]), x, y)
+
+    px, py = 15, 8
+
+    def coarse_cost(ox, oy):
+        s = 0
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                s += hamming(desc_curr(px + dx, py + dy), desc_prev(px + ox + dx, py + oy + dy))
+        return norm_cost(s / 9.0)
+
+    best_cost = coarse_cost(0, 0)
+    best_off = (0, 0)
+    for oy in range(-3, 4):
+        for ox in range(-3, 4):
+            if ox == 0 and oy == 0:
+                continue
+            c = coarse_cost(ox, oy)
+            if c < best_cost:
+                best_cost = c
+                best_off = (ox, oy)
+    check('L4 Census 7x7 search recovers the +192/-128 px shift with true-min and no margin',
+          best_off == s_true and best_cost < 1e-9, str((best_off, best_cost)))
+
+    # Cascade capture mirror: the coarse L4 grid is 64 px, and the local 3x3 search at L3..L0
+    # narrows the seed by one texel per level. A 10-45 px pan that rounds to zero at L4 must still
+    # land within half an L0 texel (2 px) by the time Sophia starts.
+    def cascade(true_px, seed=0.0):
+        best = seed
+        for texel_px in (32.0, 16.0, 8.0, 4.0):
+            best = min((best + d * texel_px for d in (-1.0, 0.0, 1.0)),
+                       key=lambda v: abs(v - true_px))
+        return best
+    check('local 3x3 cascade captures sub-L4 motion (10/30/45 px) within 2 px, and 100 px from an L4 seed',
+          all(abs(cascade(t) - t) <= 2.0 for t in (10.0, 30.0, 45.0))
+          and abs(cascade(100.0, 128.0) - 100.0) <= 2.0
+          and abs(cascade(100.0, 64.0) - 100.0) <= 2.0)
+
+    # Checkerboard propagation mirror: one cell with the true vector, all others zero; two iterations
+    # of even/odd phases spread it across the 3x3 tile through the four immediate neighbours.
+    def checkerboard_propagate(costs, flows, luma, true_flow, zero_cost, candidate_cost, penalty=0.0):
+        n = 3
+        c = [row[:] for row in costs]
+        f = [row[:] for row in flows]
+        for _ in range(2):
+            for phase in (0, 1):
+                for y in range(n):
+                    for x in range(n):
+                        if ((x + y) & 1) != phase:
+                            continue
+                        best_cost = c[y][x]
+                        best_flow = f[y][x]
+                        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nx, ny = x + ox, y + oy
+                            if not (0 <= nx < n and 0 <= ny < n):
+                                continue
+                            cn = candidate_cost(f[ny][nx])
+                            w = math.exp(-(luma[y][x] - luma[ny][nx]) ** 2 / (2 * luma_sigma * luma_sigma))
+                            if cn + penalty * (1.0 - w) < best_cost:
+                                best_cost = cn
+                                best_flow = f[ny][nx]
+                        c[y][x] = best_cost
+                        f[y][x] = best_flow
+        return f
+    true_flow = (1.0, 0.0)
+    costs3 = [[0.1, 0.1, 0.1], [0.1, 0.1, 0.1], [0.1, 0.1, 0.1]]
+    flows3 = [[(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), true_flow, (0.0, 0.0)], [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]]
+    luma3 = [[0.5] * 3 for _ in range(3)]
+    prop = checkerboard_propagate(costs3, flows3, luma3, true_flow,
+                                  lambda fl: 0.1, lambda fl: 0.02 if fl == true_flow else 0.1)
+    check('two checkerboard iterations spread a true vector through the four immediate neighbours',
+          all(prop[y][x] == true_flow for y in range(3) for x in range(3)), str(prop))
+
+    def err_guided_weight(luma_c, luma_j, err_c, err_j, depth_w=1.0, geom_w=1.0):
+        luma_w = math.exp(-(luma_c - luma_j) ** 2 / (2 * luma_sigma * luma_sigma))
+        err_ratio = 1.0 + math.log2(1.0 + max(0.0, err_c / (err_j + 1e-5) - 0.5))
+        return luma_w * depth_w * geom_w * err_ratio
+    check('error-guided filter weight favors low-error neighbours and is continuous in luma',
+          err_guided_weight(0.5, 0.5, 0.10, 0.01) > 3.0 * err_guided_weight(0.5, 0.5, 0.10, 0.5)
+          and abs(err_guided_weight(0.5, 0.5, 0.1, 0.1) - (1.0 + math.log2(1.0 + 0.1 / (0.1 + 1e-5) - 0.5))) < 1e-12
+          and abs(err_guided_weight(0.5, 0.5 + 0.001, 0.1, 0.1) / err_guided_weight(0.5, 0.5, 0.1, 0.1) - 1.0) < 0.01
+          and err_guided_weight(0.5, 0.5, 0.1, 0.1, depth_w=0.001) < 0.01)
+
+    # Sophia mirror: luma-only (depth unavailable => geometry/depth weights are 1 and the shadow
+    # depth branch is off), 4x4 window in a 6x6 template, decoupled diagonal curvature
+    # preconditioning, zero-mean residuals, 3 iterations with decaying trust radii.
+    N = 128.0
+    TEX = 1.0 / N
+    SOPHIA_TRUST = (0.75, 0.45, 0.25)
+
+    def pat(x, y):
+        return (0.5 + 0.18 * math.sin(x * 0.35 + 0.3) + 0.15 * math.sin(y * 0.42 - 0.7)
+                + 0.12 * math.sin((x + y) * 0.22 + 1.1) + 0.08 * math.sin((x - y) * 0.55 + 0.2))
+
+    def bilinearly(f, x, y):
+        x0 = math.floor(x)
+        y0 = math.floor(y)
+        fx = x - x0
+        fy = y - y0
+        return ((1 - fy) * ((1 - fx) * f(x0, y0) + fx * f(x0 + 1, y0))
+                + fy * ((1 - fx) * f(x0, y0 + 1) + fx * f(x0 + 1, y0 + 1)))
+
+    def sophia_step(uv, flow_uv, anchor_uv, m_tex, pattern=pat, exposure=0.0, theta=0.0):
+        texel = TEX
+        window = 4
+        size = 6
+        middle = 0.5 * (window + 1)
+        texels = (flow_uv[0] / texel, flow_uv[1] / texel)
+        shift = (-0.5 * (texels[0] - round(texels[0])) * texel,
+                 -0.5 * (texels[1] - round(texels[1])) * texel)
+        axis_u = (math.cos(theta), -math.sin(theta))
+        axis_v = (math.sin(theta), math.cos(theta))
+
+        def rot(off):
+            return (off[0] * axis_u[0] + off[1] * axis_v[0],
+                    off[0] * axis_u[1] + off[1] * axis_v[1])
+
+        vals = {}
+        for k in range(36):
+            ox = (k % size) - 0.5 * (size - 1)
+            oy = (k // size) - 0.5 * (size - 1)
+            ro = rot((ox, oy))
+            vals[k] = bilinearly(pattern, (uv[0] + shift[0] + ro[0] * texel) * N - 0.5,
+                                 (uv[1] + shift[1] + ro[1] * texel) * N - 0.5)
+        center = bilinearly(pattern, (uv[0] + shift[0]) * N - 0.5, (uv[1] + shift[1]) * N - 0.5)
+        mean_preset = sum(vals[j * size + i] for j in range(1, window + 1) for i in range(1, window + 1)) / 16.0
+        mad_preset = sum(abs(vals[j * size + i] - mean_preset)
+                         for j in range(1, window + 1) for i in range(1, window + 1)) / 16.0
+        w = [0.0] * 16
+        for j in range(1, window + 1):
+            for i in range(1, window + 1):
+                offx = i - middle
+                offy = j - middle
+                dl = vals[j * size + i] - center
+                w[(j - 1) * window + i - 1] = (math.exp(-(offx * offx + offy * offy) / (2 * sophia_sigma * sophia_sigma))
+                                               * math.exp(-(dl * dl) / (2 * luma_sigma * luma_sigma)))
+        position0 = (flow_uv[0] / texel, flow_uv[1] / texel)
+
+        def inside(pos):
+            arr = [0.0] * 16
+            for j in range(1, window + 1):
+                for i in range(1, window + 1):
+                    offx = i - middle
+                    offy = j - middle
+                    ro = rot((offx, offy))
+                    atx = uv[0] + shift[0] + (pos[0] + ro[0]) * texel
+                    aty = uv[1] + shift[1] + (pos[1] + ro[1]) * texel
+                    arr[(j - 1) * window + i - 1] = (
+                        (1.0 if abs(atx - 0.5) <= 0.5 - sophia_border * texel else 0.0)
+                        * (1.0 if abs(aty - 0.5) <= 0.5 - sophia_border * texel else 0.0))
+            return arr
+
+        ins0 = inside(position0)
+        ws = 0.0
+        gmx = gmy = 0.0
+        cx = cy = cxy = 0.0
+        for j in range(1, window + 1):
+            for i in range(1, window + 1):
+                idx = (j - 1) * window + i - 1
+                wt = w[idx] * ins0[idx]
+                gu = 0.5 * (vals[j * size + i + 1] - vals[j * size + i - 1])
+                gv = 0.5 * (vals[(j + 1) * size + i] - vals[(j - 1) * size + i])
+                gx = gu * axis_u[0] + gv * axis_v[0]
+                gy = gu * axis_u[1] + gv * axis_v[1]
+                ws += wt
+                gmx += wt * gx
+                gmy += wt * gy
+                cx += wt * gx * gx
+                cy += wt * gy * gy
+                cxy += wt * gx * gy
+        if ws < 1e-5:
+            return flow_uv, (0.0, 0.0)
+        gmx /= ws
+        gmy /= ws
+        cx = max(cx / ws - gmx * gmx, 0.0)
+        cy = max(cy / ws - gmy * gmy, 0.0)
+        cxy = cxy / ws - gmx * gmy
+        curv = (cx, cy)
+        if max(curv) < 1e-12:
+            return (position0[0] * texel, position0[1] * texel), curv
+        trace = cx + cy
+        det = max(cx * cy - cxy * cxy, 0.0)
+        cornerness = (4.0 * det) / max(trace * trace, 1e-12)
+        aperture = sophia_aperture * (1.0 - cornerness) * trace
+        prior = (sophia_prior * cx + aperture + sophia_floor,
+                 sophia_prior * cy + aperture + sophia_floor)
+        denom = (max(curv[0] + prior[0], 1e-8), max(curv[1] + prior[1], 1e-8))
+        target = (anchor_uv[0] / texel, anchor_uv[1] / texel)
+        pos = position0
+        num_steps = 1 if mad_preset < sophia_contrast_mad else 3
+        for n in range(num_steps):
+            ins = inside(pos)
+            errL = [0.0] * 16
+            wgt = [0.0] * 16
+            meanE = 0.0
+            ssum = 0.0
+            for j in range(1, window + 1):
+                for i in range(1, window + 1):
+                    idx = (j - 1) * window + i - 1
+                    offx = i - middle
+                    offy = j - middle
+                    ro = rot((offx, offy))
+                    px = (uv[0] + shift[0] + (pos[0] + ro[0]) * texel) * N - 0.5
+                    py = (uv[1] + shift[1] + (pos[1] + ro[1]) * texel) * N - 0.5
+                    wt = w[idx] * ins[idx]
+                    wgt[idx] = wt
+                    e = bilinearly(pattern, px - m_tex[0], py - m_tex[1]) + exposure - vals[j * size + i]
+                    errL[idx] = e
+                    meanE += wt * e
+                    ssum += wt
+            if ssum < 1e-5:
+                return ((pos[0] * texel, pos[1] * texel), curv)
+            meanE /= ssum
+            gxobj = gyobj = 0.0
+            for j in range(1, window + 1):
+                for i in range(1, window + 1):
+                    idx = (j - 1) * window + i - 1
+                    wt = wgt[idx]
+                    gu = 0.5 * (vals[j * size + i + 1] - vals[j * size + i - 1])
+                    gv = 0.5 * (vals[(j + 1) * size + i] - vals[(j - 1) * size + i])
+                    gx = gu * axis_u[0] + gv * axis_v[0] - gmx
+                    gy = gu * axis_u[1] + gv * axis_v[1] - gmy
+                    gxobj += wt * gx * (errL[idx] - meanE)
+                    gyobj += wt * gy * (errL[idx] - meanE)
+            gxobj /= ssum
+            gyobj /= ssum
+            tgx = gxobj + prior[0] * (pos[0] - target[0])
+            tgy = gyobj + prior[1] * (pos[1] - target[1])
+            sx = max(-SOPHIA_TRUST[n], min(SOPHIA_TRUST[n], tgx / denom[0]))
+            sy = max(-SOPHIA_TRUST[n], min(SOPHIA_TRUST[n], tgy / denom[1]))
+            pos = (pos[0] - sx, pos[1] - sy)
+        return ((pos[0] * texel, pos[1] * texel), curv)
+
+    uv_px = (63.5 / N, 63.5 / N)
+    worst = 0.0
+    for theta in (0.0, 0.35, 0.7, 1.0):
+        for m_tex, flow0, anchor0 in (((0.37, -0.21), (0.0, 0.0), (0.0, 0.0)),
+                                      ((-0.42, 0.28), (0.0, 0.0), (0.0, 0.0)),
+                                      ((0.15, 0.15), (0.0, 0.0), (0.0, 0.0)),
+                                      ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+                                      ((0.37, -0.21), (0.18, -0.09), (0.15, -0.12)),
+                                      ((-0.42, 0.28), (-0.2, 0.12), (-0.16, 0.09))):
+            rec = sophia_step(uv_px, (flow0[0] * TEX, flow0[1] * TEX), (anchor0[0] * TEX, anchor0[1] * TEX),
+                              m_tex, theta=theta)[0]
+            worst = max(worst, math.hypot((rec[0] / TEX) - m_tex[0], (rec[1] / TEX) - m_tex[1]))
+    check('Sophia (blue-noise-rotated, 3 trust-clipped diagonal iterations, zero-mean residuals) recovers subpixel shifts to under 0.15 L0 texel',
+          worst < 0.15, 'worst %.4f texel' % worst)
+    zero_err = math.hypot(*sophia_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0))[0])
+    check('Sophia leaves a zero shift at zero', zero_err < 1e-9, '%.3g' % zero_err)
+    exp_flow = (0.37 * TEX, -0.21 * TEX)
+    exp_rec = sophia_step(uv_px, exp_flow, exp_flow, (0.37, -0.21), exposure=0.2)[0]
+    check('Sophia patch-mean residual subtraction makes a uniform exposure change a zero step',
+          math.hypot((exp_rec[0] / TEX) - 0.37, (exp_rec[1] / TEX) + 0.21) < 1e-9,
+          str((exp_rec[0] / TEX, exp_rec[1] / TEX)))
+
+    corner_uv = (0.5 / N, 0.5 / N)
+    corner_flow = (-0.3 * TEX, -0.3 * TEX)
+    corner_anchor = (0.15 * TEX, -0.12 * TEX)
+    corner = sophia_step(corner_uv, corner_flow, corner_anchor, (0.37, -0.21))[0]
+    check('Sophia returns the current flow when the border mask empties the window',
+          abs(corner[0] - corner_flow[0]) < 1e-12 and abs(corner[1] - corner_flow[1]) < 1e-12,
+          str((corner[0] / TEX, corner[1] / TEX)))
+    flat_pat = lambda x, y: 0.5
+    flat_flow = (0.1 * TEX, -0.05 * TEX)
+    flat_rec, flat_curv = sophia_step(uv_px, flat_flow, (0.2 * TEX, 0.1 * TEX), (0.37, -0.21), pattern=flat_pat)
+    check('Sophia returns the current flow and zero curvature when the patch has no gradient',
+          abs(flat_rec[0] - flat_flow[0]) < 1e-12 and abs(flat_rec[1] - flat_flow[1]) < 1e-12
+          and flat_curv == (0.0, 0.0),
+          str((flat_rec[0] / TEX, flat_rec[1] / TEX, flat_curv)))
+    tex_rec, tex_curv = sophia_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.37, -0.21))
+    check('Sophia exports positive diagonal curvature on textured content',
+          tex_curv[0] > 0.0 and tex_curv[1] > 0.0, str(tex_curv))
+    check('shadow log-depth curvature is gated by a luma curvature trace below 2e-4 with 0.25-scaled residuals',
+          abs(sophia_trace_shadow - 2e-4) < 1e-12
+          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_SOPHIA_TRACE_SHADOW);' in est
+          and 'const float gdU = 0.125 * (depths[' in est
+          and 'const float ed = 0.25 * (tex2Dlod(sPrevDepthTex' in est)
+
+    # Soft median weight mirror: luma bilateral * log-depth * geometry * (0.1 + preConf), where
+    # preConf = exp(-18*C1) * lerp(0.35, 1, uniq).
+    def median_weight(dl, cost, uniq, depth_w=1.0, geom_w=1.0):
+        pre = math.exp(-conf_gain * max(cost, 0.0)) * (uniq_floor + (1.0 - uniq_floor) * max(0.0, min(1.0, uniq)))
+        return math.exp(-(dl * dl) / (2 * luma_sigma * luma_sigma)) * depth_w * geom_w * (0.1 + pre)
+    check('soft median weight is continuous in luma and grows with confidence',
+          abs(median_weight(0.049, 0.01, 1.0) - median_weight(0.051, 0.01, 1.0)) < 0.1 * median_weight(0.0, 0.01, 1.0)
+          and median_weight(0.0, 0.001, 1.0) > 2.0 * median_weight(0.0, 0.2, 1.0)
+          and median_weight(0.0, 0.0, 0.0) > 0.2 * median_weight(0.0, 0.0, 1.0)
+          and median_weight(0.0, 0.0, 1.0, depth_w=0.001) < 0.01 * median_weight(0.0, 0.0, 1.0)
+          and median_weight(0.0, 0.0, 1.0, geom_w=0.001) < 0.01 * median_weight(0.0, 0.0, 1.0))
+
+    # Depth weight mirror (log2 D; valid geometry between -15 and log2(0.995)).
+    def geom_valid(D):
+        return no_depth_limit < D < sky_depth
+
+    def depth_weight(Dc, Dn):
+        vc = geom_valid(Dc)
+        vn = geom_valid(Dn)
+        if not vc and not vn:
+            return 1.0
+        if vc != vn:
+            return 0.001
+        dz = Dn - Dc
+        return math.exp(-(dz * dz) / (2.0 * depth_rel_sigma * depth_rel_sigma))
+    check('depth weight is neutral for both-invalid, exp(-0.5) at one sigma and gated one-sided',
+          depth_weight(-32.0, -32.0) == 1.0 and depth_weight(0.0, 0.0) == 1.0
+          and abs(depth_weight(-3.0, -3.0 + depth_rel_sigma) - math.exp(-0.5)) < 1e-9
+          and abs(depth_weight(-3.0, -3.0 + 2 * depth_rel_sigma) - math.exp(-2.0)) < 1e-9
+          and abs(depth_weight(-3.0, -32.0) - 0.001) < 1e-12
+          and abs(depth_weight(-32.0, -3.0) - 0.001) < 1e-12
+          and abs(depth_weight(-3.0, 0.0) - 0.001) < 1e-12
+          and abs(depth_weight(0.0, -3.0) - 0.001) < 1e-12)
+
+    # View-space geometry mirror: corrected NDC projection with focal/gate FOV, minimum-magnitude
+    # one-sided derivatives, point-to-plane/normal affinity.
+    tan_y = math.tan(math.radians(30.0))
+    tan_x = tan_y * 16.0 / 9.0
+    tex0 = (1.0 / 480.0, 1.0 / 270.0)
+    uv0 = (0.5, 0.5)
+
+    def plane_fun(n, d, tanx, tany):
+        ln = math.sqrt(sum(x * x for x in n))
+        n = tuple(x / ln for x in n)
+        def P(uv):
+            ndc = (uv[0] * 2 - 1, uv[1] * 2 - 1)
+            z = d / (n[0] * ndc[0] * tanx + n[1] * ndc[1] * tany + n[2])
+            return (ndc[0] * tanx * z, ndc[1] * tany * z, z), z
+        return P
+    def sub(a, b):
+        return tuple(x - y for x, y in zip(a, b))
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+    def cross(a, b):
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    def norm(v):
+        l = math.sqrt(sum(x * x for x in v))
+        return tuple(x / l for x in v)
+    def view_normal(P, uv):
+        Pc, Dc = P(uv)
+        lv = P((uv[0] - tex0[0], uv[1]))
+        rv = P((uv[0] + tex0[0], uv[1]))
+        uv_ = P((uv[0], uv[1] - tex0[1]))
+        dv = P((uv[0], uv[1] + tex0[1]))
+        Dl = math.log2(lv[1]) if lv[1] > 0 else -32.0
+        Dr = math.log2(rv[1]) if rv[1] > 0 else -32.0
+        Du = math.log2(uv_[1]) if uv_[1] > 0 else -32.0
+        Dd = math.log2(dv[1]) if dv[1] > 0 else -32.0
+        Dc_l = math.log2(Dc) if Dc > 0 else -32.0
+        dx = sub(rv[0], Pc) if abs(Dr - Dc_l) < abs(Dc_l - Dl) else sub(Pc, lv[0])
+        dy = sub(dv[0], Pc) if abs(Dd - Dc_l) < abs(Dc_l - Du) else sub(Pc, uv_[0])
+        n = norm(cross(dy, dx))
+        if n[2] > 0:
+            n = tuple(-x for x in n)
+        return n
+    for name, n in (('fronto-parallel', (0.0, 0.0, 1.0)), ('tilted in x', (0.5, 0.0, 1.0)),
+                    ('tilted in y', (0.0, 0.5, 1.0)), ('slanted', (0.4, 0.3, 1.0))):
+        P = plane_fun(n, 2.0, tan_x, tan_y)
+        nrec = view_normal(P, uv0)
+        ntrue = norm(n)
+        if ntrue[2] > 0:
+            ntrue = tuple(-x for x in ntrue)
+        check('view-space normal on a %s plane matches the plane normal' % name,
+              dot(nrec, ntrue) > 0.999, '%.4f' % dot(nrec, ntrue))
+    Pw = plane_fun((1.0, 0.0, 1.0), 2.0, tan_x, tan_y)
+    Pf = plane_fun((0.0, 1.0, 1.0), 2.0, tan_x, tan_y)
+    nw = view_normal(Pw, uv0)
+    nf = view_normal(Pf, uv0)
+    P1, _ = Pw(uv0)
+    P2, _ = Pw((uv0[0] + tex0[0], uv0[1]))
+    def geom_weight(Pc, Nc, Pn, Nn, Dc=-1.0, Dn=-1.0):
+        if not (geom_valid(Dc) and geom_valid(Dn)):
+            return 1.0
+        dn = max(0.0, min(1.0, dot(Nc, Nn)))
+        dplane = abs(dot(Nc, sub(Pn, Pc))) / max(Pc[2], 1e-4)
+        return (dn ** geom_normal_pow) * math.exp(-(dplane * dplane) / (2.0 * geom_plane_sigma * geom_plane_sigma))
+    check('point-to-plane/normal affinity keeps same-surface points at one and rejects a crease',
+          geom_weight(P1, nw, P2, nw) > 0.999
+          and geom_weight(P1, nw, P1, nf) < 0.01
+          and geom_weight(P1, nw, (P1[0], P1[1], P1[2] + 0.5), nw) < 0.01)
+
+    # Shadow alpha, occlusion ordering and log2-depth disocclusion mirrors.
+    def shadow_alpha(luma_mad, depth_mad, depth_valid):
+        if not depth_valid:
+            return 0.0
+        return (max(0.0, min(1.0, 1.0 - luma_mad / shadow_luma_mad))
+                * max(0.0, min(1.0, depth_mad / shadow_depth_mad)) * shadow_alpha_gain)
+    check('depth relief alpha only activates in low-luma-contrast patches with depth relief',
+          shadow_alpha(0.02, 0.01, True) == 0.0
+          and abs(shadow_alpha(0.0075, 0.0025, True) - 0.5 * 0.5 * shadow_alpha_gain) < 1e-9
+          and shadow_alpha(0.0, 0.01, False) == 0.0)
+
+    def occlusion_penalty(Dc, Dp):
+        if Dc <= no_depth_limit or Dp <= no_depth_limit:
+            return 0.0
+        return occ_penalty * max(0.0, min(1.0, (Dc - Dp - occ_start) / occ_range))
+    check('occlusion ordering penalizes a prev-closer candidate only beyond the 0.08 log2 margin',
+          occlusion_penalty(-1.0, -0.9) == 0.0
+          and abs(occlusion_penalty(-1.0, -1.1) - occ_penalty * (0.1 - occ_start) / occ_range) < 1e-9
+          and occlusion_penalty(-1.0, -32.0) == 0.0)
+
+    def disocc(Dc, Dp):
+        d = max(0.0, Dc - Dp - depth_diso_tol)
+        return math.exp(-(d * d) / (2.0 * depth_diso_sigma * depth_diso_sigma))
+    check('warped log-depth disocclusion keeps matched/foreground, fades newly uncovered background and sky',
+          abs(disocc(-1.0, -1.0) - 1.0) < 1e-12
+          and abs(disocc(-1.2, -0.8) - 1.0) < 1e-12
+          and disocc(-0.5, -1.0) < 1e-6
+          and disocc(0.0, -0.5) < 1e-6
+          and abs(disocc(0.0, 0.0) - 1.0) < 1e-12)
+
+    # Confidence mirror: exp(-18*C1) * floored uniqueness * occlusion.
+    def confidence(c1, uniq, occ):
+        c_uniq = uniq_floor + (1.0 - uniq_floor) * max(0.0, min(1.0, uniq))
+        return max(0.0, min(1.0, math.exp(-conf_gain * max(c1, 0.0)) * c_uniq * occ))
+    check('confidence is high for a matched unique patch, low for mismatch/disocclusion and floored for ambiguous patches',
+          confidence(0.001, 1.0, 1.0) > 0.8
+          and confidence(0.15, 1.0, 1.0) < 0.2
+          and abs(confidence(0.0, 0.0, 1.0) - uniq_floor) < 1e-9
+          and confidence(0.0, 1.0, 0.0) == 0.0
+          and abs(confidence(0.0, 0.5, 1.0) - (uniq_floor + (1.0 - uniq_floor) * 0.5)) < 1e-9)
+
+    def uniq_from(far_cost, ref_cost):
+        return 1.0 if far_cost > 1e8 else max(0.0, min(1.0, (far_cost - ref_cost) / (far_cost + uniq_eps)))
+    check('peak-ratio uniqueness drops on a near-equal far match and stays high otherwise',
+          uniq_from(0.02, 0.02) < 0.01 and uniq_from(0.20, 0.02) > 0.85 and uniq_from(1e9, 0.02) == 1.0)
+
+    def pkrn_uniq(flow_texels, zero_texels, zero_cost, ref_cost, probe_strength, probe_cost, radius=0.9):
+        far = 1e9
+        dz = (flow_texels[0] - zero_texels[0]) ** 2 + (flow_texels[1] - zero_texels[1]) ** 2
+        if math.sqrt(dz) >= radius:
+            far = min(far, zero_cost)
+        if far > 1e8 and probe_strength > 1e-6:
+            far = min(far, probe_cost)
+        return 1.0 if far > 1e8 else max(0.0, min(1.0, (far - ref_cost) / (far + uniq_eps)))
+    check('PKRN radius 0.9 catches a 1-texel jump; the gradient-axis probe catches flat periodic ambiguity',
+          pkrn_uniq((1.0, 0.0), (0.0, 0.0), 0.02, 0.02, 0.0, 0.02) < 0.01
+          and pkrn_uniq((1.0, 1.0), (0.0, 0.0), 0.02, 0.02, 0.0, 0.02) < 0.01
+          and pkrn_uniq((0.5, 0.0), (0.0, 0.0), 0.02, 0.02, 1.0, 0.02) < 0.01
+          and pkrn_uniq((0.5, 0.0), (0.0, 0.0), 0.02, 0.02, 0.0, 0.02) == 1.0
+          and pkrn_uniq((0.5, 0.0), (0.0, 0.0), 0.02, 0.02, 1.0, 0.20) > 0.85
+          and pkrn_uniq((1.0, 0.0), (0.0, 0.0), 0.05, 0.01, 0.0, 0.05) > 0.7)
+
+    def prev_smooth(cells, curr_depth):
+        s = 0.0
+        ws = 0.0
+        cs = 0.0
+        for bil, conf, f, z in cells:
+            c = max(0.0, min(1.0, conf)) * depth_weight(curr_depth, z)
+            cs += bil * c
+            w = bil * c
+            s += f * w
+            ws += w
+        return ((s / ws if ws > 1e-5 else 0.0), max(0.0, min(1.0, cs)))
+    seed_bg = prev_smooth([(0.5, 1.0, 0.1, -0.4), (0.5, 1.0, 0.0, -0.8)], -0.4)
+    seed_fg = prev_smooth([(0.5, 1.0, 0.1, -0.8), (0.5, 1.0, 0.0, -0.8)], -0.4)
+    check('depth-matched temporal seed rejects a foreground cell for a background pixel',
+          seed_bg[0] > 0.09 and seed_bg[1] > 0.4 and seed_fg[0] < 1e-5 and seed_fg[1] < 1e-5,
+          str((seed_bg, seed_fg)))
+
+    def anchor_x(center_flow, neighbors, neighbor_luma, center_luma, zc, neighbor_depth):
+        s = 0.0
+        w = 0.0
+        zc_valid = zc
+        for n, f in enumerate(neighbors):
+            dl = neighbor_luma[n] - center_luma
+            dw = depth_weight(zc_valid, neighbor_depth[n])
+            wn = math.exp(-(dl * dl) / (2.0 * luma_sigma * luma_sigma)) * dw
+            s += wn * f
+            w += wn
+        return s / w if w > 1e-12 else center_flow
+    check('luma/depth-weighted 3x3 anchor does not let far-luma/back-depth neighbours pull a foreground edge',
+          abs(anchor_x(0.2, [0.2, 0.0, 0.0, 0.0, 0.0], [0.2, 0.9, 0.9, 0.9, 0.9], 0.2, -0.4, [-0.4, -0.9, -0.9, -0.9, -0.9]) - 0.2) < 0.09
+          and abs(anchor_x(0.0, [0.1, 0.1, 0.1, 0.1, 0.1], [0.2, 0.2, 0.2, 0.2, 0.2], 0.2, -0.4, [-0.4] * 5) - 0.1) < 1e-9)
+
+    # 36-bit stamp mirror
+    def stamp_lo(f):
+        return (f & 0xFFFFF) + 1
+
+    def stamp_hi(f):
+        return (f >> 20) & 0xFFFF
+
+    def fresh(written_frame, check_frame):
+        return (stamp_lo(written_frame) == ((check_frame & 0xFFFFF) + 1)
+                and stamp_hi(written_frame) == ((check_frame >> 20) & 0xFFFF))
+
+    def history_ok(written_frame, check_frame):
+        prev = check_frame - 1
+        return (stamp_lo(written_frame) == ((prev & 0xFFFFF) + 1)
+                and stamp_hi(written_frame) == ((prev >> 20) & 0xFFFF))
+    check('the 36-bit stamp validates the next frame, rejects pauses and does not alias after 2^20 frames',
+          fresh(10, 10) and history_ok(10, 11) and not history_ok(10, 13)
+          and not history_ok(10, 10 + (1 << 20))
+          and not (0 == stamp_lo(0) and 0 == stamp_hi(0)))
+
+    def lev(w, k):
+        return (w + (1 << k) - 1) >> k
+    check('ceil sizes at 1080p are 480x270 at 1/4 and 30x17 at 1/64',
+          lev(1920, 2) == 480 and lev(1080, 2) == 270
+          and lev(1920, 6) == 30 and lev(1080, 6) == 17)
+    check('downsample center locks to the 2x2 source block at odd sizes',
+          abs((2 * 34 + 1) / 135 - 69.0 / 135) < 1e-12
+          and abs((34.5 / 68) - 69.0 / 135) > 0.003
+          and abs((34.5 / 68) * 135 - 69.0) > 0.4)
+
+    # Full-res upsample mirrors: depth/normal weights, low-contrast factor, 2x2 local linear
+    # regression on the depth guide, and clamping to the footprint's flow range.
+    def upsample_weight(z_full, z_l0, n_dot, conf, luma_w, low_factor=1.0):
+        wz = math.exp(-abs(z_full - z_l0) / (0.01 * z_full + 1e-4))
+        wn = max(0.0, min(1.0, n_dot)) ** 4
+        return luma_w * wz * wn * max(conf * low_factor, 0.05)
+    check('upsample weights favor the same depth/normal surface and floor the confidence',
+          upsample_weight(0.5, 0.5, 1.0, 1.0, 1.0) > 0.99
+          and upsample_weight(0.5, 0.2, 1.0, 1.0, 1.0) < 0.01
+          and upsample_weight(0.5, 0.5, 0.2, 1.0, 1.0) < 0.01
+          and abs(upsample_weight(0.5, 0.5, 1.0, 0.0, 1.0) - 0.05) < 1e-9
+          and upsample_weight(0.5, 0.5, 1.0, 1.0, 1.0, 0.25) == 0.25)
+    check('low-contrast loss factor rises from 0.25 to 1 at 1/255 MAD',
+          abs((1.0 + (0.25 - 1.0) * max(0.0, min(1.0, 1.0 - 0.0 * 255.0))) - 0.25) < 1e-9
+          and abs((1.0 + (0.25 - 1.0) * max(0.0, min(1.0, 1.0 - (1.0 / 255.0) * 255.0))) - 1.0) < 1e-9)
+
+    def regression_upsample(samples, guide_full):
+        wsum = sum(w for _, _, _, _, w in samples)
+        if wsum <= 1e-4:
+            return None
+        m0x = sum(fx * w for fx, fy, c, g, w in samples) / wsum
+        m0y = sum(fy * w for fx, fy, c, g, w in samples) / wsum
+        m1x = sum(fx * g * w for fx, fy, c, g, w in samples) / wsum
+        m1y = sum(fy * g * w for fx, fy, c, g, w in samples) / wsum
+        g0 = sum(g * w for fx, fy, c, g, w in samples) / wsum
+        g1 = sum(g * g * w for fx, fy, c, g, w in samples) / wsum
+        a00 = 1.0 + 1e-5
+        a01 = g0
+        a11 = g1 + 1e-5
+        det = a00 * a11 - a01 * a01
+        min_flow = (min(s[0] for s in samples), min(s[1] for s in samples))
+        max_flow = (max(s[0] for s in samples), max(s[1] for s in samples))
+        if abs(det) > 1e-8:
+            ax = (a11 * m0x - a01 * m1x) / det
+            ay = (a11 * m0y - a01 * m1y) / det
+            bx = (a00 * m1x - a01 * m0x) / det
+            by = (a00 * m1y - a01 * m0y) / det
+            flow = (max(min_flow[0], min(max_flow[0], ax + bx * guide_full)),
+                    max(min_flow[1], min(max_flow[1], ay + by * guide_full)))
+        else:
+            flow = (m0x, m0y)
+        conf = sum(c * w for fx, fy, c, g, w in samples) / wsum
+        return flow, conf
+    lin = [(1.0 + 2.0 * g, -0.5 + 0.5 * g, 1.0, g, 1.0) for g in (0.1, 0.3, 0.6, 0.9)]
+    rec = regression_upsample(lin, 0.4)
+    check('2x2 local linear regression follows a depth-linear flow ramp',
+          rec is not None and abs(rec[0][0] - (1.0 + 2.0 * 0.4)) < 1e-4
+          and abs(rec[0][1] - (-0.5 + 0.5 * 0.4)) < 1e-4,
+          str(rec))
+    clamp_rec = regression_upsample(lin, 4.0)
+    check('regression output is clamped to the footprint min/max flow instead of ringing',
+          clamp_rec is not None and abs(clamp_rec[0][0] - 2.8) < 1e-9 and abs(clamp_rec[0][1] - (-0.05)) < 1e-9,
+          str(clamp_rec))
+
 def main():
 
 
@@ -4384,6 +5555,8 @@ def main():
     test_digital_sensor()
     test_lens_flare()
     test_perf_baseline()
+    test_scopes()
+    test_shutter()
     print()
     if failures:
         print('%d passed, %d FAILED' % (passes, len(failures)))

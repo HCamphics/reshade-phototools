@@ -100,6 +100,35 @@ measured spectral curve, and two samples of one model differ.
 | Unreal eye adaptation, Unity HDRP | percentile trimming, the asymmetric two-rate chase, the clamps, and the fallback when history is lost |
 | RED camera documentation | the metering read areas the modes imitate |
 
+## Shutter and motion
+
+| reference | what it gave |
+|---|---|
+| McGuire et al., *A reconstruction filter for plausible motion blur* (I3D 2012) | the temporal reconstruction model for shutter blur |
+| Guertin et al., *A Fast and Stable Feature-Aware Motion Blur Filter* (2014) | feature-aware filtering; the reason the design favours outlier rejection and smoothing |
+| Baker & Matthews, *Lucas-Kanade 20 years on* (IJCV 2004) | the inverse-compositional Lucas-Kanade formulation and eigenvalue prior behind the LKStep refinement; a full optical-flow solve over the field was still rejected as too costly for shutter blur |
+| GPUOpen, variance-guided motion blur | motion-vector confidence and outlier handling reference |
+| Stoatworks Labs, `readout` (FFGL/OpenFX) | the row-scan timing convention for rolling shutter and flicker |
+| *Rolling-Shutter-Aware Differential SfM and Image Rectification* (ICCV 2017) | rolling-shutter geometry background |
+| *Rolling Shutter Inversion* (TPAMI 2022), *Context-Aware Video Reconstruction for Rolling Shutter Cameras* (CVPR 2022) | the rolling-shutter removal and reconstruction literature reviewed |
+| *Calibration-free rolling shutter removal* (ICCP 2012) | the calibration-free row-timing baseline |
+| *Real-Time Motion Blur Using Multi-Layer Motion Vectors* (Applied Sciences 2024) | multi-layer motion-vector practice |
+| Imatest EI2020, IEEE P2020 (EI2022), Zenodo 2026 PWM banding, ISET-LFM EI2026 | flicker metrics, duty harmonics and the exposure-window integral |
+| Lumenite, `lumenite_Kernel.fx` (read; parameters adapted) | the LKStep inverse-compositional Lucas-Kanade step (8x8 block, 6x6 Gaussian window sigma 2, 2 iterations, eigenvalue prior 0.02 + 7e-7 floor), ZMSAD 3x3 patch cost, `BilateralMedian9` (read as the comparison for the vector-median choice), and the SDF arrow-grid debug view shape (`MotionToColor` colour field, confidence heat ramp) |
+| iMMERSE / MartysMods `LAUNCHPAD` (read; layout reference) | the debug-menu pattern (All / Optical Flow / Optical Flow Vectors quadrants) and flow-vector visualisation; its compile-time `LAUNCHPAD_DEBUG_OUTPUT` gate is mirrored by `HC_MOTION_DEBUG` |
+| ZenteonFX, `Zenteon_Motion.fx` (read; the 8-tap filter is adapted) | the DUSample 8-tap anti-aliasing downsample (its uninitialised accumulator is fixed here) |
+| Bart Wronski, *Fast GPU-friendly anti-aliasing downsampling filter* (2022) | the tap positions, weights and ringing clamp of the downsample |
+| *A reconstruction filter for plausible motion blur* etc. above | the motion-blur consumer; the matcher itself now follows the feature-aware reject/smooth reading |
+
+## Monitoring scopes
+
+| reference | what it gave |
+|---|---|
+| filmcraft-scopes (storytold) | the waveform/parade/histogram/vectorscope conventions, the 123-degree skin-tone line and the 75% / 100% target-box idea; a behaviour reference only, no code shared |
+| Panasonic VariCam 35 manual, False Color and EL Zone sections | the scene-referred, stop-based false-color semantics used by EL Zone, read from the pre-look `HC_SceneTap` |
+| ReShade runtime, `enabled_in_screenshot` technique annotation | skipping the scope technique while a screenshot is saved |
+| the R32U + `storage2D<uint>` + `atomicAdd` histogram construction proved by El-Greco1541's FlexAgX (credited above) | the compute histogram pattern the scopes reuse |
+
 ## Debanding and dither
 
 | reference | what it gave |

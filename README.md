@@ -61,8 +61,11 @@ kindest of regards to them.
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
+| `HC_Motion.fx` | the one-frame motion field for the shutter: a 5-level matcher (ternary Census at L4..L1 with log-depth relief, ZMSAD plus blue-noise-rotated 4x4 L0 Sophia solver at L0), checkerboard propagation, error-guided filters and a confidence-weighted soft median, then a depth/normal-guided full-res upsample published with the stamp; debug views compile with `HC_MOTION_DEBUG=1`; enable above HC Shutter | compute shaders + one full-res pixel pass, one frame of motion history, current+previous quarter-res log2 depth, scene-cut mean, full-res flow target |
+| `HC_Shutter.fx` | shutter-angle motion blur and rolling-shutter skew from HC Motion's field, AC/PWM flicker banding and EFCS shading | pixel shader; needs HC Motion above it for blur and skew |
 | `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
+| `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
 

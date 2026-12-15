@@ -40,7 +40,9 @@
 #include "ReShadeUI.fxh"
 // This effect publishes the link, so it is the last one that should warn that the link is
 // missing - and it draws nothing of its own, so it skips the banner texture entirely.
+#ifndef HC_NO_LINK_WARNING
 #define HC_NO_LINK_WARNING
+#endif
 #include "HC_Camera.fxh"
 // For the analytic fold and ApertureState: the link bakes what the other effects then read.
 #include "HC_Aperture.fxh"
@@ -226,7 +228,7 @@ uniform float LensDirtTiling <
 
 uniform int RecommendedOrder <
     ui_type = "list";
-    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Auto Exposure\0 11  HC Digital Sensor\0 12  HC Mastering\0";
+    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Motion  (motion vectors for the shutter)\0 11  HC Shutter  (temporal exposure)\0 12  HC Auto Exposure\0 13  HC Digital Sensor\0 14  HC Mastering\0 15  HC Scopes  (monitoring)\0";
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";

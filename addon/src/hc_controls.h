@@ -121,9 +121,12 @@ inline constexpr const char *kRecommendedOrder[] =
     "HC_FFTBloom",
     "HC_LensFlare",
     "HC_LensDistortion",
+    "HC_Motion",
+    "HC_Shutter",
     "HC_AutoExposure",
     "HC_DigitalSensor",
-    "HC_Mastering"
+    "HC_Mastering",
+    "HC_Scopes"
 };
 
 inline constexpr std::size_t kRecommendedCount = sizeof(kRecommendedOrder) / sizeof(kRecommendedOrder[0]);
