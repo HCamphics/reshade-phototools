@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15 - HC Scopes
+
+`HC_Scopes.fx` joins the pack: display-referred monitoring and assists after the final grade. It includes a wave parade, vectorscope, RGB histogram, false color (`ARRI IRE`, `EL Zone`, `V-Log IRE`, `HDR Nits`), zebra stripes, focus peaking and anamorphic desqueeze. `HDR Nits` and `Use HDR Zebra` read absolute BT.2408 anchors at 26, 203 and 1000 nits through `HCColor_BufferToLinear`.
+
+`HC Auto Exposure` gains the 256x144 `HC_SceneTap` pass that publishes exposed linear light before the sensor tone, so EL Zone and V-Log IRE read the scene rather than the finished look. `HC Digital Sensor` no longer duplicates the scope views: False Color and Zebra leave its Debug View and Fixed Pattern becomes index 4. The scope technique is skipped while a screenshot is saved and recommended last in the ordering list. The histogram, trace sampling and vectorscope span remain the computed versions from the scope work, including temporal sub-cell jitter for strided sampling and bilinear traces.
+
 ## 2026-12-13 - the longitudinal fringes are longitudinal
 
 `HC_ChromaticAberration.fx` moved red and blue *apart* in both `Longitudinal CA` modes, which is a lateral split:

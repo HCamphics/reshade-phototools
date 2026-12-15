@@ -97,6 +97,36 @@ sampler sHC_SensorBody
     MipFilter = POINT;
 };
 
+// The pre-look scene for HC_Scopes' scene-referred false color: the frame with the exposure applied and before the
+// sensor's tone, in linear SDR-white units (1.0 is the pack's linear unit, 100 nits / SDR white). HC Auto Exposure
+// writes it from the ungraded backbuffer, so it is scene light only as far as the game's own tone map allows - not
+// radiance from before the game's display transform. HC_SceneTapStamp is the masked frame stamp (the same 16-bit
+// convention as HC_CameraState): readers ignore the tap when it is more than one frame old, which is what "HC Auto
+// Exposure is off, or runs after this effect" looks like. The 256x144 RGBA16F tap costs 0.28 MiB, fixed.
+texture HC_SceneTap { Width = 256; Height = 144; Format = RGBA16F; };
+
+sampler sHC_SceneTap
+{
+    Texture   = HC_SceneTap;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
+texture HC_SceneTapStamp { Width = 1; Height = 1; Format = R32F; };
+
+sampler sHC_SceneTapStamp
+{
+    Texture   = HC_SceneTapStamp;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = POINT;
+    MinFilter = POINT;
+    MipFilter = POINT;
+};
+
 // The combo index, or 0 for Manual and for "the sensor has not run yet". One texel carries both meanings because the
 // meter treats them the same way: no body, so its own preset decides.
 //
@@ -184,7 +214,6 @@ float HC_SensorBodyIndex()
 
     return (v.x > 0.5 && age <= 1u) ? (v.x - 1.0) : -1.0;
 }
-
 
 // 18499, not a 32-bit magic: an RGBA32F texel holds integers exactly only up to 2^24, so a "proper"
 // constant like 0x48434331 would come back rounded and never compare equal.
@@ -488,9 +517,11 @@ bool SignatureChanged(float stored, float fresh)
 // is resized to it, and this one is only ever sampled stretched across the frame - so the extra megapixels
 // were 8.3 MB of VRAM in every effect for no legibility anyone could see.
 //
-// An effect that never calls HCWarn - HC_AutoExposure is the one, because it needs nothing from the link's
-// numbers - defines HC_NO_LINK_WARNING before including this header and does not pay the 3.7 MB for a banner it
-// would never draw. It is opt-out rather than opt-in so a new effect cannot forget the warning by accident.
+// An effect that never calls HCWarn (HC AutoExposure, Camera Link, Mastering and Scopes) defines
+// HC_NO_LINK_WARNING before including this header and does not pay the 3.7 MB for a banner it would never
+// draw. It is opt-out rather than opt-in so a new effect cannot forget the warning by accident. The same
+// name may also be set in a preset's PreprocessorDefinitions, which applies it to every effect: the banner
+// texture is omitted and HC_Debug.fxh's HCWarn becomes a pass-through, so every call site still compiles.
 #ifndef HC_NO_LINK_WARNING
 texture TexWarning < source = "RequirementWarning.png"; > { Width = 1280; Height = 720; Format = RGBA8; };
 

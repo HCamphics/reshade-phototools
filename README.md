@@ -60,6 +60,7 @@ kindest of regards to them.
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
 | `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
+| `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
 

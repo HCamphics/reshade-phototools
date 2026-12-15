@@ -100,6 +100,15 @@ measured spectral curve, and two samples of one model differ.
 | Unreal eye adaptation, Unity HDRP | percentile trimming, the asymmetric two-rate chase, the clamps, and the fallback when history is lost |
 | RED camera documentation | the metering read areas the modes imitate |
 
+## Monitoring scopes
+
+| reference | what it gave |
+|---|---|
+| filmcraft-scopes (storytold) | the waveform/parade/histogram/vectorscope conventions, the 123-degree skin-tone line and the 75% / 100% target-box idea; a behaviour reference only, no code shared |
+| Panasonic VariCam 35 manual, False Color and EL Zone sections | the scene-referred, stop-based false-color semantics used by EL Zone, read from the pre-look `HC_SceneTap` |
+| ReShade runtime, `enabled_in_screenshot` technique annotation | skipping the scope technique while a screenshot is saved |
+| the R32U + `storage2D<uint>` + `atomicAdd` histogram construction proved by El-Greco1541's FlexAgX (credited above) | the compute histogram pattern the scopes reuse |
+
 ## Debanding and dither
 
 | reference | what it gave |
