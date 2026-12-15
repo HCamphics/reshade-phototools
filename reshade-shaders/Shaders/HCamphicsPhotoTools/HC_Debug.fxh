@@ -52,6 +52,17 @@ float4 HCWarn(float4 color, float2 uv, bool bloomTwice = false)
     return float4(lerp(color.rgb, mask.xxx, mask * HC_WARN_OPACITY), color.a);
 }
 
+#else // HC_NO_LINK_WARNING
+
+// The opt-out is normally taken per effect, by effects that never call HCWarn, before this header is
+// included. A preset-level PreprocessorDefinitions entry applies to every effect instead; keep every
+// call site compiling by making HCWarn a pass-through - the banner has no texture now, so the link
+// warning is simply never drawn.
+float4 HCWarn(float4 color, float2 uv, bool bloomTwice = false)
+{
+    return color;
+}
+
 #endif // HC_NO_LINK_WARNING
 
 #endif // HC_DEBUG_INCLUDED
