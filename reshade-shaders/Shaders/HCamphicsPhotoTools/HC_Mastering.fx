@@ -50,6 +50,7 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Color.fxh"
+#include "HC_ColorMixer.fxh"
 
 /*==============================================================================
     The lookup table
@@ -108,6 +109,10 @@ storage3D stGradeLut   { Texture = TexGradeLut; };
 texture TexGradeSig  { Width = 1; Height = 1; Format = RGBA32F; };
 sampler sGradeSig    { Texture = TexGradeSig; };
 storage2D stGradeSig { Texture = TexGradeSig; };
+
+// Color Mixer targets published for HC Scopes' vectorscope overlay.
+storage2D stHC_ColorMixerState { Texture = HC_ColorMixerState; };
+storage2D stHC_ColorMixerStamp { Texture = HC_ColorMixerStamp; };
 
 uniform int GradeFrame < source = "framecount"; >;
 
@@ -1189,15 +1194,34 @@ void GradeBake_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     tex3Dstore(stGradeLut, cell, float4(GradeLinearToBuffer(graded), 1.0));
 }
 
+// Publish the eight Color Mixer swatches for HC Scopes. This is one 1x1 thread writing nine texels; it does
+// not depend on the grade bake being needed, so the vectorscope targets stay live when the grade is inert.
+void PublishMixerTargets()
+{
+    tex2Dstore(stHC_ColorMixerState, int2(0, 0), float4(HueReds,     1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(1, 0), float4(HueOranges,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(2, 0), float4(HueYellows,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(3, 0), float4(HueGreens,   1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(4, 0), float4(HueAquas,    1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(5, 0), float4(HueBlues,    1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(6, 0), float4(HuePurples,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(7, 0), float4(HueMagentas, 1.0));
+    tex2Dstore(stHC_ColorMixerStamp, int2(0, 0),
+               float4((float)((uint)GradeFrame & HC_COLOR_MIXER_STAMP_MASK), 0.0, 0.0, 0.0));
+}
+
 // Its own pass: the bake must not read the texel it is about to write. The guard also stops the 1x1 UAV write on
-// idle frames.
+// idle frames; the mixer-target publish below still runs every frame.
 [shader("compute")]
 void GradeSigCommit_CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0 || tid.y != 0 || !GradeNeeded())
+    if (tid.x != 0 || tid.y != 0)
         return;
 
-    tex2Dstore(stGradeSig, int2(0, 0), GradeSignature());
+    if (GradeNeeded())
+        tex2Dstore(stGradeSig, int2(0, 0), GradeSignature());
+
+    PublishMixerTargets();
 }
 
 // Interleaved gradient noise: one frac and two dots, no transcendental, and no diagonal structure at high

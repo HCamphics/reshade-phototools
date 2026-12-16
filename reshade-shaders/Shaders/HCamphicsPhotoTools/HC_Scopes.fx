@@ -6,8 +6,9 @@
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
     A monitoring overlay for the frame as the game presents it: an RGB wave parade (three panels of 256 columns
-    by 256 code levels), a Cb/Cr vectorscope with the Rec.709/Rec.2020 75% and 100% target boxes and the
-    123-degree skin-tone line, a 3x256 RGB histogram, and an optional Sobel focus peaking. The traces are
+    by 256 code levels), a Cb/Cr vectorscope with the Rec.709/Rec.2020 75% and 100% target boxes, the
+    Mastering Color Mixer swatch targets and the 123-degree skin-tone line, a 3x256 RGB histogram, and an
+    optional Sobel focus peaking. The traces are
     accumulated into R32U storage with atomicAdd, so their memory is fixed at about 1.0 MiB at any resolution.
 
     The scopes, zebra and ARRI IRE false color read the final display-referred backbuffer. EL Zone and V-Log IRE
@@ -45,6 +46,7 @@
 #define HC_NO_LINK_WARNING
 #endif
 #include "HC_Camera.fxh"
+#include "HC_ColorMixer.fxh"
 
 // ReShade's timer is integer milliseconds since the shader loaded; the zebra phase scrolls with it so clipped
 // highlights are easier to spot against a textured frame. The technique is skipped while saving a screenshot.
@@ -227,7 +229,7 @@ uniform bool ShowGraticule <
     ui_category_closed = true;
     ui_type = "checkbox";
     ui_label = "Show Graticule";
-    ui_tooltip = "Draws IRE/code grid lines, 123-degree skin-tone line, and 75%/100% color-bar targets.";
+    ui_tooltip = "Draws IRE/code grid lines, 123-degree skin-tone line, 75%/100% color-bar targets, and HC Mastering's Color Mixer targets.";
 > = true;
 
 uniform bool WaveformLowPass <
@@ -714,6 +716,18 @@ float DrawTargetBox(float2 uv, float3 barRgb, int space, float2 fw)
     return (inOuter && !inInner) ? 1.0 : 0.0;
 }
 
+// A small rotated-square outline: distinct from the square color-bar boxes, still one pixel thick at any HUD
+// scale, and drawn in the swatch's own color so a target is traceable back to its Color Mixer control.
+float DrawMixerTarget(float2 uv, float3 targetRgb, int space, float2 fw)
+{
+    float2 cbcr = RgbToCbCr(targetRgb, space);
+    float2 targetUv = float2(0.5 + cbcr.x * (1.0 / 1.2), 0.5 - cbcr.y * (1.0 / 1.2));
+    float2 d = abs(uv - targetUv);
+    float diamond = d.x + d.y;
+    float halfOuter = 0.0125;
+    return (abs(diamond - halfOuter) <= max(fw.x, fw.y)) ? 1.0 : 0.0;
+}
+
 float3 RenderVectorscopeGraticule(float2 uv, int space)
 {
     float3 grat = float3(0.0, 0.0, 0.0);
@@ -756,6 +770,16 @@ float3 RenderVectorscopeGraticule(float2 uv, int space)
         float box75 = DrawTargetBox(uv, bars[i] * 0.75, space, fwidth(uv));
         float box100 = DrawTargetBox(uv, bars[i], space, fwidth(uv));
         grat += bars[i] * (0.45 * box75 + 0.25 * box100);
+    }
+
+    // Mastering's Color Mixer target swatches. Read from the shared state matching HC Mastering's own
+    // uniforms; if Mastering is absent or stale the shared header falls back to its defaults.
+    [unroll]
+    for (int m = 0; m < 8; ++m)
+    {
+        float3 sw = HCMixerTarget(m, HC_FRAMECOUNT);
+        float mk = DrawMixerTarget(uv, sw, space, fw);
+        grat += saturate(sw * 0.8 + 0.2) * (0.55 * mk);
     }
 
     return grat;

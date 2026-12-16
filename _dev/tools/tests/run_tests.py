@@ -4641,6 +4641,27 @@ def test_perf_baseline():
 def test_scopes():
     print('[scopes] HC Scopes vectorscope, sampling and cleanup')
     fx = find_shader('HC_Scopes.fx').read_text(encoding='utf-8')
+    mastering = find_shader('HC_Mastering.fx').read_text(encoding='utf-8')
+    mixer = find_shader('HC_ColorMixer.fxh').read_text(encoding='utf-8')
+
+    # Mastering owns the Color Mixer swatches; it publishes them into a shared texture and Scopes draws them
+    # as vector targets. The defaults have to agree with Mastering's UI defaults or an inactive Mastering
+    # would put the targets somewhere else.
+    check('vectorscope draws the Mastering Color Mixer targets',
+          '#include "HC_ColorMixer.fxh"' in fx and 'DrawMixerTarget' in fx
+          and 'HCMixerTarget(m, HC_FRAMECOUNT)' in fx
+          and 'for (int m = 0; m < 8; ++m)' in fx)
+    check('Mastering publishes the eight Color Mixer swatches and a stamp',
+          'PublishMixerTargets()' in mastering
+          and 'stHC_ColorMixerState' in mastering and 'stHC_ColorMixerStamp' in mastering
+          and all(('Hue' + name) in mastering for name in
+                  ('Reds','Oranges','Yellows','Greens','Aquas','Blues','Purples','Magentas')))
+    expected_mixer = ('float3(0.75, 0.25, 0.25)', 'float3(0.75, 0.50, 0.25)',
+                      'float3(0.75, 0.75, 0.25)', 'float3(0.25, 0.75, 0.25)',
+                      'float3(0.25, 0.75, 0.75)', 'float3(0.25, 0.25, 0.75)',
+                      'float3(0.50, 0.25, 0.75)', 'float3(0.75, 0.25, 0.75)')
+    check('Color Mixer fallback defaults match Mastering defaults',
+          all(v in mixer for v in expected_mixer))
 
     # The vectorscope maps Cb/Cr to the panel at +/-0.6 (filmcraft-scopes' span), so the 100% targets sit inside
     # the square instead of hanging on its edges. filmcraft's reference pins BT.709 100% red at (103, 21) on a
