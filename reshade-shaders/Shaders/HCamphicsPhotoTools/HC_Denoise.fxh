@@ -22,7 +22,7 @@
 
       * Averaging can overshoot the values around it, and an overshoot is the one thing a denoiser must
         never add. `DenoiseResolve` can clamp the result's luma back into the range of the samples it came
-        from, which is what RTGI does on its early a-trous iterations. Worth being honest about: with the
+        from. Worth being honest about: with the
         positive weights this module provides, the mean is a convex combination and the clamp can never
         fire - measured, not assumed (`dof_check.py` asserts the result stays inside the range either
         way). It stays because a caller may one day supply weights that are not convex - a sharpening

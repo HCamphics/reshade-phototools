@@ -47,13 +47,14 @@ python3 _dev/tools/camera_db.py gaps                 # the same thing, per field
 The honest summary of the current state:
 
 - **Measured or published:** gate dimensions and pixel pitch, delivered bit depth, anti-aliasing filter presence,
-  delivered chroma subsampling for the two bodies that use it, readout architecture, and the photosite counts that
-  appear in a manufacturer raster.
+  readout architecture, the photosite counts that appear in a manufacturer raster, and delivered chroma subsampling
+  for the five bodies that use it (VX1000's 4:1:1 is sourced; the other four are derived from their bit depth).
 - **Derived:** every colour matrix, from the manufacturer's published primaries, cross-checked against Adobe's measured
-  `ColorMatrix` where one exists (`sources.primaries`).
-- **Class priors:** tone curves, CFA chroma and edge-enhancement scales, crosstalk, fixed-pattern magnitudes, and the
-  four dark/thermal figures. Read noise and full well are class-typical per body rather than measured; their *shape*
-  against ISO is fitted from published camera noise profiles, their per-body magnitude is not.
+  `ColorMatrix` where one exists (`sources.primaries`), plus `clipKnee` from headroom and the derived chroma subsampling.
+- **Class priors:** tone curves, CFA chroma and edge-enhancement scales, crosstalk, fixed-pattern magnitudes, and most
+  of the five dark/thermal figures (`clipKnee` is derived and Hasselblad's PRNU is sourced). Read noise and full well
+  are class-typical per body rather than measured; their *shape* against ISO is fitted from published camera noise
+  profiles, their per-body magnitude is not.
 
 Two fields exist specifically so the shader can refuse an impossible combination: `readout` (`CCD` or `CMOS`, which
 decides whether column fixed pattern can exist at all) and `gate.mp` (the delivered photosites, which is not always the

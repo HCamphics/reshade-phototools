@@ -33,6 +33,7 @@
 #include "ReShadeUI.fxh"
 #include "HC_Camera.fxh"
 #include "HC_Color.fxh"
+#include "HC_Lens.fxh"
 
 #define COAT_GRID 64
 #define RCP_COAT_GRID (1.0 / (float)COAT_GRID)
@@ -55,6 +56,13 @@ uniform float Amount <
     ui_label = "Amount";
     ui_tooltip = "Overall strength of the veiling glare and glass tint. 0 leaves the frame untouched.";
 > = 1.0;
+
+uniform float ThinFilm <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Lens Coating";
+    ui_label = "Thin Film";
+    ui_tooltip = "Blends Airy MgF2 thin-film reflectance into the reflection tint: quarter-wave minimum at 550 nm on-axis, shifted amber at 45 deg air; 0 keeps the era tint.";
+> = 0.0;
 
 uniform float CoatingReflectance <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -119,6 +127,12 @@ storage2D stCoatVeil  { Texture = TexCoatVeil; };
 
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
+// Single-layer MgF2 on crown, quarter-wave at 550 nm: d = 550 / (4 * 1.38) = 99.64 nm.
+#define COAT_FILM_NF 1.38
+#define COAT_FILM_NG 1.52
+#define COAT_FILM_D_NM (550.0 / (4.0 * COAT_FILM_NF))
+static const float3 COAT_FILM_LAMBDA_NM = float3(630.0, 532.0, 465.0);
+
 struct CoatingParams
 {
     float  veil;
@@ -138,6 +152,41 @@ int CoatingEraResolved()
     int e = (HCCam_Linked() && HCCam_Mode() == HC_CAM_MODE_PRESET) ? (int)HCCam_CoatingEra() : 0;
 
     return (e >= 1) ? e : 4;
+}
+
+// Field angle in air for this pixel: r / f, so the oblique coating shift follows the frame position and lens.
+float CoatingFieldAngle(float2 uv)
+{
+    float focal = max(HCCam_FocalMm(), 12.0);
+    return atan(length(FieldMm(uv)) / focal);
+}
+
+// Unpolarized Airy reflectance of the single film, normalized to its brightest channel: the era table owns
+// the veil magnitude, so the slider only moves the reflection hue as the field angle shifts the interference.
+float3 CoatingFilmTint(float thetaAir)
+{
+    float s0 = sin(thetaAir);
+    float c0 = max(cos(thetaAir), 1e-4);
+    float s1 = s0 / COAT_FILM_NF;
+    float s2 = s0 / COAT_FILM_NG;
+    float c1 = sqrt(max(1.0 - s1 * s1, 1e-6));
+    float c2 = sqrt(max(1.0 - s2 * s2, 1e-6));
+
+    // Fresnel amplitude coefficients for s and p; their squares average to the unpolarized reflection.
+    float r01s = (c0 - COAT_FILM_NF * c1) / max(c0 + COAT_FILM_NF * c1, 1e-5);
+    float r12s = (COAT_FILM_NF * c1 - COAT_FILM_NG * c2) / max(COAT_FILM_NF * c1 + COAT_FILM_NG * c2, 1e-5);
+    float r01p = (COAT_FILM_NF * c0 - c1) / max(COAT_FILM_NF * c0 + c1, 1e-5);
+    float r12p = (COAT_FILM_NG * c1 - COAT_FILM_NF * c2) / max(COAT_FILM_NG * c1 + COAT_FILM_NF * c2, 1e-5);
+
+    // delta = 4*pi*n_f*d*cos(theta_film)/lambda; lambda in nm and d in nm keep it dimensionless.
+    float3 cosDelta = cos((4.0 * 3.14159265 * COAT_FILM_NF * COAT_FILM_D_NM * c1) / COAT_FILM_LAMBDA_NM);
+    float3 rs = (r01s * r01s + r12s * r12s + 2.0 * r01s * r12s * cosDelta)
+              / max(1.0 + r01s * r01s * r12s * r12s + 2.0 * r01s * r12s * cosDelta, 1e-6);
+    float3 rp = (r01p * r01p + r12p * r12p + 2.0 * r01p * r12p * cosDelta)
+              / max(1.0 + r01p * r01p * r12p * r12p + 2.0 * r01p * r12p * cosDelta, 1e-6);
+    float3 R = 0.5 * (rs + rp);
+
+    return R / max(max(R.r, max(R.g, R.b)), 1e-5);
 }
 
 CoatingParams GetCoatingParams()
@@ -276,6 +325,8 @@ float4 CoatingCompositeInner(float2 uv : TEXCOORD0)
     float3 scene = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb);
 
     CoatingParams cp = GetCoatingParams();
+    if (ThinFilm > 0.0)
+        cp.reflTint = lerp(cp.reflTint, CoatingFilmTint(CoatingFieldAngle(uv)), saturate(ThinFilm));
     // A filter on the front is another surface scattering light, so the coating's own veil backs off rather
     // than stacking on top of it.
     const float glassStack = lerp(1.0, 0.60, saturate(HCFilterVeil() * 2.0));

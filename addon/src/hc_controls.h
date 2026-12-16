@@ -66,8 +66,6 @@ inline constexpr control kLensControls[] =
     { "HC_CameraLink.fx", "LensDirtSeed",          type::i32 }
 };
 
-inline constexpr std::size_t kLensControlCount = sizeof(kLensControls) / sizeof(kLensControls[0]);
-
 // The dirt controls, in the order the panel shows them: what the glass does with the map first, then the layers
 // that make it. They are covered by kLensControls as well - dirt is part of a lens, so a lens file carries it -
 // but a table per job reads better in the panel than a name filter over another table, and run_tests.py section
@@ -86,8 +84,6 @@ inline constexpr control kDirtControls[] =
     { "HC_CameraLink.fx", "LensDirtSeed",      type::i32 }
 };
 
-inline constexpr std::size_t kDirtControlCount = sizeof(kDirtControls) / sizeof(kDirtControls[0]);
-
 // The panel previews the map the shaders actually sample, not a second implementation of it. The link bakes this
 // texture and the bloom, the depth of field and the flare all read it, so a picture built anywhere else would be a
 // copy of the generator that drifts from the real one - and one that cannot show what a bake went wrong. R is the
@@ -103,8 +99,6 @@ inline constexpr control kStatusControls[] =
     { "HC_ChromaticAberration.fx", "FollowLens",  type::boolean },
     { "HC_LensCoating.fx",         "CoatingEra",  type::i32 }
 };
-
-inline constexpr std::size_t kStatusControlCount = sizeof(kStatusControls) / sizeof(kStatusControls[0]);
 
 // The pack's own recommended order, which is also what HC_CameraLink's `Recommended Order` list says. Only
 // the technique names are needed: the add-on matches them against what is actually loaded, so a partially

@@ -1006,7 +1006,8 @@ _mxs = np.arange(-12.0, 12.01, 0.25)
 
 
 def shader_mip_taps(r):
-    """The shader's own budget at the reduced level: 40 % fewer taps, tapering in from 12 px to 24 px."""
+    """The shader's budget at the reduced level: the tap-radius product is 40 % lower, tapering in
+    from 12 to 24 px. Tap count falls as its square root (up to 22.5 %, about 10 % at 18-32 px)."""
     reduce = min(max((r - 12.0) / 12.0, 0.0), 1.0)
     return int(max(8, min(96, np.floor(48.0 * np.sqrt(max(r * (1.0 - 0.4 * reduce), 1.0) / 6.0)))))
 
@@ -1014,7 +1015,7 @@ def shader_mip_taps(r):
 # The shader would have been shipped with a flat halving of the tap count; measured, that moves the profile by 0.052
 # at 9 px, which is more than the flicker it is traded against and would draw the level boundary as a contour.
 _mworst, _mat = 0.0, 0.0
-for _r in np.arange(6.0, 32.01, 1.0):
+for _r in np.arange(12.0, 32.01, 1.0):
     _n0 = shader_taps(_r)
     _n1 = shader_mip_taps(_r)
     _a = np.array([step_profile(_r, 0.6 / np.sqrt(_n0), _n0, x) for x in _mxs])
@@ -1022,7 +1023,7 @@ for _r in np.arange(6.0, 32.01, 1.0):
     _s = float(np.max(np.abs(_a - _b)))
     if _s > _mworst:
         _mworst, _mat = _s, _r
-print('  level seam, 6-32 px: worst %.4f at %.0f px (quarter-pixel flicker is %.4f)' % (_mworst, _mat, _dt_cur))
+print('  level seam, 12-32 px (shader threshold): worst %.4f at %.0f px (quarter-pixel flicker is %.4f)' % (_mworst, _mat, _dt_cur))
 ok &= _mworst < _dt_cur         # a level change must stay quieter than the shimmer it trades for
 
 

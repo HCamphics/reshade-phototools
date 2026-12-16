@@ -290,7 +290,7 @@
         ],
         [
           0.1,
-          0.05
+          -0.03
         ]
       ],
       "calibrated": [
@@ -562,13 +562,13 @@
         "blackLevel": 0.05,
         "ampGlow": 0.0,
         "clipKnee": 0.4,
-        "prnu": 0.2,
+        "prnu": 0.4,
         "headroomStops": 5.0
       },
       "provenance": {
         "dark.prnu": {
           "status": "sourced",
-          "note": "The one measured anchor in the dark group: 0.4 % from a Photons to Photos heatmap row."
+          "note": "The one measured anchor in the dark group: stored as 0.4 on the table's PRNU convention (1.0 = +-2 % peak-to-peak), from a Photons to Photos heatmap row."
         }
       }
     },
@@ -654,8 +654,8 @@
       },
       "provenance": {
         "primaries": {
-          "status": "class",
-          "note": "F-Gamut recovered from secondary sources: the red and green primaries match ACES AP0, and the blue coordinate was truncated in the source."
+          "status": "sourced",
+          "note": "Official Fujifilm F-Gamut primaries (identical to ITU-R BT.2020); modelled as standard F-Gamut, not the wider F-Gamut C used by F-Log2."
         }
       }
     },
@@ -730,6 +730,10 @@
         "cfa.quantum": {
           "status": "derived",
           "note": "No colour filter array: the layer stack samples all three colours at the same coordinate, so there is nothing for colour noise to correlate over."
+        },
+        "pipe.bits": {
+          "status": "unmodelled",
+          "note": "The X3F bit depth and linearisation are not modelled; 0 means no bit-depth model."
         }
       }
     },
@@ -770,7 +774,7 @@
       },
       "gate": {
         "w": 12.85,
-        "h": 9.64,
+        "h": 7.23,
         "pitchUm": 6.27,
         "mp": 2.36,
         "crosstalk": 0.08
@@ -800,6 +804,10 @@
         "fpn": {
           "status": "derived",
           "note": "A CCD: one output amplifier, so no column or row offset can exist. Zero by derivation rather than by prior."
+        },
+        "primaries": {
+          "status": "class",
+          "note": "No Bolex-specific colour primaries are published; the Rec.709 identity is a class stand-in, not a derivation."
         }
       }
     },
@@ -911,7 +919,7 @@
         "fullWell": 6500.0
       },
       "cfa": {
-        "type": "BAYER",
+        "type": "QUADBAYER",
         "chroma": 1.15,
         "quantum": 2.0,
         "sharpen": 0.28
@@ -1288,10 +1296,10 @@
     3,
     4,
     11,
-    7,
+    11,
     4,
-    6,
-    7,
+    4,
+    4,
     7,
     10,
     9,
@@ -1320,7 +1328,7 @@
     },
     "sensor.fullWell": {
       "status": "class",
-      "note": "Class-typical full well. Only the D16 has a part number (KAI-02150) to check it against."
+      "note": "Class-typical full well. The D16 is a Kodak 1\" CCD; its per-body full-well magnitude remains a class prior."
     },
     "cfa.type": {
       "status": "sourced",
@@ -1392,7 +1400,7 @@
     },
     "dark.clipKnee": {
       "status": "derived",
-      "note": "From headroomStops by one linear rule: knee = 0.15 + 0.05 * stops above metered white. Anchored on the two bodies that have both a figure and a known behaviour - ARRI at 8 stops (+4/-8 on 12 total) reading 0.55, and the VX1000 at 2 reading 0.25, whose harsh clip was verified in game."
+      "note": "From headroomStops by one linear rule: knee = 0.15 + 0.05 * stops above metered white. Anchored on the two bodies that have both a figure and a known behaviour - ARRI at 8 stops (+8/-4 on 12 total) reading 0.55, and the VX1000 at 2 reading 0.25, whose harsh clip was verified in game."
     }
   },
   "sources": {
@@ -1401,7 +1409,7 @@
     "gate.mp": "Delivered pixel dimensions per format: ARRIRAW 3.4K (3424 x 2202), CinemaDNG 4K, X-OCN 6K, REDCODE 6K, BRAW 12K, XAVC 6K, RAF 26 MP, DV 720 x 480, Digital Bolex 2048 x 1152, and the Pixel's 50 MP quad-Bayer.",
     "readout": "Manufacturer sensor descriptions: an interline CCD shifts every charge packet through one output amplifier, a CMOS sensor reads a column at a time. It decides whether column fixed pattern can exist at all, so it is a field rather than a comment.",
     "pipe.bits": "Format specifications per body (DV, CinemaDNG, ARRIRAW, X-OCN, REDCODE, BRAW, RAF, XAVC).",
-    "pipe.olpf": "Sans Mirror (X-H2S: none), apotelyt (X2D: none), CineD/EOSHD (S1H and MONSTRO: have one).",
+    "pipe.olpf": "Sans Mirror (X-H2S: none), apotelyt (X2D: none), CineD/EOSHD (S1H and KOMODO 6K: have one).",
     "dark": "Class priors by sensor generation and pixel geometry; the audit lives in _dev/Sensor-Parameters-To-Research.md."
   }
 }

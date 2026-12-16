@@ -32,9 +32,9 @@ static const float3 HC_CAM_MAT[42] =
     float3( 1.626947, -0.540139, -0.086809),   // Sony Venice  row 1
     float3(-0.178516,  1.417941, -0.239425),   // Sony Venice  row 2
     float3(-0.044436, -0.195920,  1.240356),   // Sony Venice  row 3
-    float3( 1.831365, -0.602318, -0.229047),   // Panasonic    row 1
-    float3(-0.172424,  1.130665,  0.041759),   // Panasonic    row 2
-    float3(-0.025552, -0.133735,  1.159287),   // Panasonic    row 3
+    float3( 1.806576, -0.695697, -0.110879),   // Panasonic    row 1
+    float3(-0.170090,  1.305955, -0.135865),   // Panasonic    row 2
+    float3(-0.025206, -0.154468,  1.179674),   // Panasonic    row 3
     float3( 1.981976, -0.900432, -0.081544),   // RED          row 1
     float3(-0.178143,  1.500468, -0.322325),   // RED          row 2
     float3(-0.101796, -0.535263,  1.637059),   // RED          row 3
@@ -80,8 +80,8 @@ static const float3 HC_CAM_MAT_INV[42] =
     float3( 0.645679,  0.259115,  0.095206),   // Sony Venice  row 1
     float3( 0.087530,  0.759700,  0.152770),   // Sony Venice  row 2
     float3( 0.036957,  0.129281,  0.833762),   // Sony Venice  row 3
-    float3( 0.577584,  0.319820,  0.102596),   // Panasonic    row 1
-    float3( 0.087239,  0.928989, -0.016228),   // Panasonic    row 2
+    float3( 0.585196,  0.322642,  0.092162),   // Panasonic    row 1
+    float3( 0.078589,  0.819627,  0.101784),   // Panasonic    row 2
     float3( 0.022794,  0.114217,  0.862989),   // Panasonic    row 3
     float3( 0.541946,  0.360148,  0.097906),   // RED          row 1
     float3( 0.076989,  0.767968,  0.155042),   // RED          row 2
@@ -213,7 +213,7 @@ static const float4 HC_CAM_CFA[14] =
     float4( 3.00,  2.00,  1.00,  0.10),   // Sigma Foveon
     float4( 0.00,  1.00,  2.00,  0.15),   // Bolex D16
     float4( 4.00,  0.80,  1.00,  0.45),   // Sony VX1000
-    float4( 0.00,  1.15,  2.00,  0.28),   // Google Pixel 9
+    float4( 5.00,  1.15,  2.00,  0.28),   // Google Pixel 9
     float4( 0.00,  1.12,  2.00,  0.00),   // Sony FX3
 };
 
@@ -230,7 +230,7 @@ static const float4 HC_CAM_GATE[14] =
     float4( 43.80,  32.90,  3.76,  0.02),   // Hasselblad
     float4( 23.50,  15.60,  3.76,  0.03),   // Fuji X-H2S
     float4( 23.50,  15.70,  4.90,  0.18),   // Sigma Foveon
-    float4( 12.85,   9.64,  6.27,  0.08),   // Bolex D16
+    float4( 12.85,   7.23,  6.27,  0.08),   // Bolex D16
     float4(  4.80,   3.60,  6.70,  0.00),   // Sony VX1000
     float4(  9.79,   7.37,  1.20,  0.05),   // Google Pixel 9
     float4( 35.60,  23.80,  8.40,  0.02),   // Sony FX3
@@ -322,7 +322,7 @@ static const float4 HC_CAM_DARK[14] =
     float4( 0.35,  0.10,  0.35,  0.40),   // Panasonic [ESTIMATE]
     float4( 0.53,  0.00,  0.40,  0.40),   // RED [ESTIMATE]
     float4( 0.70,  0.00,  0.40,  0.40),   // BMD 12K [ESTIMATE]
-    float4( 0.05,  0.00,  0.40,  0.20),   // Hasselblad [ESTIMATE]
+    float4( 0.05,  0.00,  0.40,  0.40),   // Hasselblad [ESTIMATE]
     float4( 0.07,  0.00,  0.40,  0.25),   // Fuji X-H2S [ESTIMATE]
     float4( 1.00,  0.10,  0.20,  0.80),   // Sigma Foveon [ESTIMATE]
     float4( 1.00,  0.10,  0.20,  0.80),   // Bolex D16 [ESTIMATE]
@@ -337,5 +337,6 @@ static const float4 HC_CAM_DARK[14] =
 #define HC_CFA_RGBW     2
 #define HC_CFA_FOVEON   3
 #define HC_CFA_3CCD     4
+#define HC_CFA_QUADBAYER 5
 
 #endif // HC_SENSOR_PROFILES_INCLUDED

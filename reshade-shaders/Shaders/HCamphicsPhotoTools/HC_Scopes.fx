@@ -49,6 +49,9 @@
 // ReShade's timer is integer milliseconds since the shader loaded; the zebra phase scrolls with it so clipped
 // highlights are easier to spot against a textured frame. The technique is skipped while saving a screenshot.
 uniform float ScopeTimerMs < source = "timer"; >;
+uniform bool OVERLAY_OPEN < source = "overlay_open"; >;
+uniform float2 MOUSE_POINT < source = "mousepoint"; >;
+uniform bool MMB_CLICK < source = "mousebutton"; keycode = 2; mode = ""; >;
 
 // ---------------------------------------------------------------------------
 // UI uniforms
@@ -58,7 +61,7 @@ uniform int ShowScope <
     ui_category = "Scope";
     ui_type = "combo";
     ui_label = "Show Scope";
-    ui_items = "Off\0Wave Parade\0Vectorscope\0Histogram\0";
+    ui_items = "Off\0Wave Parade\0Vectorscope\0Histogram\0Luma Waveform\0RGB Overlay\0";
     ui_tooltip = "Display-referred scope read from the final backbuffer; skipped while ReShade saves a screenshot.";
 > = 0;
 
@@ -116,7 +119,7 @@ uniform bool FocusPeaking <
     ui_category = "Assist";
     ui_type = "checkbox";
     ui_label = "Show Peaking";
-    ui_tooltip = "Highlights high-contrast edges using a 3x3 Sobel filter on display-encoded luma.";
+    ui_tooltip = "Highlights high-contrast edges using a 3x3 Scharr filter on display-encoded luma.";
 > = false;
 
 uniform float PeakingThreshold <
@@ -126,7 +129,7 @@ uniform float PeakingThreshold <
     ui_max = 1.00;
     ui_step = 0.01;
     ui_label = "Peaking Threshold";
-    ui_tooltip = "Minimum Sobel gradient magnitude (0.02 to 1.00) required to draw focus peaking.";
+    ui_tooltip = "Minimum Scharr gradient magnitude (0.02 to 1.00) required to draw focus peaking.";
 > = 0.25;
 
 uniform float3 PeakingColor <
@@ -135,6 +138,35 @@ uniform float3 PeakingColor <
     ui_label = "Peaking Color";
     ui_tooltip = "Overlay color in sRGB used for in-focus edges.";
 > = float3(1.0, 0.22, 0.28);
+
+uniform bool ShowEbuFlags <
+    ui_category = "Assist";
+    ui_type = "checkbox";
+    ui_label = "Show EBU Flags";
+    ui_tooltip = "Flags pixels outside the EBU R103 -5% to 105% RGB excursion range with diagonal stripes.";
+> = false;
+
+uniform bool ShowPixelReadout <
+    ui_category = "Assist";
+    ui_type = "checkbox";
+    ui_label = "Show Pixel Readout";
+    ui_tooltip = "Middle-click a pixel to pin a seven-segment readout of its codes, luminance nits or EL Zone stop.";
+> = false;
+
+uniform int ReadoutMode <
+    ui_category = "Assist";
+    ui_type = "combo";
+    ui_label = "Readout Mode";
+    ui_items = "RGB Codes\0Linear Nits\0EL Zone Stop\0";
+    ui_tooltip = "Value shown beside the pinned pixel: display RGB codes, linear nits or EL Zone stop from the scene tap.";
+> = 0;
+
+uniform bool ShowTelemetry <
+    ui_category = "Assist";
+    ui_type = "checkbox";
+    ui_label = "Show Telemetry";
+    ui_tooltip = "Draws MaxCLL, MaxFALL and APL as three rows of seven-segment digits.";
+> = false;
 
 uniform int ScopeCorner <
     ui_category = "Overlay";
@@ -174,6 +206,13 @@ uniform float OverlayOpacity <
     ui_tooltip = "Opacity of the dark backing panel behind the scope graticule and traces.";
 > = 0.82;
 
+uniform bool HideWhenMenuClosed <
+    ui_category = "Overlay";
+    ui_type = "checkbox";
+    ui_label = "Hide When Menu Closed";
+    ui_tooltip = "Hides the scopes and assists while the ReShade overlay is closed, so the effect can stay enabled during play.";
+> = false;
+
 uniform int SampleStep <
     ui_category = "Scope - Advanced";
     ui_category_closed = true;
@@ -190,6 +229,19 @@ uniform bool ShowGraticule <
     ui_label = "Show Graticule";
     ui_tooltip = "Draws IRE/code grid lines, 123-degree skin-tone line, and 75%/100% color-bar targets.";
 > = true;
+
+uniform bool WaveformLowPass <
+    ui_category = "Scope - Advanced";
+    ui_category_closed = true;
+    ui_type = "checkbox";
+    ui_label = "Waveform Low Pass";
+    ui_tooltip = "Applies a 3-tap horizontal 1-2-1 filter to waveform rows to suppress subpixel dither noise.";
+> = false;
+
+bool ScopeHidden()
+{
+    return HideWhenMenuClosed && !OVERLAY_OPEN;
+}
 
 // ---------------------------------------------------------------------------
 // R32U storage & typed samplers (~1.003 MiB fixed)
@@ -212,6 +264,15 @@ sampler2D<uint> sHist { Texture = TexHist; };
 texture2D TexHistPeak { Width = 1; Height = 1; Format = R32U; };
 storage2D<uint> stHistPeak { Texture = TexHistPeak; };
 sampler2D<uint> sHistPeak { Texture = TexHistPeak; };
+
+texture2D TexMousePoint { Width = 1; Height = 1; Format = RG32F; };
+sampler2D sMousePoint { Texture = TexMousePoint; AddressU = CLAMP; AddressV = CLAMP;
+                        MagFilter = POINT; MinFilter = POINT; MipFilter = POINT; };
+
+// Telemetry: texel 0 peak nits * 16, texel 1 summed nits * 4, texel 2 summed display luma * 4095.
+texture2D TexTelemetry { Width = 4; Height = 1; Format = R32U; };
+storage2D<uint> stTelemetry { Texture = TexTelemetry; };
+sampler2D<uint> sTelemetry { Texture = TexTelemetry; };
 
 // ---------------------------------------------------------------------------
 // Color & geometry helpers
@@ -372,6 +433,13 @@ float3 HdrNitsPalette(float nits)
 }
 
 groupshared uint gHist[768];
+groupshared uint gWaveR[256];
+groupshared uint gWaveG[256];
+groupshared uint gWaveB[256];
+groupshared uint gWaveL[256];
+groupshared float gTelMax[256];
+groupshared float gTelSumNits[256];
+groupshared float gTelSumApl[256];
 
 // ---------------------------------------------------------------------------
 // Pass 1: clear the R32U buffers
@@ -379,27 +447,114 @@ groupshared uint gHist[768];
 
 void ClearCS(uint3 tid : SV_DispatchThreadID)
 {
-    if (ShowScope == 0)
+    if (ScopeHidden())
         return;
 
-    if (tid.x < 768 && tid.y < 256)
-        tex2Dstore(stWave, int2(tid.xy), 0u);
+    if (ShowScope != 0)
+    {
+        if (tid.x < 768 && tid.y < 256)
+            tex2Dstore(stWave, int2(tid.xy), 0u);
 
-    if (tid.x < 256 && tid.y < 256)
-        tex2Dstore(stVec, int2(tid.xy), 0u);
+        if (tid.x < 256 && tid.y < 256)
+            tex2Dstore(stVec, int2(tid.xy), 0u);
 
-    if (tid.x < 768 && tid.y == 0)
-        tex2Dstore(stHist, int2(tid.x, 0), 0u);
+        if (tid.x < 768 && tid.y == 0)
+            tex2Dstore(stHist, int2(tid.x, 0), 0u);
+    }
 
+    if (tid.x < 4 && tid.y == 0)
+        tex2Dstore(stTelemetry, int2(tid.x, 0), 0u);
 }
 
 // ---------------------------------------------------------------------------
-// Pass 2: strided accumulation into wave parade, vectorscope or histogram
+// Column-reduction waveform pass
+// One group per output column (256 groups of <1, 512, 1>), so the waveform never uses global atomics.
+// Counts are smoothed across adjacent vertical bins in 1/16 steps and accumulated in 32-bit groupshared
+// counters, then written once with tex2Dstore. A 16-bit packed counter would overflow on a wide, flat
+// column once the 16x splat weights are included.
+// ---------------------------------------------------------------------------
+
+void WaveformCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (ScopeHidden() || (ShowScope != 1 && ShowScope != 4 && ShowScope != 5))
+        return;
+
+    if (tid.y < 256)
+    {
+        gWaveR[tid.y] = 0u;
+        gWaveG[tid.y] = 0u;
+        gWaveB[tid.y] = 0u;
+        gWaveL[tid.y] = 0u;
+    }
+    barrier();
+
+    const int stride  = ScopeStride();
+    const int cell    = (int)(HC_FRAMECOUNT % (uint)(stride * stride));
+    const int2 jitter = int2(cell % stride, cell / stride);
+    const int col     = (int)tid.x;
+    const int xStart  = min((col * BUFFER_WIDTH + 255) / 256, BUFFER_WIDTH);
+    const int xEnd    = min(((col + 1) * BUFFER_WIDTH + 255) / 256, BUFFER_WIDTH);
+    int dx = (jitter.x - xStart) % stride;
+    if (dx < 0) dx += stride;
+    const int xFirst = xStart + dx;
+    const int yFirst = jitter.y + (int)tid.y * stride;
+
+    for (int y = yFirst; y < BUFFER_HEIGHT; y += 512 * stride)
+    {
+        for (int x = xFirst; x < xEnd; x += stride)
+        {
+            float3 rgb = ScopeDisplayRGB(tex2Dfetch(ReShade::BackBuffer, int2(x, y)).rgb);
+            float luma = dot(rgb, GetLumaWeights(TargetSpace));
+            if (ShowScope == 4)
+            {
+                float s = luma * 255.0;
+                int b0 = clamp((int)floor(s), 0, 255);
+                int b1 = min(b0 + 1, 255);
+                uint f = (uint)floor((s - floor(s)) * 16.0 + 0.5);
+                atomicAdd(gWaveL[b0], 16u - f);
+                atomicAdd(gWaveL[b1], f);
+            }
+            else
+            {
+                float3 s = rgb * 255.0;
+                int3 b0 = clamp((int3)floor(s), 0, 255);
+                int3 b1 = min(b0 + 1, 255);
+                uint3 f = (uint3)floor((s - floor(s)) * 16.0 + 0.5);
+                atomicAdd(gWaveR[b0.r], 16u - f.r);
+                atomicAdd(gWaveR[b1.r], f.r);
+                atomicAdd(gWaveG[b0.g], 16u - f.g);
+                atomicAdd(gWaveG[b1.g], f.g);
+                atomicAdd(gWaveB[b0.b], 16u - f.b);
+                atomicAdd(gWaveB[b1.b], f.b);
+            }
+        }
+    }
+
+    barrier();
+
+    if (tid.y < 256)
+    {
+        const int row = 255 - (int)tid.y;
+        if (ShowScope == 4)
+        {
+            tex2Dstore(stWave, int2(col, row), gWaveL[tid.y]);
+        }
+        else
+        {
+            tex2Dstore(stWave, int2(col,       row), gWaveR[tid.y]);
+            tex2Dstore(stWave, int2(col + 256, row), gWaveG[tid.y]);
+            tex2Dstore(stWave, int2(col + 512, row), gWaveB[tid.y]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: strided accumulation into vectorscope or histogram
 // ---------------------------------------------------------------------------
 
 void AccumCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
-    if (ShowScope == 0)
+    if (ShowScope == 0 || ShowScope == 1 || ShowScope == 4 || ShowScope == 5 || ScopeHidden())
         return;
 
     const int stride  = ScopeStride();
@@ -422,16 +577,7 @@ void AccumCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     {
         float3 rgb = ScopeDisplayRGB(tex2Dfetch(ReShade::BackBuffer, px).rgb);
 
-        if (ShowScope == 1)
-        {
-            // RGB wave parade: 3 panels of 256 columns x 256 code levels.
-            int col = clamp((px.x * 256) / BUFFER_WIDTH, 0, 255);
-            int3 bins = clamp(int3(rgb * 255.0 + 0.5), 0, 255);
-            atomicAdd(stWave, int2(col,       255 - bins.r), 1u);
-            atomicAdd(stWave, int2(col + 256, 255 - bins.g), 1u);
-            atomicAdd(stWave, int2(col + 512, 255 - bins.b), 1u);
-        }
-        else if (ShowScope == 2)
+        if (ShowScope == 2)
         {
             // Vectorscope: Cb right (+x), Cr up (-y in screen coordinates), +/-0.6 over the panel.
             float2 cbcr = RgbToCbCr(rgb, TargetSpace);
@@ -469,7 +615,7 @@ void AccumCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 // the full-resolution accumulate pass.
 void HistPeakCS(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0)
+    if (tid.x != 0 || ScopeHidden())
         return;
 
     uint peak = 1u;
@@ -484,6 +630,51 @@ void HistPeakCS(uint3 tid : SV_DispatchThreadID)
     tex2Dstore(stHistPeak, int2(0, 0), peak);
 }
 
+// ---------------------------------------------------------------------------
+// Telemetry reduction: fixed 256x144 sample grid -> peak nits (MaxCLL), mean nits (MaxFALL) and average
+// display luma (APL). Groups reduce 16x16 samples in groupshared memory before three global atomics per group.
+// ---------------------------------------------------------------------------
+
+void TelemetryCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+{
+    if (!ShowTelemetry || ScopeHidden())
+        return;
+
+    const float2 uv = (float2(tid.xy) + 0.5) / float2(256.0, 144.0);
+    const int2 src = clamp(int2(uv * float2(BUFFER_WIDTH, BUFFER_HEIGHT)),
+                           int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    const float3 raw = tex2Dfetch(ReShade::BackBuffer, src).rgb;
+    const float nits = clamp(LuminanceNits(raw), 0.0, 10000.0);
+    const float yDisp = dot(ScopeDisplayRGB(raw), float3(0.2126, 0.7152, 0.0722));
+
+    const uint lane = gtid.x + gtid.y * 16u;
+    gTelMax[lane] = nits;
+    gTelSumNits[lane] = nits;
+    gTelSumApl[lane] = yDisp;
+    barrier();
+
+    for (uint s = 128u; s > 0u; s >>= 1u)
+    {
+        if (lane < s)
+        {
+            gTelMax[lane] = max(gTelMax[lane], gTelMax[lane + s]);
+            gTelSumNits[lane] += gTelSumNits[lane + s];
+            gTelSumApl[lane] += gTelSumApl[lane + s];
+        }
+        barrier();
+    }
+
+    if (lane == 0u)
+    {
+        uint peakFixed = (uint)min(floor(gTelMax[0] * 16.0 + 0.5), 4000000000.0);
+        uint sumNitsFixed = (uint)min(floor(gTelSumNits[0] * 4.0 + 0.5), 4000000000.0);
+        uint sumAplFixed = (uint)min(floor(gTelSumApl[0] * 4095.0 + 0.5), 4000000000.0);
+        atomicMax(stTelemetry, int2(0, 0), peakFixed);
+        atomicAdd(stTelemetry, int2(1, 0), sumNitsFixed);
+        atomicAdd(stTelemetry, int2(2, 0), sumAplFixed);
+    }
+}
+
 float SampleDisplayLuma(int2 px, float3 weights)
 {
     px = clamp(px, int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
@@ -491,7 +682,7 @@ float SampleDisplayLuma(int2 px, float3 weights)
     return dot(c, weights);
 }
 
-float ComputeSobelMagnitude(int2 px, float3 weights)
+float ComputeScharrMagnitude(int2 px, float3 weights)
 {
     float tl = SampleDisplayLuma(px + int2(-1, -1), weights);
     float tc = SampleDisplayLuma(px + int2( 0, -1), weights);
@@ -502,9 +693,12 @@ float ComputeSobelMagnitude(int2 px, float3 weights)
     float bc = SampleDisplayLuma(px + int2( 0,  1), weights);
     float br = SampleDisplayLuma(px + int2( 1,  1), weights);
 
-    float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
-    float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
-    return sqrt(gx * gx + gy * gy) * 0.25;
+    // Scharr weights give better rotational symmetry on diagonals than Sobel; the coring floor keeps sensor
+    // grain from lighting up flat midtones.
+    float gx = 3.0 * (tr - tl) + 10.0 * (mr - ml) + 3.0 * (br - bl);
+    float gy = 3.0 * (bl - tl) + 10.0 * (bc - tc) + 3.0 * (br - tr);
+    float mag = sqrt(gx * gx + gy * gy) * (1.0 / 16.0);
+    return max(mag - 0.02, 0.0);
 }
 
 float DrawTargetBox(float2 uv, float3 barRgb, int space, float2 fw)
@@ -569,7 +763,7 @@ float3 RenderVectorscopeGraticule(float2 uv, int space)
 
 // Manual bilinear fetch on the R32U trace textures: R32U has no hardware filtering, so the four taps are fetched
 // and blended here. The half-texel offset puts the sample at the texel centres.
-float WaveBilinear(float2 uv)
+float WaveBilinearRaw(float2 uv)
 {
     float2 p = uv * float2(768.0, 256.0) - 0.5;
     float2 f = p - floor(p);
@@ -582,6 +776,44 @@ float WaveBilinear(float2 uv)
     float c01 = (float)tex2Dfetch(sWave, int2(i0.x, i1.y)).r;
     float c11 = (float)tex2Dfetch(sWave, int2(i1.x, i1.y)).r;
     return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+
+float WaveBilinear(float2 uv)
+{
+    float c = WaveBilinearRaw(uv);
+    if (WaveformLowPass)
+        c = 0.25 * WaveBilinearRaw(uv + float2(-1.0 / 768.0, 0.0))
+          + 0.50 * c
+          + 0.25 * WaveBilinearRaw(uv + float2( 1.0 / 768.0, 0.0));
+    return c * (1.0 / 16.0);
+}
+
+// Bilinear fetch inside one 256x256 wave panel; uv spans that panel only.
+float WaveBilinearPanelRaw(float2 uv, int panel)
+{
+    float2 p = float2((panel + uv.x) * 256.0, uv.y * 256.0) - 0.5;
+    float2 f = p - floor(p);
+    int2 i0 = (int2)floor(p);
+    int2 i1 = i0 + int2(1, 1);
+    int xmin = panel * 256;
+    int xmax = xmin + 255;
+    i0 = clamp(i0, int2(xmin, 0), int2(xmax, 255));
+    i1 = clamp(i1, int2(xmin, 0), int2(xmax, 255));
+    float c00 = (float)tex2Dfetch(sWave, i0).r;
+    float c10 = (float)tex2Dfetch(sWave, int2(i1.x, i0.y)).r;
+    float c01 = (float)tex2Dfetch(sWave, int2(i0.x, i1.y)).r;
+    float c11 = (float)tex2Dfetch(sWave, i1).r;
+    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+
+float WaveBilinearPanel(float2 uv, int panel)
+{
+    float c = WaveBilinearPanelRaw(uv, panel);
+    if (WaveformLowPass)
+        c = 0.25 * WaveBilinearPanelRaw(uv + float2(-1.0 / 256.0, 0.0), panel)
+          + 0.50 * c
+          + 0.25 * WaveBilinearPanelRaw(uv + float2( 1.0 / 256.0, 0.0), panel);
+    return c * (1.0 / 16.0);
 }
 
 float VecBilinear(float2 uv)
@@ -636,6 +868,40 @@ float3 RenderScopePanel(float2 uv, int showScope, float totalSamples)
                                        : float3(0.30, 0.55, 1.0);
         scopeSrgb += traceCol * val;
     }
+    else if (showScope == 4 || showScope == 5)
+    {
+        // Single-panel waveform: Luma Waveform or RGB Overlay.
+        if (ShowGraticule)
+        {
+            float gy = frac(uv.y * 4.0);
+            if (min(gy, 1.0 - gy) * 0.25 <= fw.y)
+                scopeSrgb += float3(0.11, 0.11, 0.12);
+            float gx = frac(uv.x * 4.0);
+            if (min(gx, 1.0 - gx) * 0.25 <= fw.x)
+                scopeSrgb += float3(0.11, 0.11, 0.12);
+        }
+
+        float samplesPerColumn = max(totalSamples / 256.0, 1.0);
+        if (showScope == 4)
+        {
+            float cnt = WaveBilinearPanel(uv, 0);
+            float density = cnt / samplesPerColumn;
+            float val = saturate(log2(1.0 + density * (12.0 * 255.0)) / log2(256.0) * ScopeGain);
+            scopeSrgb += float3(0.88, 0.90, 0.95) * val;
+        }
+        else
+        {
+            float rCnt = WaveBilinearPanel(uv, 0);
+            float gCnt = WaveBilinearPanel(uv, 1);
+            float bCnt = WaveBilinearPanel(uv, 2);
+            float rVal = saturate(log2(1.0 + (rCnt / samplesPerColumn) * (12.0 * 255.0)) / log2(256.0) * ScopeGain);
+            float gVal = saturate(log2(1.0 + (gCnt / samplesPerColumn) * (12.0 * 255.0)) / log2(256.0) * ScopeGain);
+            float bVal = saturate(log2(1.0 + (bCnt / samplesPerColumn) * (12.0 * 255.0)) / log2(256.0) * ScopeGain);
+            scopeSrgb += float3(1.0, 0.25, 0.25) * rVal
+                       + float3(0.25, 1.0, 0.35) * gVal
+                       + float3(0.30, 0.55, 1.0) * bVal;
+        }
+    }
     else if (showScope == 2)
     {
         // Vectorscope.
@@ -688,10 +954,21 @@ float3 RenderScopePanel(float2 uv, int showScope, float totalSamples)
     return scopeSrgb;
 }
 
-float4 CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+struct VSOUT
 {
+    float4 vpos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+float4 CompositePS(VSOUT i) : SV_Target
+{
+    float4 vpos = i.vpos;
+    float2 uv = i.uv;
     int2 px = int2(vpos.xy);
     float4 orig = tex2Dfetch(ReShade::BackBuffer, px);
+    if (ScopeHidden())
+        return float4(orig.rgb, orig.a);
+
     float3 outColor = orig.rgb;
     float3 disp = ScopeDisplayRGB(orig.rgb);
     float yDisplay = dot(disp, float3(0.2126, 0.7152, 0.0722));
@@ -736,11 +1013,25 @@ float4 CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
             outColor = EncodeOverlaySrgb(float3(1.0, 0.0, 1.0));
     }
 
-    // 3. Optional Sobel focus peaking.
+    // 2b. EBU R103 out-of-range flags: catch negative scRGB and RGB excursions outside -5%..105%.
+    if (ShowEbuFlags)
+    {
+#if BUFFER_COLOR_SPACE == 2
+        float3 checkRgb = orig.rgb;
+#else
+        float3 checkRgb = disp;
+#endif
+        bool illegal = any(checkRgb < float3(-0.05, -0.05, -0.05))
+                    || any(checkRgb > float3( 1.05,  1.05,  1.05));
+        if (illegal && frac((vpos.x - vpos.y) / 12.0) < 0.5)
+            outColor = EncodeOverlaySrgb(float3(1.0, 0.15, 0.85));
+    }
+
+    // 3. Optional Scharr focus peaking.
     if (FocusPeaking)
     {
         float3 weights = GetLumaWeights(TargetSpace);
-        float edge = ComputeSobelMagnitude(px, weights);
+        float edge = ComputeScharrMagnitude(px, weights);
         if (edge > PeakingThreshold)
         {
             float strength = saturate((edge - PeakingThreshold) / max(1.0 - PeakingThreshold, 1e-4));
@@ -749,48 +1040,333 @@ float4 CompositePS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
         }
     }
 
-    // 4. Scope overlay window.
-    if (ShowScope > 0)
+    return float4(outColor, orig.a);
+}
+
+// ---------------------------------------------------------------------------
+// Vertex-culled HUD geometry and seven-segment readouts
+// ---------------------------------------------------------------------------
+
+float2 ScopeBoxSize()
+{
+    float2 baseSize = (ShowScope == 2) ? float2(280.0, 280.0) : float2(540.0, 210.0);
+    float2 screen = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+    float2 boxSize = floor(baseSize * ScopeScale * float2(clamp(Desqueeze, 1.0, 2.0), 1.0));
+    return min(boxSize, max(screen - 40.0, 1.0));
+}
+
+float2 ScopeTopLeft(float2 boxSize)
+{
+    float margin = 20.0;
+    float2 screen = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+    if (ScopeCorner == 1) return float2(margin, screen.y - boxSize.y - margin);
+    if (ScopeCorner == 2) return float2(screen.x - boxSize.x - margin, margin);
+    if (ScopeCorner == 3) return float2(margin, margin);
+    if (ScopeCorner == 4) return floor((screen - boxSize) * 0.5);
+    return screen - boxSize - margin;
+}
+
+float2 PinnedPixel()
+{
+    float2 stored = tex2Dfetch(sMousePoint, int2(0, 0)).xy;
+    float2 pt = (stored.x > 0.5 || stored.y > 0.5) ? stored : MOUSE_POINT;
+    return clamp(pt, float2(0.0, 0.0), float2(BUFFER_WIDTH - 1.0, BUFFER_HEIGHT - 1.0));
+}
+
+float2 ReadoutSize()
+{
+    if (ReadoutMode == 0) return float2(41.0, 59.0);
+    return float2(63.0, 25.0);
+}
+
+float SegmentMask(float2 p, float2 c, float2 h)
+{
+    float2 d = abs(p - c);
+    return (d.x <= h.x && d.y <= h.y) ? 1.0 : 0.0;
+}
+
+float DigitOn(float2 p, uint mask)
+{
+    float on = 0.0;
+    if ((mask & 1u) != 0u)  on = max(on, SegmentMask(p, float2(0.50, 0.08), float2(0.30, 0.055)));
+    if ((mask & 2u) != 0u)  on = max(on, SegmentMask(p, float2(0.84, 0.29), float2(0.055, 0.20)));
+    if ((mask & 4u) != 0u)  on = max(on, SegmentMask(p, float2(0.84, 0.71), float2(0.055, 0.20)));
+    if ((mask & 8u) != 0u)  on = max(on, SegmentMask(p, float2(0.50, 0.92), float2(0.30, 0.055)));
+    if ((mask & 16u) != 0u) on = max(on, SegmentMask(p, float2(0.16, 0.71), float2(0.055, 0.20)));
+    if ((mask & 32u) != 0u) on = max(on, SegmentMask(p, float2(0.16, 0.29), float2(0.055, 0.20)));
+    if ((mask & 64u) != 0u) on = max(on, SegmentMask(p, float2(0.50, 0.50), float2(0.28, 0.055)));
+    return on;
+}
+
+uint DigitMask(int d)
+{
+    uint masks[10] = { 63u, 6u, 91u, 79u, 102u, 109u, 125u, 7u, 127u, 111u };
+    return masks[clamp(d, 0, 9)];
+}
+
+int DigitAt(int value, int place)
+{
+    int d = value;
+    int p = max(place, 0);
+    if (p >= 4) d = d / 10000;
+    else if (p == 3) d = d / 1000;
+    else if (p == 2) d = d / 100;
+    else if (p == 1) d = d / 10;
+    else d = d;
+    return d % 10;
+}
+
+VSOUT FrameVS(uint id : SV_VertexID)
+{
+    VSOUT o;
+    float2 uv = float2((id << 1u) & 2u, id & 2u);
+    o.uv = uv;
+    o.vpos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    bool active = !ScopeHidden()
+        && (FalseColor != 0 || ShowZebra || ShowEbuFlags || FocusPeaking);
+    if (!active)
+        o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
+    return o;
+}
+
+struct ScopeVSOUT
+{
+    float4 vpos : SV_Position;
+    float2 uv : TEXCOORD0;
+    float2 localPx : TEXCOORD1;
+};
+
+ScopeVSOUT ScopeVS(uint id : SV_VertexID)
+{
+    ScopeVSOUT o;
+    float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+    };
+    float2 corner = corners[clamp((int)id, 0, 5)];
+    float2 boxSize = ScopeBoxSize();
+    float2 topLeft = ScopeTopLeft(boxSize);
+    o.uv = corner;
+    o.localPx = corner * boxSize;
+    float2 px = topLeft + o.localPx;
+    float2 clip = float2(px.x / BUFFER_WIDTH * 2.0 - 1.0, 1.0 - px.y / BUFFER_HEIGHT * 2.0);
+    o.vpos = float4(clip, 0.0, 1.0);
+    if (ShowScope == 0 || ScopeHidden())
+        o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
+    return o;
+}
+
+float4 ScopePS(ScopeVSOUT i) : SV_Target
+{
+    float4 vpos = i.vpos;
+    float2 uv = i.uv;
+    float2 localPx = i.localPx;
+    float2 boxSize = ScopeBoxSize();
+    float totalSamples = max((float)SampleCount(), 1.0);
+    float3 scopeSrgb = RenderScopePanel(uv, ShowScope, totalSamples);
+    bool isBorder = (localPx.x < 1.0 || localPx.y < 1.0 ||
+                     localPx.x >= boxSize.x - 1.0 || localPx.y >= boxSize.y - 1.0);
+    if (isBorder)
+        scopeSrgb = float3(0.24, 0.24, 0.26);
+    float3 scopeBuf = EncodeOverlaySrgb(saturate(scopeSrgb));
+    int2 px = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    float4 orig = tex2Dfetch(ReShade::BackBuffer, px);
+    return float4(lerp(orig.rgb, scopeBuf, OverlayOpacity), orig.a);
+}
+
+float4 SaveMouseVS(uint id : SV_VertexID) : SV_Position
+{
+    float off = (MMB_CLICK && ShowPixelReadout && !ScopeHidden()) ? 0.0 : 2.0;
+    return float4(off, off, 0.0, 1.0);
+}
+
+float4 SaveMousePS(float4 vpos : SV_Position) : SV_Target
+{
+    return float4(MOUSE_POINT, 0.0, 0.0);
+}
+
+struct ReadoutVSOUT
+{
+    float4 vpos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+ReadoutVSOUT ReadoutVS(uint id : SV_VertexID)
+{
+    ReadoutVSOUT o;
+    float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+    };
+    float2 corner = corners[clamp((int)id, 0, 5)];
+    float2 size = ReadoutSize();
+    float2 pt = PinnedPixel();
+    float2 screen = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
+    float2 topLeft = clamp(pt + float2(12.0, 12.0), float2(0.0, 0.0), max(screen - size, float2(0.0, 0.0)));
+    o.uv = corner;
+    float2 px = topLeft + corner * size;
+    float2 clip = float2(px.x / BUFFER_WIDTH * 2.0 - 1.0, 1.0 - px.y / BUFFER_HEIGHT * 2.0);
+    o.vpos = float4(clip, 0.0, 1.0);
+    if (!ShowPixelReadout || ScopeHidden())
+        o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
+    return o;
+}
+
+float4 ReadoutPS(ReadoutVSOUT i) : SV_Target
+{
+    float4 vpos = i.vpos;
+    float2 uv = i.uv;
+    float2 size = ReadoutSize();
+    float2 cell = float2(9.0, 15.0);
+    float2 gap = float2(2.0, 2.0);
+    float2 pad = float2(5.0, 5.0);
+    float2 q = uv * size - pad;
+
+    float2 pt = PinnedPixel();
+    int2 pp = clamp(int2(pt), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    float3 raw = tex2Dfetch(ReShade::BackBuffer, pp).rgb;
+    float3 disp = ScopeDisplayRGB(raw);
+    float3 readout = float3(0.015, 0.015, 0.02);
+
+    if (q.x >= 0.0 && q.y >= 0.0)
     {
-        // Aspect-appropriate logical box size in pixels.
-        float2 baseSize = (ShowScope == 2) ? float2(280.0, 280.0) : float2(540.0, 210.0);
-        float margin = 20.0;
-        float2 screen = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
-        // Desqueeze widens the HUD box only, never the frame; true desqueeze was deferred in the report until a
-        // squeezed-source pipeline exists.
-        float desq = clamp(Desqueeze, 1.0, 2.0);
-        float2 boxSize = floor(baseSize * ScopeScale * float2(desq, 1.0));
-        boxSize = min(boxSize, max(screen - 2.0 * margin, 1.0));
-
-        float2 topLeft = screen - boxSize - margin;
-        if (ScopeCorner == 1)
-            topLeft = float2(margin, screen.y - boxSize.y - margin);
-        else if (ScopeCorner == 2)
-            topLeft = float2(screen.x - boxSize.x - margin, margin);
-        else if (ScopeCorner == 3)
-            topLeft = float2(margin, margin);
-        else if (ScopeCorner == 4)
-            topLeft = floor((screen - boxSize) * 0.5);
-
-        float2 localPx = vpos.xy - topLeft;
-        if (localPx.x >= 0.0 && localPx.y >= 0.0 && localPx.x < boxSize.x && localPx.y < boxSize.y)
+        int col = (int)floor(q.x / (cell.x + gap.x));
+        int row = (int)floor(q.y / (cell.y + gap.y));
+        if (ReadoutMode == 0)
         {
-            float2 localUv = localPx / boxSize;
-            float totalSamples = max((float)SampleCount(), 1.0);
-            float3 scopeSrgb = RenderScopePanel(localUv, ShowScope, totalSamples);
-
-            // 1px border.
-            bool isBorder = (localPx.x < 1.0 || localPx.y < 1.0 ||
-                             localPx.x >= boxSize.x - 1.0 || localPx.y >= boxSize.y - 1.0);
-            if (isBorder)
-                scopeSrgb = float3(0.24, 0.24, 0.26);
-
-            float3 scopeBuf = EncodeOverlaySrgb(saturate(scopeSrgb));
-            outColor = lerp(outColor, scopeBuf, OverlayOpacity);
+            if (col >= 0 && col < 3 && row >= 0 && row < 3)
+            {
+                float2 dp = q - float2((float)col * (cell.x + gap.x), (float)row * (cell.y + gap.y));
+                if (dp.x < cell.x && dp.y < cell.y)
+                {
+                    float3 ch = (row == 0) ? disp.rrr : ((row == 1) ? disp.ggg : disp.bbb);
+                    int value = clamp((int)floor(ch.r * 255.0 + 0.5), 0, 255);
+                    int digit = DigitAt(value, 2 - col);
+                    float on = DigitOn(dp / cell, DigitMask(digit));
+                    float3 tint = (row == 0) ? float3(1.0, 0.25, 0.25)
+                                : (row == 1) ? float3(0.25, 1.0, 0.35)
+                                             : float3(0.30, 0.55, 1.0);
+                    readout = lerp(readout, tint, on);
+                }
+            }
+        }
+        else if (col >= 0 && col < 5 && row == 0)
+        {
+            float2 dp = q - float2((float)col * (cell.x + gap.x), 0.0);
+            if (dp.x < cell.x && dp.y < cell.y)
+            {
+                float2 duv = dp / cell;
+                if (ReadoutMode == 1)
+                {
+                    float nits = LuminanceNits(raw);
+                    int value = clamp((int)floor(nits + 0.5), 0, 99999);
+                    int digit = DigitAt(value, 4 - col);
+                    float on = DigitOn(duv, DigitMask(digit));
+                    readout = lerp(readout, float3(1.0, 0.85, 0.25), on);
+                }
+                else
+                {
+                    float yScene = SceneTapLive()
+                        ? SceneTapLuma((pt + 0.5) / float2(BUFFER_WIDTH, BUFFER_HEIGHT))
+                        : dot(disp, float3(0.2126, 0.7152, 0.0722));
+                    float stop = clamp(log2(max(yScene, 1e-6) / 0.18), -9.9, 9.9);
+                    float3 tint = float3(0.40, 0.90, 0.50);
+                    float on = 0.0;
+                    if (col == 0)
+                    {
+                        float2 c = duv - 0.5;
+                        on = (abs(c.y) <= 0.07 && abs(c.x) <= 0.30) ? 1.0 : 0.0;
+                        if (stop >= 0.0 && abs(c.x) <= 0.07 && abs(c.y) <= 0.30)
+                            on = 1.0;
+                    }
+                    else if (col == 1)
+                    {
+                        int v10 = clamp((int)floor(abs(stop) * 10.0 + 0.5), 0, 99);
+                        on = max(DigitOn(duv, DigitMask(v10 / 10)),
+                                 (duv.x > 0.82 && duv.y > 0.82) ? 1.0 : 0.0);
+                    }
+                    else if (col == 2)
+                    {
+                        int v10 = clamp((int)floor(abs(stop) * 10.0 + 0.5), 0, 99);
+                        on = DigitOn(duv, DigitMask(v10 % 10));
+                    }
+                    readout = lerp(readout, tint, on);
+                }
+            }
         }
     }
 
-    return float4(outColor, orig.a);
+    int2 px = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    float4 orig = tex2Dfetch(ReShade::BackBuffer, px);
+    float3 buf = EncodeOverlaySrgb(saturate(readout));
+    return float4(lerp(orig.rgb, buf, 0.92), orig.a);
+}
+
+struct TelemetryVSOUT
+{
+    float4 vpos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+TelemetryVSOUT TelemetryVS(uint id : SV_VertexID)
+{
+    TelemetryVSOUT o;
+    float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+    };
+    float2 corner = corners[clamp((int)id, 0, 5)];
+    float2 size = float2(63.0, 59.0);
+    o.uv = corner;
+    float2 px = float2(20.0, 20.0) + corner * size;
+    float2 clip = float2(px.x / BUFFER_WIDTH * 2.0 - 1.0, 1.0 - px.y / BUFFER_HEIGHT * 2.0);
+    o.vpos = float4(clip, 0.0, 1.0);
+    if (!ShowTelemetry || ScopeHidden())
+        o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
+    return o;
+}
+
+float4 TelemetryPS(TelemetryVSOUT i) : SV_Target
+{
+    float4 vpos = i.vpos;
+    float2 uv = i.uv;
+    float2 cell = float2(9.0, 15.0);
+    float2 gap = float2(2.0, 2.0);
+    float2 pad = float2(5.0, 5.0);
+    float2 q = uv * float2(63.0, 59.0) - pad;
+    float3 tel = float3(0.015, 0.015, 0.02);
+
+    uint peakFixed = tex2Dfetch(sTelemetry, int2(0, 0)).r;
+    uint sumNitsFixed = tex2Dfetch(sTelemetry, int2(1, 0)).r;
+    uint sumAplFixed = tex2Dfetch(sTelemetry, int2(2, 0)).r;
+    float maxcll = (float)peakFixed / 16.0;
+    float maxfall = ((float)sumNitsFixed / 4.0) / 36864.0;
+    float apl = ((float)sumAplFixed / 4095.0) / 36864.0 * 100.0;
+
+    if (q.x >= 0.0 && q.y >= 0.0)
+    {
+        int col = (int)floor(q.x / (cell.x + gap.x));
+        int row = (int)floor(q.y / (cell.y + gap.y));
+        if (col >= 0 && col < 5 && row >= 0 && row < 3)
+        {
+            float2 dp = q - float2((float)col * (cell.x + gap.x), (float)row * (cell.y + gap.y));
+            if (dp.x < cell.x && dp.y < cell.y)
+            {
+                float value = (row == 0) ? maxcll : ((row == 1) ? maxfall : apl);
+                int digit = DigitAt(clamp((int)floor(value + 0.5), 0, 99999), 4 - col);
+                float on = DigitOn(dp / cell, DigitMask(digit));
+                float3 tint = (row == 0) ? float3(1.0, 0.90, 0.80)
+                            : (row == 1) ? float3(0.95, 0.85, 0.20)
+                                         : float3(0.30, 0.90, 0.45);
+                tel = lerp(tel, tint, on);
+            }
+        }
+    }
+
+    int2 px = clamp(int2(vpos.xy), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+    float4 orig = tex2Dfetch(ReShade::BackBuffer, px);
+    float3 buf = EncodeOverlaySrgb(saturate(tel));
+    return float4(lerp(orig.rgb, buf, 0.92), orig.a);
 }
 
 // ---------------------------------------------------------------------------
@@ -801,14 +1377,31 @@ technique HC_Scopes <
     enabled = false;
     enabled_in_screenshot = 0;
     ui_label = "HC Scopes";
-    ui_tooltip = "Display-referred RGB wave parade, vectorscope, histogram, and Sobel focus peaking. Place it last; skipped during screenshots.";
+    ui_tooltip = "Display-referred RGB wave parade, vectorscope, histogram, and Scharr focus peaking. Place it last; skipped during screenshots.";
 >
 {
+    pass SaveMouse
+    {
+        VertexShader = SaveMouseVS;
+        PixelShader = SaveMousePS;
+        RenderTarget = TexMousePoint;
+        PrimitiveTopology = POINTLIST;
+        VertexCount = 1;
+    }
+
     pass Clear
     {
         ComputeShader = ClearCS<16, 16, 1>;
         DispatchSizeX = 48;
         DispatchSizeY = 16;
+        DispatchSizeZ = 1;
+    }
+
+    pass Waveform
+    {
+        ComputeShader = WaveformCS<1, 512, 1>;
+        DispatchSizeX = 256;
+        DispatchSizeY = 1;
         DispatchSizeZ = 1;
     }
 
@@ -828,10 +1421,44 @@ technique HC_Scopes <
         DispatchSizeZ = 1;
     }
 
+    pass Telemetry
+    {
+        ComputeShader = TelemetryCS<16, 16, 1>;
+        DispatchSizeX = 16;
+        DispatchSizeY = 9;
+        DispatchSizeZ = 1;
+    }
+
     pass Composite
     {
-        VertexShader = PostProcessVS;
+        VertexShader = FrameVS;
         PixelShader = CompositePS;
+        PrimitiveTopology = TRIANGLELIST;
+        VertexCount = 3;
+    }
+
+    pass ScopePanel
+    {
+        VertexShader = ScopeVS;
+        PixelShader = ScopePS;
+        PrimitiveTopology = TRIANGLELIST;
+        VertexCount = 6;
+    }
+
+    pass ReadoutPanel
+    {
+        VertexShader = ReadoutVS;
+        PixelShader = ReadoutPS;
+        PrimitiveTopology = TRIANGLELIST;
+        VertexCount = 6;
+    }
+
+    pass TelemetryPanel
+    {
+        VertexShader = TelemetryVS;
+        PixelShader = TelemetryPS;
+        PrimitiveTopology = TRIANGLELIST;
+        VertexCount = 6;
     }
 
 }

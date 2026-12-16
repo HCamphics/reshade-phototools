@@ -324,10 +324,10 @@ static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
     3,    // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
     4,    // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
     11,   // RED          Cine 32/1.9
-    7,    // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
+    11,   // BMD 12K      Cine 32/1.9: a cinema body on a cine prime
     4,    // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
-    6,    // Fuji X-H2S   RF 85/1.2: modern multicoat
-    7,    // Sigma Foveon Triplet 40/3.5: uncoated character for the look, a pairing rather than a fact
+    4,    // Fuji X-H2S   Planar 50/1.4: the standard double-Gauss on a modern body
+    4,    // Sigma Foveon Planar 50/1.4: a neutral standard prime; the Foveon look is not tied to an old lens
     7,    // Bolex D16    Triplet 40/3.5: the D16 is C-mount standard (PL and EF are separate mounts), so its
           //              glass is C-mount-era 16 mm, which is exactly the Cooke-Triplet era
     10,   // Sony VX1000  Camcorder 5.9/1.6: the zoom it is bolted to, not a full-frame wide

@@ -32,7 +32,7 @@
         ShutterComposite full  exposure integration, flicker, EFCS shading
 
     The motion field comes from HC_Motion.fx, which must be enabled ABOVE this effect
-    (like Launchpad, it publishes the field into shared textures). With HC Motion off,
+    (it publishes the field into shared textures). With HC Motion off,
     absent or listed later, the composite sees a stale field stamp as zero flow and
     still applies flicker and EFCS shading. All defaults are inert on a static frame;
     the technique itself is disabled on load like the other optional looks. The motion

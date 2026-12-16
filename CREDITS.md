@@ -4,6 +4,24 @@ What this project was built with, read, or measured against, and what each thing
 code unless it says so.** Paths under `_dev/` are the author's working notes and tooling, which are not published - they
 are provenance for the claims below, not files you can open in a clone.
 
+## Credits and thanks
+
+I don't have a page for donations and don't plan to, I don't think I'm worthy of it. If you'd like to support
+shader development, please do it through the donation pages of some amazing shader developers:
+
+- <https://www.patreon.com/mcflypg/>
+- <https://www.patreon.com/Zenteon>
+- <https://www.patreon.com/TreyM/>
+- <https://ko-fi.com/alucarddh>
+- <https://buymeacoffee.com/blueskydefender>
+- <https://buymeacoffee.com/papadanku>
+
+Their work is truly amazing and a major inspiration for this repo. Although some of my shaders do the same things
+theirs do, they are not replacements for what they have made: there is so much tuning and research gone into them,
+and I couldn't replicate it if I tried. Marty's DoF is incredibly beautiful, TreyM's FILMDECK is super well made
+and accurate, Zenteon has amazing optimization. They all deserve to be recognized. I mean all of this with the
+kindest of regards to them.
+
 ## Depth of field
 
 | reference | what it gave |
@@ -125,7 +143,7 @@ measured spectral curve, and two samples of one model differ.
 | reference | what it gave |
 |---|---|
 | filmcraft-scopes (storytold) | the waveform/parade/histogram/vectorscope conventions, the 123-degree skin-tone line and the 75% / 100% target-box idea; a behaviour reference only, no code shared |
-| Panasonic VariCam 35 manual, False Color and EL Zone sections | the scene-referred, stop-based false-color semantics used by EL Zone, read from the pre-look `HC_SceneTap` |
+| Panasonic VariCam 35 manual, False Color and EL Zone sections | the scene-referred, stop-based false-color semantics that keep EL Zone out of `HC_Scopes` until a pre-look tap exists (not implemented) |
 | ReShade runtime, `enabled_in_screenshot` technique annotation | skipping the scope technique while a screenshot is saved |
 | the R32U + `storage2D<uint>` + `atomicAdd` histogram construction proved by El-Greco1541's FlexAgX (credited above) | the compute histogram pattern the scopes reuse |
 

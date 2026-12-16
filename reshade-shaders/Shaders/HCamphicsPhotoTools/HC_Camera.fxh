@@ -8,8 +8,7 @@
     An effect cannot write to another effect's uniforms, and a slider cannot be moved by any shader at
     all - only an add-on can do that. What effects *can* do is share a texture: ReShade keys effect
     textures by name, so the same declaration in five files is one resource on the GPU, written by
-    whoever renders into it and read by everyone else. That is the whole mechanism, and it is the same
-    one Launchpad uses for the G-buffer it hands to the METEOR shaders.
+    whoever renders into it and read by everyone else. That is the whole mechanism.
 
     So the camera and the lens are published once, by HC_CameraLink.fx, into HC_CameraState:
 

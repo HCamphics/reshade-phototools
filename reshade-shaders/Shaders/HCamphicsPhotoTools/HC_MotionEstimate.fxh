@@ -8,7 +8,7 @@
     that have depth relief); L0 matches continuous ZMSAD on luma plus a log-depth residual. Every
     level includes zero motion (with a noise-floor bonus instead of a hard margin), a depth-gated
     confidence-weighted temporal seed, a checkerboard propagation inside the workgroup tile and an
-    error-guided bilateral filter. L0 refines with the trust-clipped diagonal Sophia solver and computes the
+    error-guided bilateral filter. L0 refines with the trust-clipped diagonal inverse-compositional solver and computes the
     peak-ratio uniqueness used by the final filter.
 
     Depth is stored as log2(linearized depth) in the pyramid and the L0 depth textures. A frame-wide
@@ -53,7 +53,7 @@ texture TexHMotionDepthPrevL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format 
 // Quarter-res current log2 normal (xyz, view space; w = 1 when the depth is valid geometry),
 // used by the full-res depth/normal-guided upsample pass.
 texture TexHMotionNormalL0 { Width = HMOTION_W0; Height = HMOTION_H0; Format = RGBA16F; };
-// Blue-noise jitter for the Sophia sampling stencil (per L0 pixel).
+// Blue-noise jitter for the L0 sampling stencil (per L0 pixel).
 texture TexHMotionBlueNoise < source = "BlueNoiseHC512.png"; > { Width = 512; Height = 512; Format = RGBA8; };
 
 // 1x1 scene-cut state: current L4 mean luma, the previous frame's mean, and the cut flag.
@@ -240,13 +240,13 @@ static const float HC_SCENE_CUT_THRESHOLD = 0.15;
 static const float HC_NO_DEPTH_LIMIT    = -15.0;
 static const float HC_SKY_DEPTH         = -0.007232; // log2(0.995)
 static const float HC_DEPTH_SENTINEL    = -32.0;
-static const float HC_SOPHIA_SIGMA        = 2.0;
-static const float HC_SOPHIA_BORDER       = 2.0;
-static const float HC_SOPHIA_PRIOR        = 0.02;
-static const float HC_SOPHIA_FLOOR        = 3.5e-5; // above 8-bit LSB variance (~1.5e-5)
-static const float HC_SOPHIA_APERTURE     = 0.20;   // damps tangential drift along 1D edges
-static const float HC_SOPHIA_TRACE_SHADOW = 2e-4;
-static const float HC_SOPHIA_CONTRAST_MAD = 1.0 / 255.0; // low-contrast descent bypass
+static const float HC_L0_SIGMA        = 2.0;
+static const float HC_L0_BORDER       = 2.0;
+static const float HC_L0_PRIOR        = 0.02;
+static const float HC_L0_FLOOR        = 3.5e-5; // above 8-bit LSB variance (~1.5e-5)
+static const float HC_L0_APERTURE     = 0.20;   // damps tangential drift along 1D edges
+static const float HC_L0_TRACE_SHADOW = 2e-4;
+static const float HC_L0_CONTRAST_MAD = 1.0 / 255.0; // low-contrast descent bypass
 static const float HC_COHERENCE_MAD       = 0.015;
 static const float HC_COHERENCE_WEIGHT    = 0.002;
 
@@ -601,7 +601,7 @@ float HCMotionCensusCostFromN(uint cur[9], uint prev[9])
     return sum / (9.0 * 16.0);
 }
 
-// Bart Wronski's 8-tap anti-aliasing luma downsample.
+// 8-tap anti-aliasing luma downsample.
 float HCMotionDUSample(sampler2D s, float2 uv, float2 srcSize)
 {
     const float2 texel = 1.0 / srcSize;
@@ -682,13 +682,13 @@ float HCMotionSampleLkDepth(float2 c)
     return lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
 }
 
-// Inverse-compositional Sophia solver at L0: decoupled diagonal Gauss-Newton curvature
+// Inverse-compositional L0 solver: decoupled diagonal Gauss-Newton curvature
 // preconditioning, zero-mean photometric + shadow log-depth residuals, geometry-gated window,
 // 3x3 local search seed and element-wise trust-region clipping (0.75 -> 0.45 -> 0.25 L0 texels).
 // The 6x6 template and 4x4 window are rotated per pixel by the blue-noise stencil (0..60 degrees)
 // so axis-aligned edges do not lock the gradient to one image axis. Outputs diagonal curvature for
 // the uniqueness probe; the old 2x2 eigendecomposition is gone.
-float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2 uv, float2 texel,
+float2 HCMotionL0Step(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2 uv, float2 texel,
                             float2 flow, float2 anchor, int2 tileCenter, float2 tanHalf,
                             out float2 outCurvature)
 {
@@ -721,7 +721,7 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
     const float centerLuma = HCMotionSampleLkTile(float2(tileCenter) + shiftTex);
     const float centerDepth = HCMotionSampleLkDepth(float2(tileCenter) + shiftTex);
 
-    // Patch contrast over the 4x4 window (Launchpad's MAD gate): near-flat dark patches skip the
+    // Patch contrast over the 4x4 window (MAD gate): near-flat dark patches skip the
     // multi-step descent and let the spatial filter inpaint them from textured neighbours.
     float meanPreset = 0.0;
     [unroll]
@@ -758,7 +758,7 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
         const float3 Ns = HCMotionGetTileNrm(ts - int2(2, 2));
         const float wGeom = HCMotionGeomWeight(Pc, Nc, centerDepth, Ps, Ns, dSample);
         const float wDepth = HCMotionDepthWeight(centerDepth, dSample);
-        sampleWeight[(j - 1) * window + i - 1] = exp(-dot(off, off) / (2.0 * HC_SOPHIA_SIGMA * HC_SOPHIA_SIGMA))
+        sampleWeight[(j - 1) * window + i - 1] = exp(-dot(off, off) / (2.0 * HC_L0_SIGMA * HC_L0_SIGMA))
                                                * exp(-(dl * dl) / (2.0 * HC_LUMA_SIGMA * HC_LUMA_SIGMA))
                                                * wGeom * wDepth;
     }
@@ -773,8 +773,8 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
         const float2 off = float2((float)i, (float)j) - middle;
         const float2 imgOff = off.x * axisU + off.y * axisV;
         const float2 at = uv + shift + (position0 + imgOff) * texel;
-        inside0[(j - 1) * window + i - 1] = HCMotionLKInside(at.x, texel.x * HC_SOPHIA_BORDER)
-                                          * HCMotionLKInside(at.y, texel.y * HC_SOPHIA_BORDER);
+        inside0[(j - 1) * window + i - 1] = HCMotionLKInside(at.x, texel.x * HC_L0_BORDER)
+                                          * HCMotionLKInside(at.y, texel.y * HC_L0_BORDER);
     }
 
     float weightSum = 0.0;
@@ -805,7 +805,7 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
     curvXY = curvXY / weightSum - gradientMean.x * gradientMean.y;
 
     float2 curv = curvLuma;
-    const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_SOPHIA_TRACE_SHADOW);
+    const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_L0_TRACE_SHADOW);
     if (useDepthGrad)
     {
         float2 curvDepth = 0.0;
@@ -834,14 +834,14 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
     const float trace = curv.x + curv.y;
     const float det = max(curv.x * curv.y - curvXY * curvXY, 0.0);
     const float cornerness = (4.0 * det) / max(trace * trace, 1e-12);
-    const float aperture = HC_SOPHIA_APERTURE * (1.0 - cornerness) * trace;
-    const float2 prior = HC_SOPHIA_PRIOR * curv + aperture + HC_SOPHIA_FLOOR;
+    const float aperture = HC_L0_APERTURE * (1.0 - cornerness) * trace;
+    const float2 prior = HC_L0_PRIOR * curv + aperture + HC_L0_FLOOR;
     const float2 denom = max(curv + prior, 1e-8);
     const float2 target = anchor / texel;
     float2 position = position0;
 
     static const float trustRadius[3] = { 0.75, 0.45, 0.25 };
-    const int numSteps = (madPreset < HC_SOPHIA_CONTRAST_MAD) ? 1 : 3;
+    const int numSteps = (madPreset < HC_L0_CONTRAST_MAD) ? 1 : 3;
 
     [loop]
     for (int n = 0; n < numSteps; ++n)
@@ -855,8 +855,8 @@ float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2
             const float2 off = float2((float)i, (float)j) - middle;
             const float2 imgOff = off.x * axisU + off.y * axisV;
             const float2 at = uv + shift + (position + imgOff) * texel;
-            inside[(j - 1) * window + i - 1] = HCMotionLKInside(at.x, texel.x * HC_SOPHIA_BORDER)
-                                             * HCMotionLKInside(at.y, texel.y * HC_SOPHIA_BORDER);
+            inside[(j - 1) * window + i - 1] = HCMotionLKInside(at.x, texel.x * HC_L0_BORDER)
+                                             * HCMotionLKInside(at.y, texel.y * HC_L0_BORDER);
         }
 
         float errL[16];
@@ -1621,7 +1621,7 @@ float2 HCMotionRefineCensus(int2 p, uint3 gtid,
 
 // L0: initial tournament on ZMSAD (luma + log-depth relief) and occlusion ordering, cooperative
 // 12x12 tile fill, two checkerboard propagation iterations, a geometry-weighted 3x3 anchor, the
-// bilateral depth-geometry Sophia solver (with a shadow log-depth tensor), peak-ratio uniqueness and a
+// bilateral depth-geometry L0 solver (with a shadow log-depth tensor), peak-ratio uniqueness and a
 // final total cost stored for the filter's confidence and neighbour weights.
 float2 HCMotionRefineL0(int2 p, uint3 gtid, sampler2D sCurrLuma, sampler2D sPrevLuma,
                         sampler2D sCurrDepth, sampler2D sPrevDepth, sampler2D sParent,
@@ -1790,7 +1790,7 @@ float2 HCMotionRefineL0(int2 p, uint3 gtid, sampler2D sCurrLuma, sampler2D sPrev
             }
         }
 
-        // Local 3x3 L0-texel search around the winning seed, so Sophia starts within half an L0
+        // Local 3x3 L0-texel search around the winning seed, so the solver starts within half an L0
         // texel of the true motion even when the coarse cascade is several pixels off.
         const float2 seedFlow = bestFlow;
         [loop]
@@ -2000,7 +2000,7 @@ float2 HCMotionRefineL0(int2 p, uint3 gtid, sampler2D sCurrLuma, sampler2D sPrev
 
     float2 flow = filteredFlow;
     float2 curv;
-    flow = HCMotionSophiaStepL0(sPrevLuma, sPrevDepth, uv, texel, flow, anchorFlow, lkTc, tanHalf, curv);
+    flow = HCMotionL0Step(sPrevLuma, sPrevDepth, uv, texel, flow, anchorFlow, lkTc, tanHalf, curv);
 
     totalCost = HCMotionL0CandidateCost(curLuma, meanC, curDepth, sPrevLuma, sPrevDepth, uv,
                                         flow, texel, alpha, depthC, zeroBonus);
@@ -2296,7 +2296,7 @@ float4 HCMotionUpsampleFlow(float2 uv)
     const float meanL = 0.25 * (data[0].w + data[1].w + data[2].w + data[3].w);
     const float madL = 0.25 * (abs(data[0].w - meanL) + abs(data[1].w - meanL)
                              + abs(data[2].w - meanL) + abs(data[3].w - meanL));
-    // Launchpad's low-contrast loss penalty, expressed as the equivalent 0.25 confidence-weight
+    // Low-contrast loss penalty, expressed as the equivalent 0.25 confidence-weight
     // factor at full low contrast (its +0.5 loss enters exp2(-4*loss)).
     const float lowFactor = lerp(1.0, 0.25, saturate(1.0 - madL * 255.0));
 
@@ -2415,7 +2415,7 @@ float3 HCMotionConfidenceColor(float conf)
         : lerp(float3(1.0, 1.0, 0.0), float3(0.0, 1.0, 0.0), (c - 0.5) * 2.0);
 }
 
-// Sparse anti-aliased arrow grid over the scene (the Lumenite DrawMotionVectors shape), 16 px
+// Sparse anti-aliased arrow grid over the scene, 16 px
 // lattice nodes, 5x5 nodes considered per pixel, arrows from the full-res upsampled field at the
 // node. Only nodes with at least 0.35 px of motion draw; static geometry draws nothing, so the
 // overlay has no stationary dot lattice.

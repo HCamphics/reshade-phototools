@@ -24,7 +24,7 @@ DB = REPO / '_dev' / 'camera-db.json'
 OUT = REPO / 'reshade-shaders' / 'Shaders' / 'HCamphicsPhotoTools' / 'HC_SensorProfiles.fxh'
 
 D65 = (0.3127, 0.3290)
-CFA_TYPES = ['BAYER', 'XTRANS', 'RGBW', 'FOVEON', '3CCD']
+CFA_TYPES = ['BAYER', 'XTRANS', 'RGBW', 'FOVEON', '3CCD', 'QUADBAYER']
 
 
 def load():
@@ -196,6 +196,7 @@ def render(db):
         '#define HC_CFA_RGBW     2',
         '#define HC_CFA_FOVEON   3',
         '#define HC_CFA_3CCD     4',
+        '#define HC_CFA_QUADBAYER 5',
         '',
         '#endif // HC_SENSOR_PROFILES_INCLUDED',
         '',

@@ -1,6 +1,6 @@
 /*==============================================================================
 
-    HC Lens Distortion - radial geometry, mustache, and anamorphic desqueeze.
+    HC Lens Distortion - radial geometry, mustache, decentering and anamorphic desqueeze.
 
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
@@ -91,6 +91,22 @@ uniform float CylindricalVerticalK1 <
     ui_tooltip = "Extra vertical bulge from a cylindrical front element, the anamorphic mumps. Negative bulges.";
 > = 0.0;
 
+uniform float DecenterX <
+    ui_type = "drag"; ui_min = -0.05; ui_max = 0.05; ui_step = 0.0005;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Decenter X";
+    ui_tooltip = "Tangential horizontal decentering from a tilted lens element; positive shifts the image left.";
+> = 0.0;
+
+uniform float DecenterY <
+    ui_type = "drag"; ui_min = -0.05; ui_max = 0.05; ui_step = 0.0005;
+    ui_category = "Distortion - Manual";
+    ui_category_closed = true;
+    ui_label = "Decenter Y";
+    ui_tooltip = "Tangential vertical decentering from a tilted lens element; positive shifts the image up.";
+> = 0.0;
+
 uniform bool AutoCrop <
     ui_category = "Framing";
     ui_label = "Auto-Zoom to Fill Frame";
@@ -134,11 +150,15 @@ struct DistortParams
     float k2;
     float desqueeze;
     float cylY;
+    float p1;
+    float p2;
 };
 
 DistortParams GetDistortParams()
 {
     DistortParams p;
+    p.p1 = 0.0;
+    p.p2 = 0.0;
 
     if (DistortionPreset == 1)          // Rectilinear: the control that proves the pass is inert
     {
@@ -167,6 +187,7 @@ DistortParams GetDistortParams()
     else if (DistortionPreset == 7)
     {
         p.k1 = K1; p.k2 = K2; p.desqueeze = AnamorphicDesqueeze; p.cylY = CylindricalVerticalK1;
+        p.p1 = DecenterX; p.p2 = DecenterY;
     }
     else                                // From Lens Preset: the link's opinion, or flat if it has none
     {
@@ -174,11 +195,15 @@ DistortParams GetDistortParams()
         p.k2       = HCCam_DistortionK2();
         p.desqueeze = AnamorphicDesqueeze;
         p.cylY      = CylindricalVerticalK1;
+        p.p1        = DecenterX;
+        p.p2        = DecenterY;
     }
 
     p.k1       *= Amount;
     p.k2       *= Amount;
     p.cylY     *= Amount;
+    p.p1       *= Amount;
+    p.p2       *= Amount;
     p.desqueeze = lerp(1.0, p.desqueeze, saturate(Amount));
 
     return p;
@@ -223,7 +248,7 @@ float ComputeAutoCropScale(DistortParams p)
     return min(1.0, squeeze / max(max(sEdge, sCorner), 1e-3));
 }
 
-// Five-tap Catmull-Rom (the Jimenez arrangement): a full 4x4 bicubic is sixteen fetches for a difference nobody
+// Five-tap Catmull-Rom: a full 4x4 bicubic is sixteen fetches for a difference nobody
 // can see under magnification.
 float3 SampleBicubic(float2 uv)
 {
@@ -277,7 +302,15 @@ float4 LensDistortInner(float2 uv : TEXCOORD0)
     float  radial = RadialScale(rn2, p.k1, p.k2);
     float2 scale  = float2(radial, radial * (1.0 + p.cylY * rn2));
 
-    float2 warpedUV = 0.5 + d * scale;
+    // Brown-Conrady tangential terms in the same full-frame-normalized coordinates as rn2; the offset is converted
+    // from that gate back to uv so it tracks the sensor gate and aspect like the radial term.
+    float2 n = mm / HC_FF_HALF_DIAG_MM;
+    float2 tangential = float2(
+        p.p1 * (rn2 + 2.0 * n.x * n.x) + 2.0 * p.p2 * n.x * n.y,
+        p.p2 * (rn2 + 2.0 * n.y * n.y) + 2.0 * p.p1 * n.x * n.y);
+    float2 tangentialUV = tangential * HC_FF_HALF_DIAG_MM / (2.0 * SensorHalfMm(ReShade::AspectRatio));
+
+    float2 warpedUV = 0.5 + d * scale + tangentialUV;
 
     if (DebugView == 2)
     {

@@ -7,9 +7,9 @@
 
     HC Shutter's motion blur and rolling-shutter skew need a per-pixel one-frame motion
     field. Estimating it is real work (a five-level block matcher, a depth/geometry-gated subpixel
-    Sophia solver, a confidence-weighted filter, one quarter-resolution luma/flow history texture and
+    L0 solver, a confidence-weighted filter, one quarter-resolution luma/flow history texture and
     log2-depth luma pyramids), so it lives in its own
-    technique instead of inside the shutter. Like Launchpad, this effect publishes the
+    technique instead of inside the shutter. This effect publishes the
     field into shared textures declared in HC_Motion.fxh, and every consumer reads them:
 
         HC_MotionFlow    quarter-res RGBA16F: flow.xy, confidence, quarter luma (internal field)
@@ -30,13 +30,13 @@
         MotionRefineL3 1/32   candidate tournament + checkerboard propagation + error-guided filter
         MotionRefineL2 1/16   candidate tournament + checkerboard propagation + error-guided filter
         MotionRefineL1 1/8    candidate tournament + checkerboard propagation + error-guided filter
-        MotionRefineL0 1/4    ZMSAD tournament + propagation + error filter + anchor + Sophia solver
+        MotionRefineL0 1/4    ZMSAD tournament + propagation + error filter + anchor + L0 solver
         MotionFilter   1/4    confidence-weighted 3x3 vector median and confidence
         MotionCommit   1/4    persist luma/flow/confidence, previous depth, mean luma and the shared stamp
         MotionUpsample 1/1    depth/normal-guided full-res upsample target (HC_MotionFlowFull)
 
-    Debug views are compiled out unless HC_MOTION_DEBUG=1 is defined (the vendor packs'
-    LAUNCHPAD_DEBUG_OUTPUT / DEBUG_KERNEL pattern), so the estimator and benchmarks pay
+    Debug views are compiled out unless HC_MOTION_DEBUG=1 is defined (a compile-time
+    debug-output gate), so the estimator and benchmarks pay
     nothing for them. When compiled in, a Debug View combo belongs to this effect instead
     of HC Shutter; the debug composite runs last and passes the frame through when Off.
 

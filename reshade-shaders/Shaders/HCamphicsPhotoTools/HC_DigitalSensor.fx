@@ -175,6 +175,18 @@ uniform float ColumnFpn <
     ui_tooltip = "Vertical streaks from the column readout, usually very faint. A camera preset carries its own; this is the Manual body's. 0 clears them.";
 > = 0.2;
 
+uniform bool SpatialCfa <
+    ui_category = "Sensor";
+    ui_label = "Enable Spatial CFA";
+    ui_tooltip = "Samples one Bayer color per photosite and demosaics with a 5x5 kernel, for real color moire and correlated color noise. RGGB Bayer bodies only; X-Trans, RGBW, Foveon, 3CCD and quad-Bayer bypass it.";
+> = false;
+
+uniform bool Olpf4Spot <
+    ui_category = "Sensor";
+    ui_label = "Enable Four-Spot OLPF";
+    ui_tooltip = "Splits each sample into four linear-light taps half a photosite apart, suppressing above-Nyquist moire before the color filter array. On coarse photosites CellBox still integrates the footprint.";
+> = false;
+
 uniform float NoiseAmount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
@@ -265,7 +277,7 @@ uniform float CcdSmear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Vertical Smear";
-    ui_tooltip = "Vertical streaks from clipped highlights, as a CCD shift register makes. The dial is a datasheet smear figure: 0.5 is -90 dB and 1.0 is -60 dB, past any real part. 0 skips the smear.";
+    ui_tooltip = "Vertical streaks from clipped highlights, as a CCD shift register makes. The column term uses a datasheet smear figure: 0.5 is -90 dB and 1.0 is -60 dB; the local bloom is stylized. 0 skips the smear.";
 > = 0.0;
 
 uniform float ClipKnee <
@@ -286,6 +298,11 @@ uniform int DebugView <
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
 #include "HC_Debug.fxh"
+
+// CCD smear trigger: the peak pre-clip sensor signal, in the shader's saturation-normalised units, at which a
+// photosite counts as a highlight. The smear amplitude carried to the column pass is the full well signal, not
+// the margin above this trigger; subtracting it would remove most of the datasheet-calibrated ratio near white.
+#define HC_SMEAR_TRIGGER 0.95
 
 /*==============================================================================
     Resources
@@ -313,6 +330,22 @@ sampler sSensor
 };
 
 storage2D stSensor { Texture = TexSensor; };
+
+// Pre-clip smear signal for the CCD detector. The datasheet smear figure is a ratio of illuminated charge, so the
+// detector has to see the signal before the soft clip compresses it into display range. Only .x is used; RGBA16F is
+// the safe typed-UAV format here (the same reason as TexSensor), and the amplitude is capped at 1.0 so half-float
+// headroom is not a concern. The target is allocated even when no CCD smear runs, a known full-frame VRAM cost.
+texture TexSmearOverflow { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
+sampler sSmearOverflow
+{
+    Texture   = TexSmearOverflow;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = POINT;
+    MinFilter = POINT;
+    MipFilter = POINT;
+};
+storage2D stSmearOverflow { Texture = TexSmearOverflow; };
 
 // Two rows, one texel per column. Row 0 is the column's statistics - peak overflow, the row it is on, and its
 // overflow per frame height - and row 1 is the colour of the strongest overflow, so a red light streaks red
@@ -416,6 +449,16 @@ float HashCell(int2 cell, uint salt)
     return (float)(v & 0xFFFFFFu) / 16777216.0;
 }
 
+// Two independent uniforms from one hash: pack the high and low 16-bit halves into the mantissas of two
+// floats (1.0 + bits/65536), then subtract 1.0. Standard IEEE-754 bit-pattern construction, reimplemented
+// with our PCG hash; it avoids one hash call per Gaussian corner.
+float2 HashCell2(int2 cell, uint salt)
+{
+    uint v = PcgHash((uint)cell.x * 1973u + (uint)cell.y * 9277u + salt * 26699u);
+    uint2 mantissa = uint2(v >> 16u, v & 0xFFFFu) << 7u;
+    return asfloat(mantissa | 0x3F800000u) - 1.0;
+}
+
 // Shot and read noise are drawn fresh every frame; the fixed-pattern terms are not, which is what makes them look
 // like a sensor rather than film grain. Frame count times an odd constant, so consecutive frames land far apart.
 uint FrameSeed()
@@ -442,7 +485,7 @@ float2 Gauss2(float2 u)
 float2 ValueGauss2(int2 p, float block, uint seed)
 {
     if (block <= 1.5)
-        return Gauss2(float2(HashCell(p, 41u + seed), HashCell(p + int2(37, 61), 47u + seed)));
+        return Gauss2(HashCell2(p, 41u + seed));
 
     float2 g = float2(p) / block;
     int2   c = int2(floor(g));
@@ -456,10 +499,10 @@ float2 ValueGauss2(int2 p, float block, uint seed)
 
     const float norm = rsqrt(max(w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11, 1e-6));
 
-    const float2 g00 = Gauss2(float2(HashCell(c + int2(0, 0), 41u + seed), HashCell(c + int2(37, 61), 47u + seed)));
-    const float2 g10 = Gauss2(float2(HashCell(c + int2(1, 0), 41u + seed), HashCell(c + int2(38, 61), 47u + seed)));
-    const float2 g01 = Gauss2(float2(HashCell(c + int2(0, 1), 41u + seed), HashCell(c + int2(37, 62), 47u + seed)));
-    const float2 g11 = Gauss2(float2(HashCell(c + int2(1, 1), 41u + seed), HashCell(c + int2(38, 62), 47u + seed)));
+    const float2 g00 = Gauss2(HashCell2(c + int2(0, 0), 41u + seed));
+    const float2 g10 = Gauss2(HashCell2(c + int2(1, 0), 41u + seed));
+    const float2 g01 = Gauss2(HashCell2(c + int2(0, 1), 41u + seed));
+    const float2 g11 = Gauss2(HashCell2(c + int2(1, 1), 41u + seed));
 
     return (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) * norm;
 }
@@ -770,12 +813,23 @@ float3 SampleClean(float2 uv, float2 texel, float2 cell, float olpf, int subs)
     float gain = exp2(Exposure);
     float3 c;
 
+    // Four bilinear taps on a square half a photosite wide (plus or minus a quarter photosite), decoded in linear light
+    // before the color filter array sees it. Only the 1:1 path: on a coarse sensor the four-spot kernel would
+    // replace CellBox and sample alternate pixels instead of integrating the photosite footprint.
+    if (Olpf4Spot && cell.x <= 1.0)
+    {
+        float2 o = texel * cell * 0.25;
+        c = 0.25 * (HCColor_BufferToLinear(tex2Dlod(sBack, float4(uv + float2(-o.x, -o.y), 0.0, 0.0)).rgb)
+                  + HCColor_BufferToLinear(tex2Dlod(sBack, float4(uv + float2( o.x, -o.y), 0.0, 0.0)).rgb)
+                  + HCColor_BufferToLinear(tex2Dlod(sBack, float4(uv + float2(-o.x,  o.y), 0.0, 0.0)).rgb)
+                  + HCColor_BufferToLinear(tex2Dlod(sBack, float4(uv + float2( o.x,  o.y), 0.0, 0.0)).rgb));
+    }
     // The sensor is coarser than the frame, so integrate the photosite's footprint instead of point-sampling it: a
     // photodiode is an area integrator, and point-sampling a 6 x 6 cell drops 35 of every 36 buffer pixels into a
     // mosaic whose thin lines shimmer as they cross cells. The grid slides with the pixel rather than snapping to
     // the photosite, so the result is a low-pass one photosite wide, not a mosaic of flat squares. The optical
     // low-pass rides along as a slightly wider box: a blur finer than one photosite has nowhere to show inside it.
-    if (cell.x > 1.0)
+    else if (cell.x > 1.0)
     {
         // Four tiers, every boundary chosen by measuring the kernel against a box of the photosite's own width
         // sampled at the same integer offsets - mean squared error over the taps:
@@ -869,14 +923,28 @@ bool NeedsNoisyImage(SensorBody b)
 {
     // Takes the body rather than resolving its own: a second GetSensorBody() per pixel is eight table reads, a log2
     // and two rsqrts for the same struct.
-    return (CcdSmear > 0.0 && b.ccd) || b.sharpen > 0.0;
+    return (CcdSmear > 0.0 && b.ccd) || b.sharpen > 0.0 || (SpatialCfa && b.cfa == HC_CFA_BAYER);
+}
+
+// The same gate from the profile row alone, for the early-out before GetSensorBody() resolves the matrices, ISO
+// gains and resolution. Every field here has to mirror GetSensorBody() exactly: a mismatch either skips a pass
+// the composite reads or forces the whole grid to pay for the body when nothing needs it.
+bool NeedsNoisyImageProfile(int profile)
+{
+    const int cfa   = (profile >= 0) ? (int)HC_CAM_CFA[profile].x : HC_CFA_BAYER;
+    const bool ccd  = (profile >= 0) && HC_CAM_DELIVER[profile].z > 0.5;
+    const float4 pipe = (profile >= 0) ? HC_CAM_PIPE[profile] : float4(0.0, 0.0, 0.0, 0.0);
+    const float  olpf = (pipe.y > 0.5) ? pipe.x : OpticalLowPass;
+    const float  sharpen = saturate(olpf) + ((profile >= 0) ? HC_CAM_CFA[profile].w : 0.0);
+
+    return (CcdSmear > 0.0 && ccd) || sharpen > 0.0 || (SpatialCfa && cfa == HC_CFA_BAYER);
 }
 
 // The body's whole sensor, for one pixel: light in, scene-linear light out, plus the noise magnitude the debug
 // view shows. Both callers pass the clean color and the pixel coordinate, so the hash and the baked maps agree
 // about where they are in the noise pass and in the composite alike - that is what keeps the two paths the same
 // picture.
-float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noiseMag)
+float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noiseMag, out float overflowPre)
 {
     // Every draw below is per photosite, not per frame pixel: below the frame's resolution several pixels share a
     // photosite and have to share its grain, gain and column offset, or the image is clean 4K wearing 4K noise.
@@ -984,6 +1052,14 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
     //    its own headroom, so which one clips first is the body's matrix talking - the point of clipping here.
     float3 v    = max(noisy / b.gain, 0.0);
     float  k    = lerp(1.0, 0.35, saturate(b.clipKnee));
+
+    // CCD smear is calibrated against the illuminated signal, not against display pixels and not against the margin
+    // above a threshold. v is the pre-clip, saturation-normalised sensor signal (scene-referred at this ISO, not an
+    // electron count; v = 1 is the model's clipping point). Trigger on the peak channel near saturation, but carry
+    // the full well signal capped at 1.0 as the amplitude so the datasheet dB ratio is not reduced by the trigger.
+    const float smearPeak = max(v.r, max(v.g, v.b));
+    overflowPre = (smearPeak > HC_SMEAR_TRIGGER) ? min(smearPeak, 1.0) : 0.0;
+
     float3 hard = min(v, k);
     float3 over = max(v - k, 0.0) / max(1.0 - k, 1e-4);
     v = hard + (1.0 - k) * (1.0 - exp(-over));
@@ -1010,6 +1086,127 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 }
 
 /*==============================================================================
+    Spatial CFA - RGGB mosaic and Malvar-He-Cutler 5x5 demosaic
+
+    Each photosite keeps one scalar channel, in sensor-native well-clipped units, so the mosaic and the 5x5
+    reconstruction are the sensor's own color rather than a statistical approximation of it. Bayer RGGB only:
+    X-Trans and Quad-Bayer need phase-specific weights/remosaicing and are not modeled here.
+==============================================================================*/
+
+#define CFA_TILE 20
+groupshared float g_cfaTile [CFA_TILE * CFA_TILE];
+groupshared float g_cfaNoise[CFA_TILE * CFA_TILE];
+groupshared float g_cfaOverflow[CFA_TILE * CFA_TILE];
+
+// One scalar Box-Muller draw at a photosite, independent of the RGB path's two-value draw.
+float CfaNoise(int2 p, uint seed)
+{
+    return Gauss2(float2(HashCell(p, 41u + seed), HashCell(p + int2(37, 61), 47u + seed))).x;
+}
+
+// One photosite of the mosaic: the scene light goes through the matrix and white balance, then through the
+// photosite's own PRNU, column gain, dark current, shot/read noise, fixed-pattern offsets and well clip. The
+// scalar is in sensor-native scene units so the demosaic kernels sum to one on a flat field.
+float CfaMosaicSample(int2 p, SensorBody b, out float noiseMag, out float overflowPre)
+{
+    const float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    const float2 uv    = (float2(p) + 0.5) * texel;
+    float3 lin = SampleClean(uv, texel, b.cell, b.olpf, b.subs);
+    float3 s   = ToSensor(max(lin, 0.0), b);
+
+    const float rwb = rcp(max(WhiteBalance, 1.0));
+    const float wr  = clamp(mad(-866.66666, rwb, 0.13333333), -0.30, 0.30);
+    const float3 wb = float3(1.0 + wr, 1.0 - 0.20 * Tint, 1.0 - wr);
+    s *= wb / max(dot(wb, LUMA), 1e-3);
+
+    const int cx   = p.x & 1;
+    const int cy   = p.y & 1;
+    const int chan = (cx == 0 && cy == 0) ? 0 : ((cx == 1 && cy == 1) ? 2 : 1);
+    const float sv = (chan == 0) ? s.r : ((chan == 1) ? s.g : s.b);
+
+    const bool   strips  = (b.colFpn > 0.0 || b.rowFpn > 0.0);
+    const float3 fpnTex  = (b.prnu > 0.0 || b.blackLevel > 0.0) ? FpnTexel(p) : float3(0.5, 0.5, 0.5);
+    const float3 colStrip = strips ? StripTexel(p.x, 0) : float3(0.5, 0.5, 0.5);
+    const float3 rowStrip = strips ? StripTexel(p.y, 1) : float3(0.5, 0.5, 0.5);
+    float e = max(sv, 0.0) * b.gain;
+
+    if (b.prnu > 0.0)
+        e *= 1.0 + (fpnTex.r - 0.5) * (0.04 * b.prnu);
+    if (b.colFpn > 0.0)
+        e *= 1.0 + (colStrip.g - 0.5) * (0.015 * b.colFpn);
+
+    const float2 ampV = uv - float2(0.88, 0.88);
+    const float  glow = exp(-dot(ampV, ampV) * 30.0);
+    const float  darkC = (chan == 0) ? 0.010 : ((chan == 1) ? 0.008 : 0.013);
+    const float  darkE = (b.blackLevel * b.push * darkC * (0.5 + fpnTex.g)
+                        + b.ampGlow * b.push * 0.010 * glow) * b.gain;
+
+    noiseMag = 0.0;
+    float n = 0.0;
+    if (NoiseAmount > 0.0)
+    {
+        const float sigmaE = sqrt(max(e + darkE, 0.0) + b.readE * b.readE);
+        const float bleed  = (chan == 1) ? 1.0 : b.bleed;
+        const float lw     = (chan == 0) ? LUMA.r : ((chan == 1) ? LUMA.g : LUMA.b);
+        n = CfaNoise(p, FrameSeed()) * sigmaE * bleed * b.sub;
+        noiseMag = saturate(abs(n / b.gain) * lw * 40.0);
+    }
+
+    float noisy = e + darkE + n * NoiseAmount;
+
+    if (strips)
+    {
+        const float fpn = (colStrip.r - 0.5) * 2.0 * b.colFpn + (colStrip.b - 0.5) * b.colFpn
+                        + (rowStrip.r - 0.5) * 2.0 * b.rowFpn + (rowStrip.b - 0.5) * b.rowFpn;
+        noisy += fpn * b.readBase * 8.0;
+    }
+
+    float v = max(noisy / b.gain, 0.0);
+    overflowPre = (v > HC_SMEAR_TRIGGER) ? min(v, 1.0) : 0.0;
+    const float k = lerp(1.0, 0.35, saturate(b.clipKnee));
+    const float hard = min(v, k);
+    const float over = max(v - k, 0.0) / max(1.0 - k, 1e-4);
+    return hard + (1.0 - k) * (1.0 - exp(-over));
+}
+
+float CfaTileAt(int lx, int ly, int dx, int dy)
+{
+    return g_cfaTile[(ly + dy) * CFA_TILE + lx + dx];
+}
+
+// Malvar-He-Cutler weights: alpha 1/2 for G at R/B, beta 5/8 for R/B at G, gamma 3/4 for R/B at the opposite
+// site; every kernel sums to 8/8 so a flat field is unchanged.
+float3 CfaDemosaic(int lx, int ly, int2 p)
+{
+    const float c  = CfaTileAt(lx, ly, 0, 0);
+    const float n  = CfaTileAt(lx, ly, 0, -1);
+    const float s  = CfaTileAt(lx, ly, 0,  1);
+    const float w  = CfaTileAt(lx, ly, -1, 0);
+    const float e  = CfaTileAt(lx, ly,  1, 0);
+    const float nn = CfaTileAt(lx, ly, 0, -2);
+    const float ss = CfaTileAt(lx, ly, 0,  2);
+    const float ww = CfaTileAt(lx, ly, -2, 0);
+    const float ee = CfaTileAt(lx, ly,  2, 0);
+    const float nw = CfaTileAt(lx, ly, -1, -1);
+    const float ne = CfaTileAt(lx, ly,  1, -1);
+    const float sw = CfaTileAt(lx, ly, -1,  1);
+    const float se = CfaTileAt(lx, ly,  1,  1);
+
+    const float diag   = nw + ne + sw + se;
+    const float gAtRB  = (4.0 * c + 2.0 * (n + s + w + e) - (nn + ss + ww + ee)) * 0.125;
+    const float hG     = (5.0 * c + 4.0 * (w + e) - (ww + ee) - diag + 0.5 * (nn + ss)) * 0.125;
+    const float vG     = (5.0 * c + 4.0 * (n + s) - (nn + ss) - diag + 0.5 * (ww + ee)) * 0.125;
+    const float opp    = (6.0 * c + 2.0 * diag - 1.5 * (nn + ss + ww + ee)) * 0.125;
+
+    const int cy = p.y & 1;
+    const int cx = p.x & 1;
+    if (cx == 0 && cy == 0) return float3(c, gAtRB, opp);
+    if (cx == 1 && cy == 1) return float3(opp, gAtRB, c);
+    if (cy == 0)            return float3(hG, c, vG);
+    return float3(vG, c, hG);
+}
+
+/*==============================================================================
     Pass 1 - the sensor, when something downstream needs it as an image
 
     Runs for two cases only - ISP sharpening and the CCD smear - and publishes the body for HC Auto Exposure
@@ -1017,15 +1214,14 @@ float3 SensorSample(float3 lin, float2 uv, int2 p, SensorBody b, out float noise
 ==============================================================================*/
 
 [shader("compute")]
-void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
+void SensorNoiseCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID)
 {
-    // The bounds test first: the dispatch is a full 8x8 grid over the buffer, so the padding threads should not
-    // sample or store.
-    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
-        return;
-
-    // One resolution of the body, used for the publish and for the work.
-    SensorBody b = GetSensorBody();
+    // Resolve only the two fields the publish and the spatial gate need. The full body carries derived matrices,
+    // log2/rsqrt and table lookups that early-out threads must not pay for; they still need the profile row for the
+    // publish and the CFA type for the gate.
+    SensorBody b;
+    b.profile = ProfileIndex();
+    b.cfa     = (b.profile >= 0) ? (int)HC_CAM_CFA[b.profile].x : HC_CFA_BAYER;
 
     // The body and its stamp. A <1,1,1> dispatch for two numbers would cost a pipeline barrier every frame, so
     // it rides the first thread of a pass that is dispatched anyway.
@@ -1040,6 +1236,74 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
                    float4((float)(b.profile + 1), (float)(HC_FRAMECOUNT & HC_CAM_STAMP_MASK), 0.0, 0.0));
     }
 
+    // The mosaic is RGGB Bayer only; X-Trans, RGBW, Foveon, 3CCD and quad-Bayer must not be forced through it.
+    const bool spatial = SpatialCfa && b.cfa == HC_CFA_BAYER;
+
+    if (spatial)
+    {
+        b = GetSensorBody();
+        const uint slot = gid.y * 16u + gid.x;
+        const int2 origin = int2(tid.xy) - int2(gid.xy) - int2(2, 2);
+
+        // 16x16 core plus a 2 px apron: 20x20 mosaic samples in groupshared, each thread loading at most two.
+        // The trip count is uniform so the tile fill is convergent.
+        for (uint iter = 0; iter < ((uint)(CFA_TILE * CFA_TILE) + 255u) / 256u; ++iter)
+        {
+            const uint i = slot + iter * 256u;
+            if (i >= (uint)(CFA_TILE * CFA_TILE))
+                continue;
+            const int tx = (int)(i % (uint)CFA_TILE);
+            const int ty = (int)(i / (uint)CFA_TILE);
+            const int2 p = clamp(origin + int2(tx, ty), int2(0, 0), int2(BUFFER_WIDTH - 1, BUFFER_HEIGHT - 1));
+            float nm;
+            float ov;
+            g_cfaTile[i]     = CfaMosaicSample(p, b, nm, ov);
+            g_cfaNoise[i]    = nm;
+            g_cfaOverflow[i] = ov;
+        }
+    }
+
+    // Unconditional barrier: every thread in the group reaches it, so fxc cannot reject it as a sync in
+    // varying control flow (X4026). The non-spatial path pays one group barrier but skips the CFA work.
+    barrier();
+
+    if (spatial)
+    {
+        if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
+            return;
+
+        const int lx = (int)gid.x + 2;
+        const int ly = (int)gid.y + 2;
+        const int2 p = int2(tid.xy);
+        float3 v = CfaDemosaic(lx, ly, p);
+
+        if (b.xtalk > 0.0)
+            v = v * (1.0 - 2.0 * b.xtalk) + (v.gbr + v.brg) * b.xtalk;
+
+        if (b.bits > 0)
+        {
+            float stepSize = exp2((float)b.bits) - 1.0;
+            v = floor(v * stepSize + 0.5) / stepSize;
+        }
+
+        const float3 lin = ToDisplay(max(v, 0.0), b);
+        tex2Dstore(stSensor, p, float4(lin, g_cfaNoise[ly * CFA_TILE + lx]));
+        // The spatial path also feeds the CCD smear: without this write ColumnSmear would read the overflow
+        // target stale on a Bayer CCD body such as the Bolex D16.
+        if (CcdSmear > 0.0 && b.ccd)
+            tex2Dstore(stSmearOverflow, p, float4(g_cfaOverflow[ly * CFA_TILE + lx], 0.0, 0.0, 1.0));
+        return;
+    }
+
+    if (tid.x >= BUFFER_WIDTH || tid.y >= BUFFER_HEIGHT)
+        return;
+
+    // The full-grid early-out uses the profile-only gate. No matrix, ISO curve or resolution is resolved for a
+    // preset that does not need the noisy image; only the publish above still happens, as it must.
+    if (!NeedsNoisyImageProfile(b.profile))
+        return;
+
+    b = GetSensorBody();
     if (!NeedsNoisyImage(b))
         return;
 
@@ -1048,10 +1312,16 @@ void SensorNoiseCS(uint3 tid : SV_DispatchThreadID)
     float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
 
     float  noiseMag;
-    float3 lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag);
+    float  overflowPre;
+    float3 lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag, overflowPre);
 
     // Alpha carries the noise that was added, so the debug view can show it on its own.
     tex2Dstore(stSensor, p, float4(lin, noiseMag));
+
+    // ColumnSmear only reads this for a CCD body; writing it only in that case keeps the common path's bandwidth
+    // unchanged.
+    if (CcdSmear > 0.0 && b.ccd)
+        tex2Dstore(stSmearOverflow, p, float4(overflowPre, 0.0, 0.0, 1.0));
 }
 
 /*==============================================================================
@@ -1096,29 +1366,23 @@ void ColumnSmearCS(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupThreadID
     float  wsum = 0.0;
     float3 mc   = 1.0;
 
-    // Where *white* lands once the well has been soft-clipped, which is what "overflowed" means on this side of the
-    // sensor: step 5 maps a full well to k + (1 - k)(1 - 1/e), 0.916 at the shipped knee of 0.35 and 0.761 at 1.0.
-    // The *body's* knee, not the slider: a threshold from the slider is a threshold for somebody else's sensor.
-    const float kClip   = lerp(1.0, 0.35, saturate(body.clipKnee));
-    const float wellTop = kClip + (1.0 - kClip) * (1.0 - exp(-1.0));
-
+    // Read the pre-clip highlight signal written by SensorNoise. Measuring the soft-clipped display image here
+    // would cap the amplitude at a fraction of 1.0 (the display's soft clip) and starve the dB-calibrated column
+    // term on extreme highlights; the datasheet figure is a charge ratio, so the signal has to be read before the
+    // clip. The trigger is separate from this amplitude (see HC_SMEAR_TRIGGER and SensorSample).
     for (uint y = gid.y; y < (uint)BUFFER_HEIGHT; y += SMEAR_SLICES)
     {
-        // Integer fetch: the loop runs BUFFER_HEIGHT / 8 times per column and a texel centre needs no filtering.
-        float3 sp = tex2Dfetch(sSensor, int2((int)col, (int)y)).rgb;
-
-        // The peak channel, not the luma: the well that overflows is one photosite, and a saturated blue reads 0.07
-        // by luma - so a blue specular used to blow its well and produce no smear at all.
-        float over = max(max(sp.r, max(sp.g, sp.b)) - 0.95 * wellTop, 0.0);
+        const float over = tex2Dfetch(sSmearOverflow, int2((int)col, (int)y)).x;
         if (over > 0.0)
         {
             // The strongest row and where it is, not a centroid: two highlights in one column put the centroid
-            // between them, which draws one smear in the dark gap and none on either light.
+            // between them, which draws one smear in the dark gap and none on either light. Fetch the colour only
+            // for a new peak; a non-peak row needs no display fetch.
             if (over > mx)
             {
                 mx = over;
                 my = (float)y;
-                mc = sp;
+                mc = tex2Dfetch(sSensor, int2((int)col, (int)y)).rgb;
             }
             wsum += over;
         }
@@ -1176,6 +1440,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
 
     float3 lin;
     float  noiseMag;
+    float  overflowUnused;
 
     if (NeedsNoisyImage(b))
     {
@@ -1186,7 +1451,7 @@ float4 CameraColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
     else
     {
-        lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag);
+        lin = SensorSample(SampleClean(uv, texel, b.cell, b.olpf, b.subs), uv, p, b, noiseMag, overflowUnused);
     }
 
     if (DebugView == 1)
@@ -1316,9 +1581,9 @@ technique HC_DigitalSensor <
 {
     pass SensorNoise
     {
-        ComputeShader = SensorNoiseCS<8, 8, 1>;
-        DispatchSizeX = (BUFFER_WIDTH  + 7) / 8;
-        DispatchSizeY = (BUFFER_HEIGHT + 7) / 8;
+        ComputeShader = SensorNoiseCS<16, 16, 1>;
+        DispatchSizeX = (BUFFER_WIDTH  + 15) / 16;
+        DispatchSizeY = (BUFFER_HEIGHT + 15) / 16;
         DispatchSizeZ = 1;
     }
     pass ColumnSmear

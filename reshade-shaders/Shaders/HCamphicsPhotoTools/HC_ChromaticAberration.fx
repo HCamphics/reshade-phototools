@@ -81,6 +81,13 @@ uniform float LateralFalloff <
     ui_tooltip = "0 grows the fringe steadily from the center, 1 grows it sharply toward the corners; real glass is nearer 1.";
 > = 0.75;
 
+uniform float Coma <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 4.0; ui_step = 0.01;
+    ui_category = "Chromatic Aberration";
+    ui_label = "Coma";
+    ui_tooltip = "Estimated in-focus flare tail at the frame corners, in pixels: five radial taps biased outward and scaled by field radius squared. 0 is off and the center stays unaffected.";
+> = 0.0;
+
 uniform float LoCA <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Chromatic Aberration";
@@ -197,6 +204,28 @@ float CACoC(float depth)
     return LensSignedCoCPixels(depth, LensCoCSlopeK(S1, HCCam_FocalMm(), HCCam_FNumber()), S1);
 }
 
+// Coma is an estimate, not a fitted model: five taps at 0, 0.35, 0.8, 1.35 and 2.0 times the radial reach,
+// with dyadic weights that sum exactly to 1 so a flat frame stays flat and the axis has zero reach.
+static const float COMA_T1 = 0.35;
+static const float COMA_T2 = 0.80;
+static const float COMA_T3 = 1.35;
+static const float COMA_T4 = 2.00;
+
+float3 CAComaSample(float2 uv, float2 radial, float reachPx)
+{
+    float2 t     = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
+    float2 inset = t * 0.5;
+    float2 stepUV = radial * reachPx * t;
+
+    // Sample toward the axis so a point's marginal-ray tail extends outward toward the corner.
+    float3 c = tex2D(ReShade::BackBuffer, clamp(uv, inset, 1.0 - inset)).rgb * 0.375;
+    c += tex2D(ReShade::BackBuffer, clamp(uv - stepUV * COMA_T1, inset, 1.0 - inset)).rgb * 0.25;
+    c += tex2D(ReShade::BackBuffer, clamp(uv - stepUV * COMA_T2, inset, 1.0 - inset)).rgb * 0.1875;
+    c += tex2D(ReShade::BackBuffer, clamp(uv - stepUV * COMA_T3, inset, 1.0 - inset)).rgb * 0.125;
+    c += tex2D(ReShade::BackBuffer, clamp(uv - stepUV * COMA_T4, inset, 1.0 - inset)).rgb * 0.0625;
+    return c;
+}
+
 /*==============================================================================
     Passes
 ==============================================================================*/
@@ -286,9 +315,33 @@ float4 CAColorInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
     if (DebugView == 3)
         return float4((length((uvR - uv) / t) / 4.0).xxx, 1.0);
 
-    float3 ca = float3(tex2D(ReShade::BackBuffer, clamp(uvR, inset, 1.0 - inset)).r,
-                       tex2D(ReShade::BackBuffer, clamp(uvG, inset, 1.0 - inset)).g,
-                       tex2D(ReShade::BackBuffer, clamp(uvB, inset, 1.0 - inset)).b);
+    float  comaReach  = 0.0;
+    float2 comaRadial = float2(0.0, 0.0);
+
+    // q = r_mm^2 / r_corner^2 keeps the optical axis and the centre untouched.
+    if (Coma > 0.0 && DebugView == 0)
+    {
+        float2 field = FieldMm(uv);
+        float  corner = max(CornerMm(), 1e-6);
+        float  q = dot(field, field) / (corner * corner);
+
+        comaReach  = max(Coma, 0.0) * q;
+        comaRadial = field / max(length(field), 1e-6);
+    }
+
+    float3 ca;
+    if (comaReach > 0.0)
+    {
+        ca = float3(CAComaSample(uvR, comaRadial, comaReach).r,
+                    CAComaSample(uvG, comaRadial, comaReach).g,
+                    CAComaSample(uvB, comaRadial, comaReach).b);
+    }
+    else
+    {
+        ca = float3(tex2D(ReShade::BackBuffer, clamp(uvR, inset, 1.0 - inset)).r,
+                    tex2D(ReShade::BackBuffer, clamp(uvG, inset, 1.0 - inset)).g,
+                    tex2D(ReShade::BackBuffer, clamp(uvB, inset, 1.0 - inset)).b);
+    }
 
     // Above Amount 1 this extrapolates, which is the point of allowing it, but a channel can then go
     // negative - so clamp at zero rather than handing a negative value to whatever runs next.

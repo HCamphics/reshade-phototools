@@ -140,6 +140,16 @@ def test_compile():
         check('%s same entry points at both tiers' % f.name, n0 == n1 and n0 > 0,
               '%d vs %d' % (n0, n1))
 
+        # A preset's PreprocessorDefinitions entry applies to every effect. HC_NO_LINK_WARNING is normally
+        # a per-effect opt-out for the warning banner; as a global definition it must neither collide with
+        # the effects that define it themselves (redefinition) nor leave HCWarn undeclared at the callers.
+        rc_nl, n_nl, log_nl = entry_count(f, ('HC_NO_LINK_WARNING=1',))
+        check('%s HC_NO_LINK_WARNING=1' % f.name, rc_nl == 0, ' | '.join(log_nl.strip().splitlines()[:2]))
+        check('%s HC_NO_LINK_WARNING=1 keeps the entry points' % f.name, n_nl == n0, '%d vs %d' % (n0, n_nl))
+        warnings_nl = [line for line in log_nl.splitlines() if 'warning' in line.lower()]
+        check('%s HC_NO_LINK_WARNING=1 compiles without warnings' % f.name, not warnings_nl,
+              ' | '.join(w.strip()[:90] for w in warnings_nl[:2]))
+
         # The depth of field has a second tier of its own, and the dilation bug lived in it: a hardcoded 4 texel step
         # is correct at half resolution and samples a quarter of the frame at full. Nothing compiled that tier before.
         if f.name == 'HC_DoF.fx':
@@ -776,6 +786,11 @@ def test_camera_link():
     # The sensor's own modelling rules, each one a bug that was in here.
     emu_t = emu.read_text(encoding='utf-8')
 
+    # The four-spot low-pass is a 1:1 reconstruction detail; on a coarse sensor it must not replace CellBox's
+    # photosite integration and sample alternate pixels.
+    check('the four-spot OLPF does not bypass the coarse-sensor box',
+          'if (Olpf4Spot && cell.x <= 1.0)' in emu_t and '        if (Olpf4Spot)\n' not in emu_t)
+
     # The optical low-pass is a *symmetric* pair of reads. One bilinear read at a texel corner is the 2x2 box
     # around that corner, so a single read half a texel up and left is a box centred a quarter of a pixel away
     # from the pixel it is blended into - the whole image dragged up and left by an eighth of a pixel at the
@@ -794,20 +809,36 @@ def test_camera_link():
           'sqrt(max(e + darkE, 0.0)' in emu_t and 'e + darkE + n3 * NoiseAmount' in emu_t)
 
     # A well that overflows is one photosite: a saturated blue is the clearest case and its luma is 0.07, so a
-    # luma trigger gave a blue specular no smear at all. And the smear has to keep the peak's own row - a
-    # centroid puts one smear in the dark gap between two highlights and none on either.
-    check('the smear triggers on the peak channel',
-          'max(max(sp.r, max(sp.g, sp.b)) - 0.95 * wellTop, 0.0)' in emu_t and 'dot(sp, LUMA)' not in emu_t)
-    # ...against where *white* lands on the clipped well, not against the buffer's numeric range: the soft clip
-    # maps a full well to k + (1 - k)(1 - 1/e), so a fixed 0.95 asked for 0.16 EV over white at the shipped knee
-    # and 1.6 EV at 1.0.
-    # ...against the *body's* knee, not the Manual slider: the wells clip at b.clipKnee, so a threshold from the
-    # slider is a threshold for a different sensor, and a CCD whose row sets its own knee was triggering the smear
-    # against a well top its pixels never reached.
-    check('the smear threshold follows the body clip knee',
-          'wellTop = kClip + (1.0 - kClip) * (1.0 - exp(-1.0))' in emu_t
-          and 'kClip   = lerp(1.0, 0.35, saturate(body.clipKnee))' in emu_t
-          and 'saturate(ClipKnee)' not in emu_t)
+    # luma trigger gave a blue specular no smear at all. The smear is calibrated as a charge ratio, so the
+    # detector reads the peak channel before the soft clip compresses it into display range, then carries the full
+    # well signal (capped at 1.0) as the amplitude. The trigger is named and separate: subtracting it from the
+    # amplitude would remove most of the near-white signal the dB calibration assumes.
+    check('the smear reads pre-clip trigger and full well amplitude',
+          'overflowPre = (smearPeak > HC_SMEAR_TRIGGER) ? min(smearPeak, 1.0) : 0.0' in emu_t
+          and 'tex2Dfetch(sSmearOverflow, int2((int)col, (int)y))' in emu_t
+          and '#define HC_SMEAR_TRIGGER 0.95' in emu_t
+          and '0.95 * wellTop' not in emu_t)
+    # ...measured before the soft clip maps the well to display range, and not against the buffer's numeric range.
+    i_over = emu_t.find('overflowPre = (smearPeak > HC_SMEAR_TRIGGER) ? min(smearPeak, 1.0) : 0.0')
+    i_hard = emu_t.find('float3 hard = min(v, k)', i_over)
+    check('the smear threshold is measured before the soft clip',
+          0 <= i_over < i_hard and 'wellTop' not in emu_t)
+    # The trigger/amplitude split is a simple contract worth mirroring numerically, not just matching a string.
+    def _smear_amp(peak):
+        return min(peak, 1.0) if peak > 0.95 else 0.0
+    check('the smear amplitude is full well, not the excess over the trigger',
+          _smear_amp(0.94) == 0.0 and _smear_amp(0.96) == 0.96 and _smear_amp(2.0) == 1.0
+          and _smear_amp(0.96) != 0.96 - 0.95)
+    # The non-spatial write is gated; the spatial path must write too, or Bolex D16 + SpatialCfa + CCD reads stale.
+    check('the smear target is written on both sensor paths',
+          re.search(r'if \(CcdSmear > 0\.0 && b\.ccd\)\s*\n\s*tex2Dstore\(stSmearOverflow, p, float4\(overflowPre', emu_t) is not None
+          and re.search(r'if \(CcdSmear > 0\.0 && b\.ccd\)\s*\n\s*tex2Dstore\(stSmearOverflow, p, float4\(g_cfaOverflow', emu_t) is not None
+          and 'CfaMosaicSample(int2 p, SensorBody b, out float noiseMag, out float overflowPre)' in emu_t
+          and 'overflowPre = (v > HC_SMEAR_TRIGGER) ? min(v, 1.0) : 0.0' in emu_t)
+    # The spatial CFA option is an RGGB Bayer model; X-Trans, RGBW, Foveon and 3CCD must not be forced through it.
+    check('SpatialCfa is Bayer-only',
+          'SpatialCfa && b.cfa == HC_CFA_BAYER' in emu_t
+          and 'SpatialCfa && cfa == HC_CFA_BAYER' in emu_t)
     # The column total is per frame height, or the streak doubles at 4K.
     check('the smear streak does not scale with the resolution',
           'tSum * BUFFER_RCP_HEIGHT' in emu_t and 'Format = RGBA16F' in emu_t)
@@ -1235,6 +1266,11 @@ INERT_DEFAULTS = {
     'HueShift': '0.0', 'WorkingSpace': '0', 'Rolloff': '0.0', 'BleachBypass': '0.0',
     'GamutCompress': '0', 'ToneStage': '0',
     'Amount': '1.0', 'Dither': '0', 'ShowBake': '0', 'CompareWipe': '0.0', 'ShowClipping': '0',
+    'HueReds': 'float3(0.75,0.25,0.25)', 'HueOranges': 'float3(0.75,0.50,0.25)',
+    'HueYellows': 'float3(0.75,0.75,0.25)', 'HueGreens': 'float3(0.25,0.75,0.25)',
+    'HueAquas': 'float3(0.25,0.75,0.75)', 'HueBlues': 'float3(0.25,0.25,0.75)',
+    'HuePurples': 'float3(0.50,0.25,0.75)', 'HueMagentas': 'float3(0.75,0.25,0.75)',
+
 }
 
 
@@ -1367,15 +1403,96 @@ def test_mastering():
     bake = re.search(r'float3 GradeLinear\(float3 lin, float3 whiteGain\)\s*\{(.*?)\n\}', fx, re.S)
     gainf = re.search(r'float3 GradeWhiteGain\([^)]*\)\s*\{(.*?)\n\}', fx, re.S)
     sig = re.search(r'float4 GradeSignature\(\)\s*\{(.*?)\n\}', fx, re.S)
+    huef = re.search(r'float3 GradeHueShift\([^)]*\)\s*\{(.*?)\n\}', fx, re.S)
+    hueactive = re.search(r'bool GradeHueActive\(\)\s*\{(.*?)\n\}', fx, re.S)
     check('bake and signature are both present', bool(bake) and bool(sig))
+    check('the Color Mixer helpers are present', bool(huef) and bool(hueactive))
     if bake and sig:
-        # The bake side is the chain plus the white-balance factors it is handed, since those are uniforms too.
-        bake_text = bake.group(1) + (gainf.group(1) if gainf else '')
+        # The bake side is the chain plus the helpers it calls, since those read uniforms too.
+        bake_text = (bake.group(1) + (gainf.group(1) if gainf else '')
+                     + (huef.group(1) if huef else '') + (hueactive.group(1) if hueactive else ''))
         reads = [u for u in uniforms if re.search(r'\b%s\b' % u, bake_text)]
         uncovered = [u for u in reads if not re.search(r'\b%s\b' % u, sig.group(1))]
         check('bake reads the tone and color controls', len(reads) >= 10, str(sorted(reads)))
         check('every uniform the bake reads is hashed', not uncovered, str(uncovered))
         check('signature is four chains, not one', 'float4 GradeHashStep' in fx and 'any(abs(' in fx)
+
+    # Color Mixer: FILMDECK's HSLShift in a Python mirror. One color box per hue band; the picked hue is the target
+    # for that band, its saturation scales the band (0.5 neutral, 2x at 1) and its lightness shifts it (0.5 neutral).
+    # The target interpolates between the two neighboring swatches. The checks pin the default identity, a target
+    # hue move, saturation and lightness scaling, and the shader's node table and constants.
+    HUE_NODES = (0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0, 360.0)
+    HUE_DEFAULTS = ((0.75, 0.25, 0.25), (0.75, 0.50, 0.25), (0.75, 0.75, 0.25), (0.25, 0.75, 0.25),
+                    (0.25, 0.75, 0.75), (0.25, 0.25, 0.75), (0.50, 0.25, 0.75), (0.75, 0.25, 0.75))
+
+    def hue_rgb_to_hsl(c):
+        mx, mn = max(c), min(c)
+        l = (mx + mn) * 0.5
+        d = mx - mn
+        s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-9) if d > 1e-9 else 0.0
+        if d <= 1e-9:
+            h = 0.0
+        elif mx == c[0]:
+            h = (c[1] - c[2]) / d
+        elif mx == c[1]:
+            h = (c[2] - c[0]) / d + 2.0
+        else:
+            h = (c[0] - c[1]) / d + 4.0
+        return ((h / 6.0) % 1.0, s, l)
+
+    def hue_hsl_to_rgb(h, s, l):
+        hh = (h % 1.0) * 6.0
+        c = (1.0 - abs(2.0 * l - 1.0)) * s
+        x = c * (1.0 - abs((hh % 2.0) - 1.0))
+        rgb = ((c, x, 0.0), (x, c, 0.0), (0.0, c, x), (0.0, x, c), (x, 0.0, c), (c, 0.0, x))[int(hh) % 6]
+        m = l - c * 0.5
+        return tuple(min(max(v + m, 0.0), 1.0) for v in rgb)
+
+    def hue_shift(c, swatches):
+        h, s, l = hue_rgb_to_hsl(c)
+        deg = h * 360.0
+        base = 0
+        for i in range(8):
+            if HUE_NODES[i] < deg:
+                base = i
+        h0 = hue_rgb_to_hsl(swatches[base])
+        h1 = hue_rgb_to_hsl(swatches[(base + 1) % 8])
+        if h1[0] < h0[0]:
+            h1 = (h1[0] + 1.0, h1[1], h1[2])
+        w = min(max((deg - HUE_NODES[base]) / (HUE_NODES[base + 1] - HUE_NODES[base]), 0.0), 1.0)
+        sh = [((1.0 - w) * h0[i] + w * h1[i]) % 1.0 for i in range(3)]
+        wl = max(s, 0.0) * max(1.0 - l, 0.0)
+        sh[2] = (sh[2] - 0.5) * (wl * (1.0 - 0.05) + 0.05) * 2.0
+        ns = min(max(s * (sh[1] * 2.0), 0.0), 1.0)
+        nl = min(max(l * (1.0 + sh[2]), 0.0), 1.0)
+        return hue_hsl_to_rgb(sh[0], ns, nl)
+
+    worst_id = max(max(abs(a - b) for a, b in zip(hue_shift(c, HUE_DEFAULTS), c))
+                   for c in ((1.0, 0.0, 0.0), (0.1, 0.7, 0.3), (0.8, 0.3, 0.6), (0.2, 0.2, 0.9),
+                             (0.4, 0.4, 0.4), (1.0, 1.0, 0.0), (0.0, 0.5, 1.0)))
+    check('Color Mixer defaults are the identity', worst_id < 1e-7, '%.2e' % worst_id)
+
+    sw = list(HUE_DEFAULTS)
+    sw[0] = (0.75, 0.50, 0.25)
+    red = hue_shift((1.0, 0.0, 0.0), sw)
+    check('Color Mixer red swatch at orange turns red to orange',
+          max(abs(a - b) for a, b in zip(red, (1.0, 0.5, 0.0))) < 1e-6, str(red))
+    sw = list(HUE_DEFAULTS)
+    sw[0] = hue_hsl_to_rgb(0.0, 0.25, 0.5)
+    red = hue_shift((1.0, 0.0, 0.0), sw)
+    check('Color Mixer swatch saturation scales the band',
+          max(abs(a - b) for a, b in zip(red, (0.75, 0.25, 0.25))) < 1e-6, str(red))
+    sw = list(HUE_DEFAULTS)
+    sw[0] = hue_hsl_to_rgb(0.0, 0.5, 0.75)
+    red = hue_shift((1.0, 0.0, 0.0), sw)
+    check('Color Mixer swatch lightness shifts the band',
+          abs(hue_rgb_to_hsl(red)[2] - 0.63125) < 1e-6, str(red))
+    gray = hue_shift((0.42, 0.42, 0.42), HUE_DEFAULTS)
+    check('Color Mixer leaves gray alone at default', max(gray) - min(gray) < 1e-7, str(gray))
+
+    for token in ('hueDeg < 30.0', 'hueDeg < 300.0', 'HueReds', 'HueMagentas', 'frac(lerp(h0, h1, w))',
+                  'h1.x < h0.x', 'hsl.y * (shift.y * 2.0)', 'hsl.z * (1.0 + shift.z)', '0.05'):
+        check('Color Mixer shader keeps %s' % token, token in fx)
 
     drifted = []
     for m in re.finditer(r'uniform\s+\w+\s+(\w+)\s*<[^>]*>\s*=\s*([^;]+);', fx, re.S):
@@ -2251,9 +2368,9 @@ def test_baseline():
         ('HC_CameraLink.fx', 'CatEye'): '0.35',
         ('HC_CameraLink.fx', 'CatEyeStart'): '0.45',
         ('HC_CameraLink.fx', 'LensDirtStrength'): '0.10',       # clean-ish glass: ~0.5 % of the pupil blocked
-        ('HC_DoF.fx', 'AutoFocus'): '1',
+        ('HC_AutoFocus.fxh', 'AutoFocus'): '1',
         ('HC_DoF.fx', 'MaxBlurFar'): '18.0',
-        ('HC_DoF.fx', 'AutoFocusIgnoreNear'): '0.6',
+        ('HC_AutoFocus.fxh', 'AutoFocusIgnoreNear'): '0.6',
         ('HC_LensVignette.fx', 'OpticalVignetting'): '0.65',
         ('HC_ChromaticAberration.fx', 'LateralCA'): '0.25',
         ('HC_ChromaticAberration.fx', 'LoCA'): '0.20',
@@ -2314,12 +2431,66 @@ def test_depth_of_field():
     print('[10b] depth of field')
 
     fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    af = find_shader('HC_AutoFocus.fxh').read_text(encoding='utf-8')
+
+    # The autofocus owns its state pair, its measurement and its pass; the DoF file owns only the dispatch.
+    check('autofocus is a separate module with the state carry helper',
+          '#include "HC_AutoFocus.fxh"' in fx
+          and 'void DoFFocus_CS' in af and 'void AutoFocusCarryForward' in af
+          and 'AutoFocusCarryForward();' in fx)
+    check('manual focus skips the measurement and barrier work',
+          'if (AutoFocus != 1)' in af and 'tex2Dstore(stFocus, int2(0, 0)' in af
+          and af.find('if (AutoFocus != 1)') < af.find('barrier()'))
 
     # The technique order is the thing that makes the CoC texture valid: DoFCoC has to run before anything reads sCoC.
     order = re.findall(r'pass\s+(\w+)\s*\{', fx)
     check('the CoC passes run before the passes that read them',
           order.index('DoFCoC') < order.index('DoFColor') < order.index('DoFCoCSmall'),
           str(order))
+    check('the second colour level runs between the colour pass and the gather',
+          order.index('DoFColor') < order.index('DoFMip') < order.index('DoFCoCSmall'),
+          str(order))
+    check('the second colour level is a bilateral redux with CoC in alpha',
+          'texture TexColor2' in fx and 'DoFMip_CS' in fx and 'tex2Dlod(sColorPoint' in fx
+          and 'cocSum += coc * w;' in fx and 'tex2Dstore(stColor2' in fx)
+    check('the second colour level carries the zero-weight fallback',
+          'if (wsum > 1e-5)' in fx and 'c      = tex2Dlod(sColor, float4(uv, 0.0, 0.0)).rgb;' in fx)
+    check('the second colour level maps odd gather sizes from the texel centre',
+          'int2(floor(src - 0.5))' in fx and 'src = uv * float2((float)GATHER_W, (float)GATHER_H)' in fx)
+    # Numeric mirror: for odd widths the chosen 2x2 window centre must sit within half a source texel of the
+    # quarter-res texel centre (the old tid*2 mapping drifted by a full texel at the right edge).
+    import math as _dm
+    def _mip_base(tid, n):
+        m = (n + 1) // 2
+        s = (tid + 0.5) * n / m
+        return max(0, min(max(n - 2, 0), int(_dm.floor(s - 0.5))))
+    ok_mip = True
+    for n in (683, 1920, 1919, 1080, 1081, 2, 1):
+        m = (n + 1) // 2
+        for tid in range(m):
+            s = (tid + 0.5) * n / m
+            c = _mip_base(tid, n) + 1.0 if n >= 2 else 0.5
+            if n >= 2 and abs(c - s) > 0.5 + 1e-9:
+                ok_mip = False
+    check('odd gather dimensions keep the mip window centred', ok_mip)
+    gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S).group(0)
+    plan = re.search(r'GatherTapPlan PlanGatherTap\(.*?\n\}', fx, re.S).group(0)
+    check('the gather keeps one shared tap-planning helper and two LoCA paths',
+          'if (loca > 0.0)' in gather and 'PlanGatherTap(' in gather
+          and gather.count('PlanGatherTap(') == 2
+          and 'float farWS = 0.0, nearWS = 0.0, wAllNearS = 0.0, nearWCovS = 0.0;' in gather
+          and 'farW     = farWS.xxx;' in gather and 'nearW    = nearWS.xxx;' in gather
+          and 'wAllNear = wAllNearS.xxx;' in gather and 'nearWCov = nearWCovS.xxx;' in gather,
+          'the scalar-weight path or shared planner was lost')
+    check('the gather picks the second level per tile, by branch',
+          'const bool mip = tileMax >= DOF_MIP_MIN_PX * (float)GATHER_DIV;' in gather
+          and '[branch]' in plan and 'tex2Dlod(sColor2' in plan
+          and 'tex2Dlod(sColor, float4(suv' in plan
+          and 'const float  radiusTaps = mip ?' in gather,
+          'the quarter-res selection is per pixel, or a ternary fetch')
+    check('the second level is a controlled tap reduction, not a wholesale drop',
+          'saturate((radiusPx - 12.0) / 12.0)' in fx
+          and 'radiusPx * (1.0 - 0.4 * reduce)' in fx)
     # The autofocus window is measured in UV, where one unit of x is the frame width and one of y is its height, so a
     # radius that is square in pixels has to be divided by the aspect on x. Multiplying made it aspect^2 wider than tall
     # - 819 x 259 px instead of 259 x 259 at 16:9 - and the meter read a strip across the frame.
@@ -2328,7 +2499,7 @@ def test_depth_of_field():
     # call it foreground - the staircase along every defocused edge. Both now come from one matched pair.
     gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S).group(0)
     check('a tap reads its CoC from the same fetch as its colour',
-          'tapC.a' in gather and 'sCoC,' not in gather and 'TexCoCMatch' not in fx,
+          'tapC.a' in plan and 'sCoC,' not in plan and 'sCoC,' not in gather and 'TexCoCMatch' not in fx,
           'colour and CoC disagree about which texel a tap covers')
     check('DoFColor packs the CoC with the colour weights',
           'cocSum += coc * w;' in fx and 'float4(c, dom)' in fx,
@@ -2345,7 +2516,7 @@ def test_depth_of_field():
     # across an iris of ~360 of the 1024 texels look at 4-8 texels each, which a full-resolution point sample
     # both over-fetches and makes thin scratches appear and vanish as the spiral turns.
     check('the gather reads a downsampled pupil field',
-          'PupilShapeGather' in gather and 'HC_PUPIL_LOW' in find_shader('HC_Camera.fxh').read_text(encoding='utf-8'),
+          'PupilShapeGather' in plan and 'HC_PUPIL_LOW' in find_shader('HC_Camera.fxh').read_text(encoding='utf-8'),
           'per-tap pupil reads are still on the 1024 field')
     link = find_shader('HC_CameraLink.fx').read_text(encoding='utf-8')
     check('the downsampled field is baked before the signature commits',
@@ -2355,8 +2526,16 @@ def test_depth_of_field():
     # Tiles: the dilate pass carries each 8x8 screen cell's CoC bounds, so a fully sharp tile skips the spiral
     # and the composite's twelve-fetch upsample. The bounds are read with a POINT sampler - interpolating a max
     # gives a number that is neither tile's.
-    check('the dilate pass publishes tile bounds',
-          'tileNear' in fx and 'tileFar' in fx and 'float4(max(m, 0.0), tileNear, tileFar, 0.0)' in fx)
+    check('the dilate pass publishes tile bounds and contrast',
+          'tileNear' in fx and 'tileFar' in fx
+          and 'float4(max(m, 0.0), tileNear, tileFar, contrast)' in fx
+          and 'const float contrast = (lumMax - lumMin) / max(lumMean, 0.02);' in fx)
+    check('low-contrast far-only tiles reduce their tap budget smoothly',
+          'const bool lowContrastFar = (max(bounds.r, bounds.g) < 0.5)' in fx
+          and '&& (bounds.a < 0.65)' in fx and '&& (bounds.b >= 8.0);' in fx
+          and 'const float farFade = saturate((cocCenter.y - 4.0) * 0.25);' in fx
+          and 'const float tapScale = lowContrastFar ? lerp(1.0, 0.75, farFade) : 1.0;' in fx
+          and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
     check('tile bounds are point-sampled',
           re.search(r'sampler sDilateTile[^}]*}', fx, re.S).group(0).find('POINT') != -1)
     check('a sharp tile skips the gather', 'tileMax < 1.5' in gather)
@@ -2427,9 +2606,15 @@ def test_depth_of_field():
           'float2 ring = float2(BUFFER_RCP_WIDTH' in fx and 'dir * ring' in fx)
     # ...and one fetch per texel serves both maxes in the small-CoC pass.
     check('ownership rides the reach loop', 'if (abs(dx) <= 1 && abs(dy) <= 1)' in fx)
-    # A sharp pixel surrounded by sharp ones is the frame it came in with; the transfer pair is an exact inverse.
-    check('a sharp pixel is handed back untouched',
-          '!FocusHelper && ownCoc < 0.5' in fx and 'float4(tex2D(ReShade::BackBuffer, uv).rgb, 1.0)' in fx)
+    # A sharp pixel surrounded by sharp ones is the frame it came in with. The bypass reuses the entry
+    # sample through the blend-space transfer pair (visually equivalent after quantization; not claimed
+    # bit-identical in linear-blend mode), avoiding a second back-buffer fetch. Scope the check to the
+    # bypass block: the same return string also appears on the !DofActive path.
+    m_sharp = re.search(
+        r'if \(DebugView == 0 && !FocusHelper && ownCoc < 0\.5\)\s*\{(.*?)\n    \}', fx, re.S)
+    check('a sharp pixel is handed back untouched through the blend-space transfer pair',
+          bool(m_sharp) and 'return float4(FromBlendSpace(sharp), 1.0);' in m_sharp.group(1)
+          and 'tex2D(ReShade::BackBuffer' not in m_sharp.group(1))
 
     # The bypass returns before the bridge, so its constant has to sit at or below the bridge's onset - derived
     # from the ramp and the gate rather than written down twice. A surface at 0.6-1.4 px of defocus has an empty
@@ -2450,13 +2635,13 @@ def test_depth_of_field():
 
     # The pupil is imaged through focus, so on a foreground disc its shape and its dust lean the other way.
     check('the pupil inverts in front of focus',
-          'PupilShapeGather(d0 * sqrt(t) * pupilScale * sgn' in gather)
+          'PupilShapeGather(d0 * sqrt(t) * pupilScale * sgn' in plan)
 
     # ...and it is read at the *unstretched* direction. `off` is the ellipse the anamorphic squeezes the disc
     # into; handing that to the blades stretched the pupil coordinate by Anamorphic as well, so at 2.0 the top
     # and bottom of every disc fell outside the pupil and were clipped flat, and at 0.5 the mask never reached
     # its rim. A pupil coordinate that mentions Anamorphic is the bug.
-    m_pup = re.search(r'PupilShapeGather\(([^,]*),', gather)
+    m_pup = re.search(r'PupilShapeGather\(([^,]*),', plan)
     check('the pupil is read unstretched', bool(m_pup) and 'Anamorphic' not in m_pup.group(1),
           (m_pup.group(1).strip() if m_pup else 'no call'))
 
@@ -2464,20 +2649,20 @@ def test_depth_of_field():
     # linear in 1/z. Easing in metres crosses the far part of a pull almost instantly and then slams through the
     # near part.
     check('the autofocus measures in dioptres',
-          'sumD += wk / zk' in fx and 'float dMin    = 1.0 / max(minZ, 1e-3)' in fx)
+          'sumD += wk / zk' in af and 'float dMin    = 1.0 / max(minZ, 1e-3)' in af)
     check('the autofocus eases in dioptres',
-          'lerp(dPlane, dTarget' in fx and '1.0 / max(dOut, 1e-6)' in fx)
+          'lerp(dPlane, dTarget' in af and '1.0 / max(dOut, 1e-6)' in af)
 
     # Schmitt trigger: engage at one threshold, hold until a tighter one. A single threshold chatters at its
     # own edge, and the residual the plane settles on is the hold threshold whatever the engage threshold is.
-    m_go   = re.search(r'AF_GO_PX\s*=\s*([\d.]+)', fx)
-    m_hold = re.search(r'AF_HOLD_PX\s*=\s*([\d.]+)', fx)
+    m_go   = re.search(r'AF_GO_PX\s*=\s*([\d.]+)', af)
+    m_hold = re.search(r'AF_HOLD_PX\s*=\s*([\d.]+)', af)
     both   = bool(m_go and m_hold)
     check('the autofocus hysteresis has two thresholds',
           both and float(m_go.group(1)) > 2.0 * float(m_hold.group(1)),
           ('%s / %s' % (m_go.group(1), m_hold.group(1))) if both else 'missing')
     check('the autofocus keeps its hysteresis state',
-          'float4(planeOut, 0.0, 0.0, track)' in fx and 'float  track = st.w' in fx)
+          'float4(planeOut, 0.0, 0.0, track)' in af and 'float  track = st.w' in af)
 
     # The rack modelled from the shader's own constants: how much of the blur is left a tenth of a second into
     # a pull. In dioptres it is the same fraction whatever the endpoints and the distance - the blur falls at one
@@ -2486,7 +2671,7 @@ def test_depth_of_field():
         f_, N_, W_, gate_ = 0.050, 2.0, 1920.0, 36.0
         ppmm = 0.5 * (W_ / gate_) * 1000.0
         kk   = lambda s1: (f_ * f_) / (N_ * max(s1 - f_, 1e-4)) * ppmm
-        tau  = float(re.search(r'AF_TAU_FAST\s*=\s*([\d.]+)', fx).group(1)) * 0.5   # pulling in is quicker
+        tau  = float(re.search(r'AF_TAU_FAST\s*=\s*([\d.]+)', af).group(1)) * 0.5   # pulling in is quicker
         e    = 1.0 - 2.718281828459045 ** (-frames * (1.0 / 60.0) / tau)
         z    = (1.0 / (1.0 / z0 + e * (1.0 / z1 - 1.0 / z0))) if dioptres else (z0 * (z1 / z0) ** e)
         return abs(kk(z) * (z / z1 - 1.0)) / abs(kk(z0) * (z0 / z1 - 1.0))
@@ -2497,7 +2682,7 @@ def test_depth_of_field():
           sd < 0.02 < sm, 'spread %.3f in dioptres, %.3f in metres' % (sd, sm))
 
     check('the autofocus window is square on screen',
-          'AutoFocusRadius / ReShade::AspectRatio' in fx,
+          'AutoFocusRadius / ReShade::AspectRatio' in af,
           'the window is scaled by the aspect instead of divided by it')
 
     # LoCA defocuses red and blue together against green, which is what makes the fringe magenta on one side of the
@@ -3983,6 +4168,18 @@ def test_digital_sensor():
               str([_bodies[i]['name'] for i in flagged]))
         check('the shader refuses smear on a CMOS body',
               'if (CcdSmear <= 0.0)' in text and 'if (!body.ccd)' in text and 'CcdSmear > 0.0 && b.ccd' in text)
+        # Bolex D16 is the one CCD body whose CFA is Bayer. SpatialCfa + CcdSmear must therefore write the
+        # overflow target from the spatial path; the other CCD body (VX1000) is 3CCD and bypasses the mosaic.
+        check('the Bayer CCD body can combine SpatialCfa with smear',
+              _bodies[_idx['Bolex D16']]['readout'] == 'CCD'
+              and _bodies[_idx['Bolex D16']]['cfa']['type'] == 'BAYER'
+              and 'g_cfaOverflow' in text
+              and re.search(r'tex2Dstore\(stSmearOverflow, p, float4\(g_cfaOverflow', text) is not None)
+        # The 50 MP phone sensor is quad-Bayer, not RGGB; SpatialCfa must bypass it and the table has to say so.
+        check('the quad-Bayer phone bypasses the RGGB mosaic',
+              _bodies[_idx['Google Pixel 9']]['cfa']['type'] == 'QUADBAYER'
+              and '#define HC_CFA_QUADBAYER 5' in prof
+              and 'SpatialCfa && b.cfa == HC_CFA_BAYER' in text)
 
         # 2. A 3CCD separates colour onto three dies: no inter-channel carrier diffusion exists to model.
         check('the 3CCD model has no electrical crosstalk',
@@ -4026,7 +4223,7 @@ def test_digital_sensor():
         check('the verified rasters match their published counts', not bad, str(bad))
 
         # 9. The clip knee is derived from a stated headroom rather than guessed per body: knee = 0.15 + 0.05 * stops,
-        # anchored on ARRI's +4/-8 reading 0.55 and the VX1000's verified harsh clip reading 0.25. The rule exists so
+        # anchored on ARRI's +8/-4 reading 0.55 and the VX1000's verified harsh clip reading 0.25. The rule exists so
         # twelve class priors cannot drift apart - and because the table it replaced had the C300, the Venice and the
         # FX3 sharing ARRI's 0.55, i.e. clipping as softly as a body that keeps eight stops above middle grey when the
         # C300 is documented as clipping faster than any of them.
@@ -4040,6 +4237,44 @@ def test_digital_sensor():
         check('the hardest knee is a linear clip, not a cinema Log',
               hardest['dark']['clipKnee'] <= 0.20 and hardest['name'] in ('Sigma Foveon', 'Bolex D16', 'Google Pixel 9'),
               '%s %.2f' % (hardest['name'], hardest['dark']['clipKnee']))
+
+        # Database corrections: the primary/spec/provenance claims that used to contradict themselves. These live in
+        # the JSON, not the generated header, so the checks read the source of truth and fail on a regression there.
+        _full = _vj.loads(db_file.read_text(encoding='utf-8'))
+        _lens = _full['lenses']
+        _bundle = _full['bundle']
+        check('Panasonic V-Gamut blue primary is the published -0.0300',
+              abs(_bodies[_idx['Panasonic']]['primaries'][2][1] - (-0.03)) < 1e-6,
+              str(_bodies[_idx['Panasonic']]['primaries'][2]))
+        check('Hasselblad dark PRNU states the table convention',
+              abs(_bodies[_idx['Hasselblad']]['dark']['prnu'] - 0.4) < 1e-9
+              and '0.4 on the table' in _bodies[_idx['Hasselblad']]['provenance']['dark.prnu']['note']
+              and '0.4 %' not in _bodies[_idx['Hasselblad']]['provenance']['dark.prnu']['note'])
+        check('Fuji X-H2S primaries carry F-Gamut provenance and the F-Gamut C caveat',
+              _bodies[_idx['Fuji X-H2S']]['provenance']['primaries']['status'] == 'sourced'
+              and 'F-Gamut' in _bodies[_idx['Fuji X-H2S']]['provenance']['primaries']['note']
+              and 'F-Gamut C' in _bodies[_idx['Fuji X-H2S']]['provenance']['primaries']['note']
+              and 'ACES' not in _bodies[_idx['Fuji X-H2S']]['provenance']['primaries']['note'])
+        check('RED pipe source names the same camera as its Komodo geometry',
+              'KOMODO' in _full['sources']['pipe.olpf'] and 'MONSTRO' not in _full['sources']['pipe.olpf'])
+        check('Bolex D16 gate matches its 16:9 delivered window',
+              abs(_bodies[_idx['Bolex D16']]['gate']['h'] - 7.23) < 1e-9
+              and 'Kodak 1' in _full['parameters']['sensor.fullWell']['note']
+              and 'KAI-' not in _full['parameters']['sensor.fullWell']['note'])
+        check('clip knee note puts the headroom above white',
+              '+8/-4' in _full['parameters']['dark.clipKnee']['note']
+              and '+4/-8' not in _full['parameters']['dark.clipKnee']['note'])
+        check('Bolex primaries and Sigma bit depth declare their provenance',
+              _bodies[_idx['Bolex D16']]['provenance']['primaries']['status'] == 'class'
+              and _bodies[_idx['Sigma Foveon']]['provenance']['pipe.bits']['status'] == 'unmodelled')
+        check('the flagged placeholder bundles are no longer all the Triplet',
+              _lens[_bundle[_idx['BMD 12K']]]['name'] == 'Cine 32'
+              and _lens[_bundle[_idx['Fuji X-H2S']]]['name'] == 'Planar 50'
+              and _lens[_bundle[_idx['Sigma Foveon']]]['name'] == 'Planar 50')
+        _camdoc = (REPO / '_dev' / 'CAMERA-DB.md').read_text(encoding='utf-8')
+        check('CAMERA-DB.md counts match the tables',
+              'five bodies that use it' in _camdoc and 'five dark/thermal figures' in _camdoc
+              and 'two bodies that use it' not in _camdoc and 'four dark/thermal' not in _camdoc)
 
     # The column gain is applied to the *signal* before shot noise (an offset is invisible in the highlights, a gain
     # is not), and read from the strip fetch step 2 already made rather than a second one.
@@ -4134,17 +4369,22 @@ def test_digital_sensor():
     check('photo-response is off by default',
           re.search(r'uniform float PhotoResponse\s*<[^>]*>\s*=\s*0\.0;', text, re.S) is not None)
 
-    # The smear has to measure against the same knee the wells clip at. It read the Manual slider while SensorSample
-    # clipped with the body's own figure, so a CCD whose row sets a different knee had its threshold computed for a
-    # different sensor.
-    check("the smear measures the body's own clip",
-          'saturate(body.clipKnee)' in text and 'saturate(ClipKnee)' not in text)
-    # ...and the pass resolves that body once, publishing the row it is rendering rather than resolving it again.
-    noise_entry = text[text.index('void SensorNoiseCS'):]
-    noise_entry = noise_entry[:noise_entry.index('stSensor, p')]
-    check('the noise pass resolves the body once',
-          noise_entry.count('GetSensorBody()') == 1 and 'ProfileIndex()' not in noise_entry,
-          '%d resolutions' % noise_entry.count('GetSensorBody()'))
+    # The wells still clip at the body's own knee, not the Manual slider. The smear's charge threshold is a property
+    # of the full well, not of the display-side clip; the knee only shapes the soft clip after the charge is measured.
+    check("the wells clip at the body's own knee",
+          'saturate(b.clipKnee)' in body_of('SensorSample') and 'saturate(ClipKnee)' not in body_of('SensorSample'))
+    # The publish needs only the body row, and the full body (matrices, ISO curve, resolution, shader-space
+    # transforms) is resolved only after the early-out gate. Spatial CFA still resolves it before its tile fill;
+    # the non-spatial path must not pay for it just to return.
+    noise_entry = body_of('SensorNoiseCS')
+    gate_at = noise_entry.find('if (!NeedsNoisyImageProfile(b.profile))')
+    last_body = noise_entry.rfind('b = GetSensorBody()')
+    check('the noise pass defers the full body until the work path',
+          'b.profile = ProfileIndex()' in noise_entry
+          and 'b.cfa     = (b.profile >= 0) ? (int)HC_CAM_CFA[b.profile].x : HC_CFA_BAYER;' in noise_entry
+          and noise_entry.count('GetSensorBody()') == 2
+          and 0 <= gate_at < last_body,
+          '%d resolutions, gate %d, body %d' % (noise_entry.count('GetSensorBody()'), gate_at, last_body))
 
     # Chroma subsampling may not move luma: next to a saturated edge the reconstruction pushes a channel negative, and
     # clamping that keeps the positive lobe - which lifts a dark pixel into a coloured fringe unless luma is restored.
@@ -4376,6 +4616,7 @@ def test_perf_baseline():
 
 
 
+
 def test_scopes():
     print('[scopes] HC Scopes vectorscope, sampling and cleanup')
     fx = find_shader('HC_Scopes.fx').read_text(encoding='utf-8')
@@ -4584,34 +4825,34 @@ def test_shutter():
           and '((gtid.x + gtid.y) & 1u) == (((uint)phase) ^ ((uint)frameFlip))' in est
           and 'anchorSum += gMotionFlowTile[tIdx] * w;' in est
           and 'const float2 filteredFlow = (filtW > 1e-6) ? filtSum / filtW : gMotionFlowTile[tcIdx];' in est
-          and 'flow = HCMotionSophiaStepL0(sPrevLuma, sPrevDepth, uv, texel, flow, anchorFlow, lkTc, tanHalf, curv);' in est
+          and 'flow = HCMotionL0Step(sPrevLuma, sPrevDepth, uv, texel, flow, anchorFlow, lkTc, tanHalf, curv);' in est
           and 'if (length((candFlow[ci] - flow) * childSize) >= 0.9)' in est
           and 'if (farCost > 1e8 && max(curv.x, curv.y) > 1e-6)' in est
           and 'const float2 probeAxis = (curv.x >= curv.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);' in est
           and 'const float2 cPosFlow = flow + 2.0 * probeAxis * texel;' in est
           and 'const float2 cNegFlow = flow - 2.0 * probeAxis * texel;' in est
           and 'uniq = (farCost > 1e8) ? 1.0 : saturate((farCost - totalCost) / (farCost + HC_UNIQ_EPS));' in est)
-    check('Sophia is at L0 with decoupled diagonal curvature, zero-mean residuals and trust-region clipping',
-          'float2 HCMotionSophiaStepL0(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2 uv, float2 texel,' in est
+    check('L0 solver is at L0 with decoupled diagonal curvature, zero-mean residuals and trust-region clipping',
+          'float2 HCMotionL0Step(sampler2D sPrevLuma, sampler2D sPrevDepthTex, float2 uv, float2 texel,' in est
           and 'float2 flow, float2 anchor, int2 tileCenter, float2 tanHalf,' in est
           and 'out float2 outCurvature)' in est
           and 'const int window = 4;' in est and 'const int size = 6;' in est
           and 'gMotionLkCurr' in est and 'gMotionLkDepth' in est
           and 'HCMotionSampleLkTile' in est and 'HCMotionSampleLkDepth' in est
           and 'curvLuma = max(curvLuma / weightSum - gradientMean * gradientMean, 0.0);' in est
-          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_SOPHIA_TRACE_SHADOW);' in est
+          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_L0_TRACE_SHADOW);' in est
           and 'curvDepth += w * (gd * gd);' in est
           and 'const float gdU = 0.125 * (depths[' in est
           and 'const float ed = 0.25 * (tex2Dlod(sPrevDepthTex' in est
-          and 'HC_SOPHIA_FLOOR        = 3.5e-5' in est
-          and 'HC_SOPHIA_APERTURE     = 0.20' in est
-          and 'HC_SOPHIA_CONTRAST_MAD = 1.0 / 255.0' in est
+          and 'HC_L0_FLOOR        = 3.5e-5' in est
+          and 'HC_L0_APERTURE     = 0.20' in est
+          and 'HC_L0_CONTRAST_MAD = 1.0 / 255.0' in est
           and 'float curvXY = 0.0;' in est
           and 'curvXY += w * (g.x * g.y);' in est
           and 'curvXY = curvXY / weightSum - gradientMean.x * gradientMean.y;' in est
           and 'const float cornerness = (4.0 * det) / max(trace * trace, 1e-12);' in est
-          and 'const float aperture = HC_SOPHIA_APERTURE * (1.0 - cornerness) * trace;' in est
-          and 'const int numSteps = (madPreset < HC_SOPHIA_CONTRAST_MAD) ? 1 : 3;' in est
+          and 'const float aperture = HC_L0_APERTURE * (1.0 - cornerness) * trace;' in est
+          and 'const int numSteps = (madPreset < HC_L0_CONTRAST_MAD) ? 1 : 3;' in est
           and 'sHMotionBlueNoise' in est and 'BlueNoiseHC512.png' in est
           and 'const float2 axisU = float2(cosP, -sinP);' in est
           and 'const float2 axisV = float2(sinP, cosP);' in est
@@ -4625,7 +4866,7 @@ def test_shutter():
           and 'HCMotionGetTileNrm(ts - int2(2, 2));' in est
           and 'HCMotionGeomWeight(Pc, Nc, centerDepth, Ps, Ns, dSample)' in est
           and 'HCMotionDepthWeight(centerDepth, dSample)' in est
-          and 'HCMotionLKInside(at.x, texel.x * HC_SOPHIA_BORDER)' in est
+          and 'HCMotionLKInside(at.x, texel.x * HC_L0_BORDER)' in est
           and 'outCurvature = float2(0.0, 0.0);' in est
           and 'if (weightSum < 1e-5)' in est
           and 'if (max(curv.x, curv.y) < 1e-12)' in est
@@ -4741,7 +4982,7 @@ def test_shutter():
           and 'const float err = abs(zFull - exp2(dl0));' in est
           and 'tex2Dstore(stHMotionNormalL0, p, float4(Nc, HCMotionDepthGeomValid(depthC) ? 1.0 : 0.0));' in est
           and 'texture TexHMotionNormalL0' in est)
-    check('luma packing adds the Launchpad pedestal and the debug overlay has no stationary dot lattice',
+    check('luma packing adds the pedestal and the debug overlay has no stationary dot lattice',
           'HC_MOTION_LUMA_PEDESTAL = 0.05' in shared
           and 'return l / (1.0 + l) + HC_MOTION_LUMA_PEDESTAL;' in shared
           and 'const bool   valid = magPx >= 0.35;' in est
@@ -4832,13 +5073,13 @@ def test_shutter():
     scene_cut_threshold = est_const('HC_SCENE_CUT_THRESHOLD')
     sky_depth = est_const('HC_SKY_DEPTH')
     no_depth_limit = est_const('HC_NO_DEPTH_LIMIT')
-    sophia_sigma = est_const('HC_SOPHIA_SIGMA')
-    sophia_prior = est_const('HC_SOPHIA_PRIOR')
-    sophia_floor = est_const('HC_SOPHIA_FLOOR')
-    sophia_border = est_const('HC_SOPHIA_BORDER')
-    sophia_trace_shadow = est_const('HC_SOPHIA_TRACE_SHADOW')
-    sophia_aperture = est_const('HC_SOPHIA_APERTURE')
-    sophia_contrast_mad = est_const('HC_SOPHIA_CONTRAST_MAD')
+    l0_sigma = est_const('HC_L0_SIGMA')
+    l0_prior = est_const('HC_L0_PRIOR')
+    l0_floor = est_const('HC_L0_FLOOR')
+    l0_border = est_const('HC_L0_BORDER')
+    l0_trace_shadow = est_const('HC_L0_TRACE_SHADOW')
+    l0_aperture = est_const('HC_L0_APERTURE')
+    l0_contrast_mad = est_const('HC_L0_CONTRAST_MAD')
     coherence_mad = est_const('HC_COHERENCE_MAD')
     coherence_weight = est_const('HC_COHERENCE_WEIGHT')
     luma_pedestal = float(re.search(r'HC_MOTION_LUMA_PEDESTAL\s*=\s*([0-9.]+);', shared).group(1))
@@ -4988,7 +5229,7 @@ def test_shutter():
 
     # Cascade capture mirror: the coarse L4 grid is 64 px, and the local 3x3 search at L3..L0
     # narrows the seed by one texel per level. A 10-45 px pan that rounds to zero at L4 must still
-    # land within half an L0 texel (2 px) by the time Sophia starts.
+    # land within half an L0 texel (2 px) by the time the L0 solver starts.
     def cascade(true_px, seed=0.0):
         best = seed
         for texel_px in (32.0, 16.0, 8.0, 4.0):
@@ -5045,12 +5286,12 @@ def test_shutter():
           and abs(err_guided_weight(0.5, 0.5 + 0.001, 0.1, 0.1) / err_guided_weight(0.5, 0.5, 0.1, 0.1) - 1.0) < 0.01
           and err_guided_weight(0.5, 0.5, 0.1, 0.1, depth_w=0.001) < 0.01)
 
-    # Sophia mirror: luma-only (depth unavailable => geometry/depth weights are 1 and the shadow
+    # L0 solver mirror: luma-only (depth unavailable => geometry/depth weights are 1 and the shadow
     # depth branch is off), 4x4 window in a 6x6 template, decoupled diagonal curvature
     # preconditioning, zero-mean residuals, 3 iterations with decaying trust radii.
     N = 128.0
     TEX = 1.0 / N
-    SOPHIA_TRUST = (0.75, 0.45, 0.25)
+    L0_TRUST = (0.75, 0.45, 0.25)
 
     def pat(x, y):
         return (0.5 + 0.18 * math.sin(x * 0.35 + 0.3) + 0.15 * math.sin(y * 0.42 - 0.7)
@@ -5064,7 +5305,7 @@ def test_shutter():
         return ((1 - fy) * ((1 - fx) * f(x0, y0) + fx * f(x0 + 1, y0))
                 + fy * ((1 - fx) * f(x0, y0 + 1) + fx * f(x0 + 1, y0 + 1)))
 
-    def sophia_step(uv, flow_uv, anchor_uv, m_tex, pattern=pat, exposure=0.0, theta=0.0):
+    def l0_step(uv, flow_uv, anchor_uv, m_tex, pattern=pat, exposure=0.0, theta=0.0):
         texel = TEX
         window = 4
         size = 6
@@ -5096,7 +5337,7 @@ def test_shutter():
                 offx = i - middle
                 offy = j - middle
                 dl = vals[j * size + i] - center
-                w[(j - 1) * window + i - 1] = (math.exp(-(offx * offx + offy * offy) / (2 * sophia_sigma * sophia_sigma))
+                w[(j - 1) * window + i - 1] = (math.exp(-(offx * offx + offy * offy) / (2 * l0_sigma * l0_sigma))
                                                * math.exp(-(dl * dl) / (2 * luma_sigma * luma_sigma)))
         position0 = (flow_uv[0] / texel, flow_uv[1] / texel)
 
@@ -5110,8 +5351,8 @@ def test_shutter():
                     atx = uv[0] + shift[0] + (pos[0] + ro[0]) * texel
                     aty = uv[1] + shift[1] + (pos[1] + ro[1]) * texel
                     arr[(j - 1) * window + i - 1] = (
-                        (1.0 if abs(atx - 0.5) <= 0.5 - sophia_border * texel else 0.0)
-                        * (1.0 if abs(aty - 0.5) <= 0.5 - sophia_border * texel else 0.0))
+                        (1.0 if abs(atx - 0.5) <= 0.5 - l0_border * texel else 0.0)
+                        * (1.0 if abs(aty - 0.5) <= 0.5 - l0_border * texel else 0.0))
             return arr
 
         ins0 = inside(position0)
@@ -5145,13 +5386,13 @@ def test_shutter():
         trace = cx + cy
         det = max(cx * cy - cxy * cxy, 0.0)
         cornerness = (4.0 * det) / max(trace * trace, 1e-12)
-        aperture = sophia_aperture * (1.0 - cornerness) * trace
-        prior = (sophia_prior * cx + aperture + sophia_floor,
-                 sophia_prior * cy + aperture + sophia_floor)
+        aperture = l0_aperture * (1.0 - cornerness) * trace
+        prior = (l0_prior * cx + aperture + l0_floor,
+                 l0_prior * cy + aperture + l0_floor)
         denom = (max(curv[0] + prior[0], 1e-8), max(curv[1] + prior[1], 1e-8))
         target = (anchor_uv[0] / texel, anchor_uv[1] / texel)
         pos = position0
-        num_steps = 1 if mad_preset < sophia_contrast_mad else 3
+        num_steps = 1 if mad_preset < l0_contrast_mad else 3
         for n in range(num_steps):
             ins = inside(pos)
             errL = [0.0] * 16
@@ -5190,8 +5431,8 @@ def test_shutter():
             gyobj /= ssum
             tgx = gxobj + prior[0] * (pos[0] - target[0])
             tgy = gyobj + prior[1] * (pos[1] - target[1])
-            sx = max(-SOPHIA_TRUST[n], min(SOPHIA_TRUST[n], tgx / denom[0]))
-            sy = max(-SOPHIA_TRUST[n], min(SOPHIA_TRUST[n], tgy / denom[1]))
+            sx = max(-L0_TRUST[n], min(L0_TRUST[n], tgx / denom[0]))
+            sy = max(-L0_TRUST[n], min(L0_TRUST[n], tgy / denom[1]))
             pos = (pos[0] - sx, pos[1] - sy)
         return ((pos[0] * texel, pos[1] * texel), curv)
 
@@ -5204,39 +5445,39 @@ def test_shutter():
                                       ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
                                       ((0.37, -0.21), (0.18, -0.09), (0.15, -0.12)),
                                       ((-0.42, 0.28), (-0.2, 0.12), (-0.16, 0.09))):
-            rec = sophia_step(uv_px, (flow0[0] * TEX, flow0[1] * TEX), (anchor0[0] * TEX, anchor0[1] * TEX),
+            rec = l0_step(uv_px, (flow0[0] * TEX, flow0[1] * TEX), (anchor0[0] * TEX, anchor0[1] * TEX),
                               m_tex, theta=theta)[0]
             worst = max(worst, math.hypot((rec[0] / TEX) - m_tex[0], (rec[1] / TEX) - m_tex[1]))
-    check('Sophia (blue-noise-rotated, 3 trust-clipped diagonal iterations, zero-mean residuals) recovers subpixel shifts to under 0.15 L0 texel',
+    check('L0 solver (blue-noise-rotated, 3 trust-clipped diagonal iterations, zero-mean residuals) recovers subpixel shifts to under 0.15 L0 texel',
           worst < 0.15, 'worst %.4f texel' % worst)
-    zero_err = math.hypot(*sophia_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0))[0])
-    check('Sophia leaves a zero shift at zero', zero_err < 1e-9, '%.3g' % zero_err)
+    zero_err = math.hypot(*l0_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0))[0])
+    check('L0 solver leaves a zero shift at zero', zero_err < 1e-9, '%.3g' % zero_err)
     exp_flow = (0.37 * TEX, -0.21 * TEX)
-    exp_rec = sophia_step(uv_px, exp_flow, exp_flow, (0.37, -0.21), exposure=0.2)[0]
-    check('Sophia patch-mean residual subtraction makes a uniform exposure change a zero step',
+    exp_rec = l0_step(uv_px, exp_flow, exp_flow, (0.37, -0.21), exposure=0.2)[0]
+    check('L0 solver patch-mean residual subtraction makes a uniform exposure change a zero step',
           math.hypot((exp_rec[0] / TEX) - 0.37, (exp_rec[1] / TEX) + 0.21) < 1e-9,
           str((exp_rec[0] / TEX, exp_rec[1] / TEX)))
 
     corner_uv = (0.5 / N, 0.5 / N)
     corner_flow = (-0.3 * TEX, -0.3 * TEX)
     corner_anchor = (0.15 * TEX, -0.12 * TEX)
-    corner = sophia_step(corner_uv, corner_flow, corner_anchor, (0.37, -0.21))[0]
-    check('Sophia returns the current flow when the border mask empties the window',
+    corner = l0_step(corner_uv, corner_flow, corner_anchor, (0.37, -0.21))[0]
+    check('L0 solver returns the current flow when the border mask empties the window',
           abs(corner[0] - corner_flow[0]) < 1e-12 and abs(corner[1] - corner_flow[1]) < 1e-12,
           str((corner[0] / TEX, corner[1] / TEX)))
     flat_pat = lambda x, y: 0.5
     flat_flow = (0.1 * TEX, -0.05 * TEX)
-    flat_rec, flat_curv = sophia_step(uv_px, flat_flow, (0.2 * TEX, 0.1 * TEX), (0.37, -0.21), pattern=flat_pat)
-    check('Sophia returns the current flow and zero curvature when the patch has no gradient',
+    flat_rec, flat_curv = l0_step(uv_px, flat_flow, (0.2 * TEX, 0.1 * TEX), (0.37, -0.21), pattern=flat_pat)
+    check('L0 solver returns the current flow and zero curvature when the patch has no gradient',
           abs(flat_rec[0] - flat_flow[0]) < 1e-12 and abs(flat_rec[1] - flat_flow[1]) < 1e-12
           and flat_curv == (0.0, 0.0),
           str((flat_rec[0] / TEX, flat_rec[1] / TEX, flat_curv)))
-    tex_rec, tex_curv = sophia_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.37, -0.21))
-    check('Sophia exports positive diagonal curvature on textured content',
+    tex_rec, tex_curv = l0_step(uv_px, (0.0, 0.0), (0.0, 0.0), (0.37, -0.21))
+    check('L0 solver exports positive diagonal curvature on textured content',
           tex_curv[0] > 0.0 and tex_curv[1] > 0.0, str(tex_curv))
     check('shadow log-depth curvature is gated by a luma curvature trace below 2e-4 with 0.25-scaled residuals',
-          abs(sophia_trace_shadow - 2e-4) < 1e-12
-          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_SOPHIA_TRACE_SHADOW);' in est
+          abs(l0_trace_shadow - 2e-4) < 1e-12
+          and 'const bool useDepthGrad = HCMotionDepthGeomValid(centerDepth) && ((curvLuma.x + curvLuma.y) < HC_L0_TRACE_SHADOW);' in est
           and 'const float gdU = 0.125 * (depths[' in est
           and 'const float ed = 0.25 * (tex2Dlod(sPrevDepthTex' in est)
 

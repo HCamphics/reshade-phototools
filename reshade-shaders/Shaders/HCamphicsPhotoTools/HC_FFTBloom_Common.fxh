@@ -829,7 +829,7 @@ bool KernelNeeded()
 // of per-thread hashing it saved. Keep the hashes in the gated passes unless the dispatch cost
 // changes.
 
-// Photoshop's Levels midtone response, verified against a Photoshop LUT rather than derived:
+// A Levels-style midtone response, verified against a LUT rather than derived:
 // midtone 0.5 is exactly u^2 on 0..1 (every level of the reference LUT matched, 0 mismatches;
 // floor(v^2/255) was off by one level on 55 of them). That is the u^(1/gamma) form PhotoCraft uses
 // (crates/compose/src/adjust/tone.rs, levels_gamma); their shadow-toe branch only applies above

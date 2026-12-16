@@ -102,6 +102,20 @@ uniform float MechanicalVignette <
     ui_tooltip = "How much the lens barrel blocks light at the corners, which is what makes the bokeh cat-eye shaped. It fades as you stop down.";
 > = 1.0;
 
+uniform float MicrolensCRA <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Vignette";
+    ui_label = "Microlens CRA";
+    ui_tooltip = "Adds the luminance loss from oblique chief rays missing the photodiode aperture. Up to 25-35 deg on compact short-flange vs <=15 deg telecentric; 0 leaves the physical falloff unchanged.";
+> = 0.0;
+
+uniform float CRAMismatch <
+    ui_type = "slider"; ui_min = -30.0; ui_max = 30.0; ui_step = 0.5; ui_units = " deg";
+    ui_category = "Vignette";
+    ui_label = "CRA Mismatch";
+    ui_tooltip = "Corner chief-ray angle mismatch in degrees between lens and microlens array; either sign loses light. Positive when lens rays arrive steeper than the sensor curve.";
+> = 0.0;
+
 uniform float Amount <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Vignette";
@@ -180,6 +194,28 @@ float NaturalBarrel(float2 uv)
     float rNorm = r / halfDiagonal;
 
     return exp(-OpticalVignetting * openFactor * rNorm * rNorm * 0.85);
+}
+
+// [ESTIMATE] Extra luminance loss beyond cos^4 when focused spots miss the photodiode aperture because the lens
+// chief-ray angle and the microlens shift disagree. The sensor curve is linear in radius and matched at the corner;
+// CRAMismatch (degrees) is the corner disagreement. cos^2(dTheta) treats the acceptance as a projected cone, 1.0
+// at alignment and 0.5 at 45 deg, falling monotonically with |dTheta|.
+float MicrolensCRATransmission(float2 uv)
+{
+    float f = max(HCCam_FocalMm(), 1e-3);
+
+    // ExitPupilFactor is focal length / exit-pupil distance, so d_exit = f / factor.
+    float dExit = f / max(HCCam_ExitPupilFactor(), 1e-3);
+    float r  = length(FieldMm(uv));
+    float rC = max(CornerMm(), 1e-3);
+
+    float thetaLens   = atan(r / dExit);
+    float thetaCorner = atan(rC / dExit);
+    float thetaSensor = (thetaCorner - radians(CRAMismatch)) * (r / rC);
+
+    float dTheta = thetaLens - thetaSensor;
+    float s = sin(dTheta);
+    return saturate(1.0 - s * s);
 }
 
 // The physical natural loss at this field point is `NaturalCos4(uv) * NaturalBarrel(uv)` - the Natural Only view; the
@@ -293,6 +329,8 @@ float LensSignature()
     s = HashStep(s, NaturalFalloff);
     s = HashStep(s, OpticalVignetting / 2.0);
     s = HashStep(s, MechanicalVignette);
+    s = HashStep(s, MicrolensCRA);
+    s = HashStep(s, CRAMismatch / 30.0);
 
     // The bake skips the integral unless something reads it, and Debug View 4 is a reader: without its value in the
     // signature, switching to Mechanical Only with Mechanical Vignette at 0 showed the cached 1.0 instead of the field.
@@ -380,6 +418,11 @@ void LensTransmission_CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupT
 
     float  t    = nat * lerp(1.0, mech, MechanicalVignette);
 
+    float  cra  = (MicrolensCRA > 0.0)
+                ? lerp(1.0, MicrolensCRATransmission(uv), saturate(MicrolensCRA))
+                : 1.0;
+    t *= cra;
+
     // Both stage transmissions are stored beside the result, so the debug views can show either one without running
     // the integral a second time. The natural channel is the physical product, not the Amount-scaled one: a calibration
     // reference that moves when a taste control moves is a worse reference.
@@ -406,7 +449,7 @@ float4 LensCompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV
 
     // Nothing to do at Amount 0: returning the back buffer as it came avoids a round trip through the transfer
     // curves, which is not bit-exact.
-    if (Amount <= 0.0 || (NaturalFalloff <= 0.0 && MechanicalVignette <= 0.0 && OpticalVignetting <= 0.0))
+    if (Amount <= 0.0 || (NaturalFalloff <= 0.0 && MechanicalVignette <= 0.0 && OpticalVignetting <= 0.0 && MicrolensCRA <= 0.0))
         return float4(color, 1.0);
 
     // Linear multiply, back to display: the falloff is a light quantity.

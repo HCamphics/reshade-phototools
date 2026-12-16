@@ -4,10 +4,12 @@
     python3 _dev/tools/perf.py HC_DigitalSensor --res 1080p
     python3 _dev/tools/perf.py HC_DigitalSensor --case vx1000 --res 4k --stats
 
-Runs a dummy D3D11 host under Wine with ReShade injected and a timestamp-probing add-on, and reports
-min / median / p95 GPU milliseconds per pass. Scene runs use the real player;
-the Wine window runs in the offscreen nested-KWin lab by default, so the main
-desktop is not taken over. Use --no-lab only as a development escape hatch.
+Runs a dummy D3D11 host or the real SponzaUnity player under Wine with the patched ReShade 6.9
+(full add-on build, API version 22) injected. ReShade streams its own per-pass timestamp-query
+results via the HC Bench add-on and reports min / median / p95 GPU milliseconds for every technique
+total and every pass. The Wine window runs in the offscreen nested-KWin lab by default, so the main
+desktop is not taken over; the add-on writes schema v2 perf.json. Use --no-lab only as a development
+escape hatch.
 
 Why the staging: ReShade compiles *every* .fx under EffectSearchPaths at startup - ~60 s for the full
 pack - and one compile error floods the log (and, under --stats, the ACO dump). So each run gets a fresh
@@ -26,6 +28,7 @@ import argparse
 import atexit
 import copy
 import json
+import math
 import os
 import re
 import shutil
@@ -39,6 +42,8 @@ REPO = BENCH.parents[2]
 PACK = REPO / "reshade-shaders" / "Shaders" / "HCamphicsPhotoTools"
 TEXTURES = REPO / "reshade-shaders" / "Textures"
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440), "4k": (3840, 2160)}
+SCHEMA_VERSION = 2
+BASELINE_SCHEMA_VERSION = 2
 
 
 def find_wine():
@@ -215,12 +220,313 @@ def pass_names(fx_names):
     return names
 
 
-def stats_for(passes, names):
-    rows = []
-    for i, values in enumerate(passes):
-        label = names[i] if i < len(names) else f"pass_{i}"
-        rows.append((label, values))
-    return rows
+class PerfResultError(ValueError):
+    """perf.json is malformed or carries no usable samples."""
+
+
+class ParsedPerf:
+    """Timing rows and their provenance from one perf.json result."""
+
+    def __init__(self, schema, rows, counts, drift, kinds):
+        self.schema = schema
+        self.rows = rows            # [(row name, {"min", "median", "p95"})]
+        self.counts = counts        # (declared, measured)
+        self.drift = drift          # [(row name, percent change)]
+        self.kinds = kinds          # row name -> "total" | "pass" | "v1"
+
+
+PASS_SEPARATOR = " / "
+
+
+def _ms_number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PerfResultError(f"{where}: expected a number of ms, got {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise PerfResultError(f"{where}: non-finite ms value {value!r}")
+    return number
+
+
+def _ms_list(value, where):
+    if not isinstance(value, list):
+        raise PerfResultError(f"{where}: expected a list of ms values, got {type(value).__name__}")
+    return [_ms_number(item, f"{where}[{i}]") for i, item in enumerate(value)]
+
+
+def _stats_from_sorted(column):
+    if not column:
+        raise PerfResultError("cannot summarise an empty timing column")
+    return {
+        "min": column[0],
+        "median": column[len(column) // 2],
+        "p95": column[min(len(column) - 1, int(len(column) * 0.95))],
+    }
+
+
+def _drift_from_values(values):
+    """Median of the first half of the samples against the second half, in percent."""
+    half = len(values) // 2
+    first = sorted(values[:half])
+    second = sorted(values[half:])
+    if not first or not second:
+        return None
+    a = first[len(first) // 2]
+    b = second[len(second) // 2]
+    return ((b - a) / a * 100.0) if a > 1e-9 else 0.0
+
+
+def _unique_label(base, used):
+    if base not in used:
+        used.add(base)
+        return base
+    suffix = 2
+    while f"{base} #{suffix}" in used:
+        suffix += 1
+    label = f"{base} #{suffix}"
+    used.add(label)
+    return label
+
+
+def _parse_v1_result(result, labels):
+    frames = result.get("passes_ms")
+    if not isinstance(frames, list):
+        raise PerfResultError("schema v1 perf.json has no 'passes_ms' list")
+    if not frames:
+        raise PerfResultError("schema v1 perf.json recorded no frames ('passes_ms' is empty)")
+    frame_lists = []
+    for fi, frame in enumerate(frames):
+        if not isinstance(frame, list):
+            raise PerfResultError(f"schema v1 perf.json: passes_ms[{fi}] is not a list")
+        frame_lists.append([_ms_number(v, f"passes_ms[{fi}][{pi}]") for pi, v in enumerate(frame)])
+
+    measured = len(frame_lists[0])
+    if measured == 0:
+        raise PerfResultError("schema v1 perf.json recorded frames with no pass columns")
+    declared = len(labels)
+    rows, drift, kinds = [], [], {}
+    half = len(frame_lists) // 2
+    for i in range(measured):
+        label = labels[i] if i < declared else f"interval_{i}"
+        column = sorted(frame[i] for frame in frame_lists if i < len(frame))
+        rows.append((label, _stats_from_sorted(column)))
+        kinds[label] = "v1"
+        first = sorted(frame[i] for frame in frame_lists[:half] if i < len(frame))
+        second = sorted(frame[i] for frame in frame_lists[half:] if i < len(frame))
+        if first and second:
+            a = first[len(first) // 2]
+            b = second[len(second) // 2]
+            drift.append((label, ((b - a) / a * 100.0) if a > 1e-9 else 0.0))
+    return ParsedPerf(1, rows, (declared, measured), drift, kinds)
+
+
+def _parse_v2_result(result):
+    techniques = result.get("techniques")
+    if not isinstance(techniques, list):
+        raise PerfResultError("schema v2 perf.json has no 'techniques' list")
+    if not techniques:
+        raise PerfResultError("schema v2 perf.json contains no techniques")
+
+    metadata = {}
+    for key in ("warmup_frames", "target_frames", "recorded_frames", "origin_start", "origin_end"):
+        if key in result:
+            value = result[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise PerfResultError(
+                    f"schema v2 perf.json field {key!r}: expected a non-negative integer, got {value!r}")
+            metadata[key] = value
+
+    parsed = []
+    for ti, tech in enumerate(techniques):
+        if not isinstance(tech, dict):
+            raise PerfResultError(f"schema v2 perf.json: technique[{ti}] is not an object")
+        name = tech.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise PerfResultError(f"schema v2 perf.json: technique[{ti}] has no name")
+
+        pass_names = tech.get("pass_names")
+        passes_ms = tech.get("passes_ms")
+        if not isinstance(pass_names, list):
+            raise PerfResultError(f"technique {name!r}: 'pass_names' is not a list")
+        if not isinstance(passes_ms, list):
+            raise PerfResultError(f"technique {name!r}: 'passes_ms' is not a list")
+        if len(pass_names) != len(passes_ms):
+            raise PerfResultError(
+                f"technique {name!r}: {len(pass_names)} pass names but {len(passes_ms)} pass timing rows")
+
+        total_values = _ms_list(tech.get("total_ms"), f"technique {name!r} total_ms")
+        if not total_values:
+            raise PerfResultError(f"technique {name!r}: total_ms has no samples")
+        origins = None
+        if "origin_frames" in tech:
+            raw_origins = tech["origin_frames"]
+            if not isinstance(raw_origins, list):
+                raise PerfResultError(f"technique {name!r}: 'origin_frames' is not a list")
+            origins = []
+            for oi, origin in enumerate(raw_origins):
+                if isinstance(origin, bool) or not isinstance(origin, int) or origin < 0:
+                    raise PerfResultError(
+                        f"technique {name!r} origin_frames[{oi}]: expected a non-negative integer, got {origin!r}")
+                origins.append(origin)
+            if len(origins) != len(total_values):
+                raise PerfResultError(
+                    f"technique {name!r}: {len(origins)} origin_frames entries but "
+                    f"{len(total_values)} total_ms samples")
+
+        pass_arrays = []
+        # passes_ms is row-per-pass: passes_ms[pass_index][sample_index], aligned with pass_names.
+        for pi, row in enumerate(passes_ms):
+            values = _ms_list(row, f"technique {name!r} passes_ms[{pi}]")
+            if not values:
+                raise PerfResultError(f"technique {name!r} pass {pi}: passes_ms row has no samples")
+            if len(values) != len(total_values):
+                raise PerfResultError(
+                    f"technique {name!r} pass {pi}: {len(values)} samples vs {len(total_values)} "
+                    "total_ms samples (arrays must align)")
+            pass_arrays.append(values)
+        parsed.append((name, pass_names, total_values, pass_arrays, origins))
+
+    target_frames = metadata.get("target_frames")
+    recorded_frames = metadata.get("recorded_frames")
+    if target_frames is not None and target_frames > 0:
+        if recorded_frames is not None:
+            if recorded_frames < target_frames:
+                raise PerfResultError(
+                    f"incomplete v2 recording window: recorded_frames {recorded_frames} < "
+                    f"target_frames {target_frames}")
+            if recorded_frames > target_frames:
+                raise PerfResultError(
+                    f"invalid v2 recording window: recorded_frames {recorded_frames} > "
+                    f"target_frames {target_frames}")
+        for name, _, total_values, _, _ in parsed:
+            if len(total_values) < target_frames:
+                raise PerfResultError(
+                    f"incomplete v2 recording for technique {name!r}: {len(total_values)} samples < "
+                    f"target_frames {target_frames}")
+            if len(total_values) > target_frames:
+                raise PerfResultError(
+                    f"invalid v2 recording for technique {name!r}: {len(total_values)} samples > "
+                    f"target_frames {target_frames}")
+
+    has_origin_metadata = "origin_start" in metadata or "origin_end" in metadata
+    origin_union = set()
+    for name, _, _, _, origins in parsed:
+        if origins is None:
+            if has_origin_metadata:
+                raise PerfResultError(
+                    f"technique {name!r}: origin_frames missing while origin_start/origin_end are present")
+            continue
+        origin_union.update(origins)
+    if has_origin_metadata:
+        if not origin_union:
+            raise PerfResultError(
+                "v2 perf.json has origin_start/origin_end but no origin_frames to verify them against")
+        if "origin_start" in metadata and metadata["origin_start"] != min(origin_union):
+            raise PerfResultError(
+                f"origin_start {metadata['origin_start']} does not match min origin_frames {min(origin_union)}")
+        if "origin_end" in metadata and metadata["origin_end"] != max(origin_union):
+            raise PerfResultError(
+                f"origin_end {metadata['origin_end']} does not match max origin_frames {max(origin_union)}")
+    if recorded_frames is not None and origin_union:
+        if recorded_frames != len(origin_union):
+            raise PerfResultError(
+                f"recorded_frames {recorded_frames} does not match distinct origin_frames count "
+                f"{len(origin_union)}")
+
+    rows, drift, kinds = [], [], {}
+    totals = [name for name, *_ in parsed]
+    # Preserve unique technique names and deterministically suffix duplicate names from different effects.
+    used = set(totals)
+    seen = set()
+    total_labels = []
+    for name in totals:
+        if name not in seen:
+            seen.add(name)
+            total_labels.append(name)
+            continue
+        suffix = 2
+        while f"{name} #{suffix}" in used:
+            suffix += 1
+        label = f"{name} #{suffix}"
+        used.add(label)
+        total_labels.append(label)
+
+    declared = sum(len(pass_names) for _, pass_names, _, _, _ in parsed)
+    measured = sum(len(pass_arrays) for _, _, _, pass_arrays, _ in parsed)
+    for (name, pass_names, total_values, pass_arrays, _), total_label in zip(parsed, total_labels):
+        rows.append((total_label, _stats_from_sorted(sorted(total_values))))
+        kinds[total_label] = "total"
+        drift_value = _drift_from_values(total_values)
+        if drift_value is not None:
+            drift.append((total_label, drift_value))
+        for pi, (raw_name, values) in enumerate(zip(pass_names, pass_arrays)):
+            if isinstance(raw_name, str) and raw_name.strip():
+                pass_label = raw_name.strip()
+            else:
+                pass_label = f"pass_{pi}"
+            label = _unique_label(f"{total_label}{PASS_SEPARATOR}{pass_label}", used)
+            rows.append((label, _stats_from_sorted(sorted(values))))
+            kinds[label] = "pass"
+            drift_value = _drift_from_values(values)
+            if drift_value is not None:
+                drift.append((label, drift_value))
+    return ParsedPerf(2, rows, (declared, measured), drift, kinds)
+
+
+def ensure_expected_techniques(parsed, expected):
+    """A measured case must emit every requested technique (plus the link), not just whichever ones compiled."""
+    if parsed.schema != SCHEMA_VERSION or not expected:
+        return
+    totals = [name for name, kind in parsed.kinds.items() if kind == "total"]
+    missing = [
+        label for label in expected
+        if not any(name == label or name.startswith(label + " #") for name in totals)
+    ]
+    if missing:
+        raise PerfResultError(f"schema v2: expected technique(s) did not emit: {', '.join(missing)}")
+
+
+def parse_perf_result(result, labels=()):
+    """Parse either the current v1 passes_ms matrix or the v2 per-technique result."""
+    if not isinstance(result, dict):
+        raise PerfResultError(f"perf.json root is {type(result).__name__}, expected an object")
+    schema = result.get("schema")
+    if schema == SCHEMA_VERSION:
+        parsed = _parse_v2_result(result)
+        ensure_expected_techniques(parsed, list(labels))
+        return parsed
+    if schema in (None, 1):
+        return _parse_v1_result(result, list(labels))
+    raise PerfResultError(f"unsupported perf.json schema {schema!r}")
+
+
+def baseline_case_is_v2(entry):
+    """Per-case migration marker: only a dict with schema == 2 and a rows dict is v2."""
+    return (isinstance(entry, dict) and entry.get("schema") == BASELINE_SCHEMA_VERSION
+            and isinstance(entry.get("rows"), dict))
+
+
+def split_baseline_total(old, technique):
+    """Sum numeric v1 split-pass rows (`<technique>__<idx>_<pass>`) as the old technique total."""
+    prefix = f"{technique}__"
+    values = []
+    for key, value in old.items():
+        if (isinstance(key, str) and key.startswith(prefix)
+                and not isinstance(value, bool) and isinstance(value, (int, float))
+                and math.isfinite(value)):
+            values.append(value)
+    return sum(values) if values else None
+
+
+def load_baseline(path):
+    if not path.exists():
+        return {}
+    try:
+        baseline = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.exit(f"perf.py: cannot read baseline {path}: {exc}")
+    if not isinstance(baseline, dict):
+        sys.exit(f"perf.py: baseline {path} is not a JSON object")
+    return baseline
 
 
 def scene_target(scene):
@@ -244,7 +550,7 @@ def scene_target(scene):
 
 def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache, log_path, stage_all=False,
              scene=None, link=True):
-    """One measured run. Returns (rows, stderr) where rows is [(pass name, stats)]."""
+    """One measured run. Returns (rows, elapsed, log text, counts, drift, schema, row kinds)."""
     # `link` exists only for the T1 measurement: with the link absent the pupil is evaluated analytically instead of
     # fetched, which is the only way to price that fetch. It is not a shipping mode - every real run includes the link.
     techniques = [t for t in case["techniques"] if link or not t.startswith("HC_CameraLink@")]
@@ -311,50 +617,38 @@ def run_case(wine, pfx, case, width, height, warmup, frames, timeout, keep_cache
         detail = "\n".join(l for l in text.splitlines() if "bench_" in l or "vkd3d:" in l or "err:" in l)[-1500:]
         raise RuntimeError(f"no perf.json after {elapsed:.0f}s (wine exit {proc.returncode})\n{detail}")
 
-    result = json.loads(out_json.read_text())
-    declared = len(labels)
-    measured = len(result["passes_ms"][0]) if result["passes_ms"] else 0
-    rows = []
-    for i in range(measured):
-        column = sorted(f[i] for f in result["passes_ms"] if i < len(f))
-        rows.append((labels[i] if i < declared else f"interval_{i}", {
-            "min": column[0],
-            "median": column[len(column) // 2],
-            "p95": column[min(len(column) - 1, int(len(column) * 0.95))],
-        }))
-    # Drift: median of the first half of the recorded frames against the second half. A pass whose halves disagree is
-    # not stable yet - clock ramp, thermal, or a cold shader cache - whatever its median happens to say.
-    frames_recorded = result["passes_ms"]
-    half = len(frames_recorded) // 2
-    drift = []
-    for i in range(measured):
-        first  = sorted(f[i] for f in frames_recorded[:half] if i < len(f))
-        second = sorted(f[i] for f in frames_recorded[half:] if i < len(f))
-        if first and second:
-            a = first[len(first) // 2]
-            b = second[len(second) // 2]
-            drift.append((rows[i][0], ((b - a) / a * 100.0) if a > 1e-9 else 0.0))
-
-    return rows, elapsed, text, (declared, measured), drift
+    try:
+        result = json.loads(out_json.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PerfResultError(f"cannot parse {out_json}: {exc}") from exc
+    parsed = parse_perf_result(result, labels)
+    return parsed.rows, elapsed, text, parsed.counts, parsed.drift, parsed.schema, parsed.kinds
 
 
-def print_table(case, res, rows, elapsed, counts, drift=None):
+def print_table(case, res, rows, elapsed, counts, drift=None, kinds=None):
     declared, measured = counts
     print(f"\n{case}  {res[0]}x{res[1]}  ({elapsed:.1f}s wall)")
-    print(f"{'pass':<20}{'min':>9}{'median':>9}{'p95':>9}")
+    width = max(20, max((len(name) for name, _ in rows), default=0))
+    header = "pass" if kinds is None else "row"
+    print(f"{header:<{width}}{'min':>9}{'median':>9}{'p95':>9}")
     total = {"min": 0.0, "median": 0.0, "p95": 0.0}
     for name, values in rows:
-        print(f"{name:<20}{values['min']:>9.3f}{values['median']:>9.3f}{values['p95']:>9.3f}")
-        for key in total:
-            total[key] += values[key]
-    print(f"{'TOTAL':<20}{total['min']:>9.3f}{total['median']:>9.3f}{total['p95']:>9.3f}")
+        print(f"{name:<{width}}{values['min']:>9.3f}{values['median']:>9.3f}{values['p95']:>9.3f}")
+        # v2 rows include both technique totals and per-pass rows; summing everything would double-count passes.
+        if kinds is None or kinds.get(name) == "total":
+            for key in total:
+                total[key] += values[key]
+    print(f"{'TOTAL':<{width}}{total['min']:>9.3f}{total['median']:>9.3f}{total['p95']:>9.3f}")
     if drift:
         worst = max(drift, key=lambda kv: abs(kv[1]))
         mean = sum(abs(v) for _, v in drift) / len(drift)
         print(f"  drift first->second half: worst {worst[0]} {worst[1]:+.1f}%  (mean |drift| {mean:.1f}%)")
     if measured < declared:
-        print(f"  note: {declared} passes declared, {measured} submitted - a pass is disabled at runtime, "
-              "so later names may be shifted")
+        if kinds is None:
+            print(f"  note: {declared} passes declared, {measured} submitted - a pass is disabled at runtime, "
+                  "so later names may be shifted")
+        else:
+            print(f"  note: {declared} passes declared, {measured} measured across techniques")
     if not rows:
         print("  note: no passes measured")
 
@@ -454,7 +748,7 @@ def main(argv=None):
     # Per-scene baseline: a real player and the synthetic host are different measurements of the same effect, so
     # they must not share a row or one silently overwrites the other's numbers.
     baseline_file = BENCH / (f"baseline_{args.scene}.json" if args.scene else "baseline.json")
-    baseline = json.loads(baseline_file.read_text()) if baseline_file.exists() else {}
+    baseline = load_baseline(baseline_file)
     # Deep copy, not dict(...): a shallow copy shares the per-effect dict, so recording this run's medians would
     # overwrite the very baseline the comparison reads one line later - the check would then compare a measurement
     # against itself, delta 1.0 every time, and never fire. That is exactly how it failed silently before.
@@ -462,49 +756,105 @@ def main(argv=None):
     failures = []
     compared = 0
     skipped = []
+    v1_sanity_missing = []
+    sanity_failed = False
+    saw_v2 = False
 
     if args.check_baseline and not baseline:
         print(f"[perf] no baseline at {baseline_file} - nothing to compare against")
 
     for name, case in wanted.items():
         log_path = BENCH / f"bench_{args.effect}_{name}.log"
-        rows, elapsed, text, counts, drift = run_case(wine, pfx, case, width, height, args.warmup, frames,
-                                                      args.timeout, keep_cache=not args.stats, log_path=log_path,
-                                                      stage_all=args.all, scene=args.scene, link=not args.no_link)
-        print_table(name, (width, height), rows, elapsed, counts, drift)
+        try:
+            case_run = run_case(wine, pfx, case, width, height, args.warmup, frames,
+                                args.timeout, keep_cache=not args.stats, log_path=log_path,
+                                stage_all=args.all, scene=args.scene, link=not args.no_link)
+        except PerfResultError as exc:
+            print(f"[perf] ERROR: {args.effect}/{name}: {exc}", file=sys.stderr)
+            return 1
+        if len(case_run) == 5:  # keep the old five-value stub shape working
+            rows, elapsed, text, counts, drift = case_run
+            schema, kinds = 1, {}
+        else:
+            rows, elapsed, text, counts, drift, schema, kinds = case_run
+        saw_v2 = saw_v2 or schema == 2
+        print_table(name, (width, height), rows, elapsed, counts, drift, kinds if schema == 2 else None)
         if args.stats:
             print_aco_stats(text)
 
         if args.check_baseline:
-            if name not in baseline.get(args.effect, {}):
+            effect_cases = baseline.get(args.effect, {})
+            case_entry = effect_cases.get(name) if isinstance(effect_cases, dict) else None
+            case_is_v2_baseline = baseline_case_is_v2(case_entry)
+            effect_total_compared = False
+            if not isinstance(effect_cases, dict) or name not in effect_cases:
                 skipped.append(f"{name}: no baseline row for effect {args.effect!r}")
+            elif not isinstance(case_entry, dict):
+                skipped.append(f"{name}: baseline row for effect {args.effect!r} is not a mapping")
             else:
-                old = baseline[args.effect][name]
+                old = case_entry["rows"] if case_is_v2_baseline else case_entry
                 for pass_name, values in rows:
-                    if pass_name not in old:
-                        skipped.append(f"{name}/{pass_name}: no baseline row for this pass")
+                    row_kind = (kinds or {}).get(pass_name, "v1")
+                    v1_sanity_case = schema == 2 and not case_is_v2_baseline
+                    if v1_sanity_case and row_kind != "total":
+                        skipped.append(f"{name}/{pass_name}: skipped - pass rows are not compared against a "
+                                       "v1 baseline (technique totals only)")
                         continue
-                    if old[pass_name] <= 0.03:
-                        skipped.append(f"{name}/{pass_name}: baseline {old[pass_name]:.3f} ms is inside the "
+                    if pass_name in old:
+                        old_ms = old[pass_name]
+                    elif v1_sanity_case and row_kind == "total":
+                        old_ms = split_baseline_total(old, pass_name)
+                        if old_ms is None:
+                            skipped.append(f"{name}/{pass_name}: no technique-total row in the v1 baseline")
+                            continue
+                    else:
+                        if v1_sanity_case:
+                            skipped.append(f"{name}/{pass_name}: no technique-total row in the v1 baseline")
+                        else:
+                            skipped.append(f"{name}/{pass_name}: no baseline row for this "
+                                           f"{'row' if schema == 2 else 'pass'}")
+                        continue
+                    if (isinstance(old_ms, bool) or not isinstance(old_ms, (int, float))
+                            or not math.isfinite(old_ms)):
+                        skipped.append(f"{name}/{pass_name}: baseline value {old_ms!r} is not a number")
+                        continue
+                    if v1_sanity_case and pass_name == args.effect:
+                        # The row exists, so this total was checked even if it falls inside the noise floor.
+                        effect_total_compared = True
+                    if old_ms <= 0.03:
+                        skipped.append(f"{name}/{pass_name}: baseline {old_ms:.3f} ms is inside the "
                                        f"timer noise floor")
                         continue
                     compared += 1
-                    delta = values["median"] / old[pass_name]
+                    delta = values["median"] / old_ms
                     if delta > 1.08:
-                        failures.append(f"{name}/{pass_name}: {old[pass_name]:.3f} -> {values['median']:.3f} ms "
+                        failures.append(f"{name}/{pass_name}: {old_ms:.3f} -> {values['median']:.3f} ms "
                                         f"({(delta - 1) * 100:.0f}%)")
+            if schema == 2 and not case_is_v2_baseline and not effect_total_compared:
+                v1_sanity_missing.append(name)
 
         # Recorded after the comparison, so the order cannot bring the aliasing bug back if the copy is ever undone.
-        new_baseline.setdefault(args.effect, {})[name] = {p: v["median"] for p, v in rows}
+        case_rows = {p: v["median"] for p, v in rows}
+        if schema == 2:
+            new_baseline.setdefault(args.effect, {})[name] = {
+                "schema": BASELINE_SCHEMA_VERSION, "rows": case_rows}
+        else:
+            new_baseline.setdefault(args.effect, {})[name] = case_rows
 
     if args.save_baseline:
+        new_baseline.pop("schema", None)
         baseline_file.write_text(json.dumps(new_baseline, indent=2, sort_keys=True))
         print(f"\n[perf] baseline saved to {baseline_file}")
 
     if args.check_baseline:
-        print(f"\n[perf] baseline: {compared} pass(es) compared")
+        unit = "row(s)" if saw_v2 else "pass(es)"
+        print(f"\n[perf] baseline: {compared} {unit} compared")
         for line in skipped:
             print("  skipped: " + line)
+        if v1_sanity_missing:
+            print(f"[perf] v1 baseline sanity check did not compare the measured effect total "
+                  f"{args.effect!r} for case(s): {', '.join(v1_sanity_missing)}")
+            sanity_failed = True
         if compared == 0:
             # A gate that compares nothing and exits 0 is worse than no gate: it says "no regression" about a run it
             # never looked at. The skip lines above say which key or case drifted, which is the whole diagnosis.
@@ -515,6 +865,8 @@ def main(argv=None):
         print("\n[perf] REGRESSIONS")
         for line in failures:
             print("  " + line)
+        return 1
+    if sanity_failed:
         return 1
     return 0
 

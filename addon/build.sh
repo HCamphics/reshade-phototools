@@ -10,15 +10,28 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-REF="${RESHADE_REF:-v6.8.0}"
-# The Dear ImGui revision ReShade $REF pins in deps/imgui. The add-on only needs the headers - ReShade
-# supplies the implementation through its function table - but they have to match, or the overlay ABI breaks.
-IMGUI_SHA="${IMGUI_SHA:-3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c}"
+# The ReShade 6.9.0 pair: API 21, and the Dear ImGui 1.93.1 headers that build pins. This is not cosmetic.
+# An API-20 build still registers on a 6.9 runtime, but it is served ReShade's *compatibility* ImGui table rather
+# than the one the runtime uses, and the mismatch is silent: ordinary widgets work, while the cursor accessors
+# return nothing and the screen-position call takes the game down. That is exactly what this add-on did.
+REF="${RESHADE_REF:-dc744a0c73d8a0b98e99e88199b9b341f0830833}"
+IMGUI_SHA="${IMGUI_SHA:-}"
 DEPS="$ROOT/deps"
 CXX="${CXX:-clang++}"
 
+# The reshade-addon skill vendors the exact pair offline. Preferred over the network: a pinned fetch is only as
+# reproducible as the day it runs, and this pair is the difference between a working overlay and a crashing one.
+SKILL_REF="${RESHADE_SKILL:-$HOME/.dsh/skills/reshade-addon/references}"
+
 fetch_reshade() {
     if [ -f "$DEPS/include/reshade.hpp" ]; then
+        return
+    fi
+
+    if [ -f "$SKILL_REF/reshade-sdk/reshade.hpp" ]; then
+        echo "using the skill's vendored 6.9.0 headers ($SKILL_REF)"
+        mkdir -p "$DEPS"
+        cp -r "$SKILL_REF/reshade-sdk" "$DEPS/include"
         return
     fi
 
@@ -42,6 +55,21 @@ fetch_reshade() {
 
 fetch_imgui() {
     if [ -f "$DEPS/imgui/imgui.h" ]; then
+        return
+    fi
+
+    if [ -z "$IMGUI_SHA" ]; then
+        echo "no ImGui headers: neither $DEPS/imgui nor $SKILL_REF/imgui exists." >&2
+        echo "Point RESHADE_SKILL at the reshade-addon skill's references/, or set IMGUI_SHA to the FULL" >&2
+        echo "40-character commit ReShade pins (a short sha does not resolve over raw.githubusercontent)." >&2
+        exit 1
+    fi
+
+    if [ -f "$SKILL_REF/imgui/imgui.h" ]; then
+        echo "using the skill's vendored ImGui 1.93.1 headers"
+        mkdir -p "$DEPS/imgui"
+        cp "$SKILL_REF/imgui/imgui.h" "$SKILL_REF/imgui/imgui_internal.h" "$SKILL_REF/imgui/imconfig.h" \
+           "$DEPS/imgui/"
         return
     fi
 
@@ -87,11 +115,16 @@ case "$CXX" in
     *clang*) CXXFLAGS+=(--target=x86_64-w64-mingw32 -fms-extensions) ;;
 esac
 
+# --export-all-symbols is not decoration. With AddonInit/AddonUninit exported, this ld drops the
+# __declspec(dllexport) data exports out of .drectve ("corrupt .drectve at end of def file") and NAME and
+# DESCRIPTION vanish from the export table - the add-on then loads with no name at all. Exporting everything
+# keeps them, and the extra C++ symbols are harmless: ReShade looks up four names and ignores the rest.
+# addon_check.py asserts the registered name, so this cannot regress unseen.
 set -x
 "$CXX" "${CXXFLAGS[@]}" \
     -isystem "$DEPS/include" -isystem "$DEPS/imgui" -I "$DEPS/shim" \
     "$ROOT/src/main.cpp" \
-    -Wl,--exclude-libs,ALL -o "$ROOT/build/HCPhototoolsHelper.dll"
+    -Wl,--exclude-libs,ALL -Wl,--export-all-symbols -o "$ROOT/build/HCPhototoolsHelper.dll"
 
 set +x
 echo
