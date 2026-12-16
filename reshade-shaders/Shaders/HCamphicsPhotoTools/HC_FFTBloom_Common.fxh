@@ -130,6 +130,11 @@
 #define RCP_BAKE_SIZE    (1.0 / BAKE_SIZE)
 #define INV_SQRT_BAKE    rsqrt((float)BAKE_SIZE)
 
+// UV centers of the FFT and bake grids, in their own texel spaces. Keeping these named keeps a grid UV
+// from being mistaken for a bake UV (the two differ by half a texel at the same N).
+#define CENTER_GRID      (float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE))
+#define CENTER_BAKE      (float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE))
+
 // Widen the procedural PSF by shrinking the pupil in the bake grid, not by zooming its frequency
 // spectrum: frequency zoom samples only the centre of the spectrum, which truncates high frequencies
 // and erases the blade diffraction rays. A smaller pupil gives a wider native Airy core and keeps the
@@ -159,10 +164,14 @@
 #endif
 
 // The per-frame spectra carry no kernel detail and are re-read four times a frame, so they are half
-// float by default: half the bandwidth on the passes that dominate the cost. The kernel and bake
-// textures keep full precision for the narrow diffraction rays and the low-level aperture detail.
+// float by default: half the bandwidth on the passes that dominate the cost. HDR/scRGB buffers can
+// drive the DC bin past FP16 max at FFT_SIZE 1024, so those tiers use full precision by default.
 #ifndef IMAGE_16F
-    #define IMAGE_16F 1
+    #if BUFFER_COLOR_SPACE >= 2
+        #define IMAGE_16F 0
+    #else
+        #define IMAGE_16F 1
+    #endif
 #endif
 
 #if IMAGE_16F
@@ -253,8 +262,8 @@ uniform float Threshold <
     ui_type = "drag"; ui_min = -1.0; ui_max = 5.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Threshold";
-    ui_tooltip = "How bright a pixel must be to glow. -1 disables the threshold, so the whole frame glows; Scatter then becomes the exact physical mix. Raise it to keep the glow on lights.";
-> = 0.85;
+    ui_tooltip = "Brightness cutoff in linear light on the tonemapped frame; -1 lets the whole frame glow. Lower it for SDR scenes, or raise Highlight Boost only for clipped lamps.";
+> = 0.5;
 
 uniform float SoftKnee <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -282,7 +291,7 @@ uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Highlight Boost";
-    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Invents light.";
+    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Useful only on clipped lamps; invents light.";
 > = 0.0;
 
 // Veiling glare: light scattering between the lens surfaces. It is a far wider and heavier-tailed blur than
@@ -350,7 +359,7 @@ uniform float ApertureCatEyeAngle <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0;
     ui_category = "Kernel";
     ui_label = "Cat Eye Angle";
-    ui_tooltip = "Which way the cat-eye shape points. One shape serves the whole frame, so it cannot follow the frame angle.";
+    ui_tooltip = "Which way the cat-eye shape points, in degrees. One shape serves the whole frame, so it cannot follow the frame angle.";
 > = 0.0;
 
 uniform float ApertureDispersion <
@@ -364,7 +373,7 @@ uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Kernel";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. Starts at a low floor wide open and reaches full by f/16; raise for more ray detail.";
+    ui_tooltip = "Artistic. Lifts the diffraction rays out of the black. Starts at a low floor wide open and reaches full by f/16; raise for more ray detail.";
 > = 2.0;
 
 #endif
@@ -391,7 +400,7 @@ uniform float KernelDehaze <
 #if KERNEL_MODE == 1
     #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0Bake Spectrum\0"
 #else
-    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0"
+    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Kernel + Core\0Spectrum Magnitude\0Quadrants\0"
 #endif
 
 uniform int DebugView <
@@ -400,7 +409,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
+#if KERNEL_MODE == 1
     ui_tooltip = "Pupil + Kernel shows the glow shape; the other views show the bloom, its input, the spectrum and the bake. Leave at Final Composite.";
+#else
+    ui_tooltip = "Kernel + Core shows the DDS glow shape; the other views show the bloom, its input, the spectrum and the quadrants. Leave at Final Composite.";
+#endif
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -841,7 +854,7 @@ float3 SampleKernel(float2 gridUV)
     // The kernel array origin is integer texel FFT_SIZE/2 (the inverse applies the matching (-1)^(k+row)
     // shift), whose UV is centerGrid. Transform offsets from that origin so rotation and scale keep the
     // peak at FFT_SIZE/2 instead of moving it a grid texel off pivot 0.5.
-    float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE);
+    float2 centerGrid = CENTER_GRID;
     float2 d = gridUV - centerGrid;
 
     float ang = radians(-KernelRotation);
@@ -863,9 +876,16 @@ float3 SampleKernel(float2 gridUV)
 #if KERNEL_MODE == 1
     // BakePSF centers the PSF on aperture texel BAKE_SIZE/2, whose center is at (o + 0.5) / BAKE_SIZE.
     // With d measured from centerGrid, aperture UV = peak center + d.
-    float2 kuv = frac(0.5 + 0.5 * RCP_BAKE_SIZE + d);
-    float3 k = tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb;
-    return DehazeKernel(max(k, 0.0)) * window;
+    float2 kuv = frac(CENTER_BAKE + d);
+    float3 k = max(tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb, 0.0);
+    if (KernelDehaze <= 0.0)
+        return k * window;
+    // DehazeKernel works in [0,1]; keep its Levels curve from clipping the unnormalized PSF core.
+    // Scaling back after the curve leaves the kernel energy normalization unchanged.
+    float2 peakUv = CENTER_BAKE;
+    float3 peakRgb = max(tex2Dlod(sApertureKernelPoint, float4(peakUv, 0.0, 0.0)).rgb, 0.0);
+    float  peak = max(max(peakRgb.r, peakRgb.g), peakRgb.b);
+    return DehazeKernel(k / max(peak, 1e-6)) * peak * window;
 #else
     float2 kuv = frac(centerGrid + d);
     float3 k;
@@ -1487,7 +1507,7 @@ void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
 
     // Grid UV 0.5 is halfway between the two centre samples; the inverse-shift origin is the integer
     // texel at FFT_SIZE/2, whose centre is 0.5 + 0.5/FFT_SIZE.
-    float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE);
+    float2 centerGrid = CENTER_GRID;
     float3 centre = SampleKernel(centerGrid);
     float  peak   = max(max(centre.r, centre.g), max(centre.b, 1e-8));
 
@@ -1902,11 +1922,11 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 #if KERNEL_MODE == 1
         if (right)
         {
-            float2 centerK = float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE);
-            float3 ks = tex2Dlod(sApertureKernelPoint, float4(k + (centerK - 0.5), 0.0, 0.0)).rgb;
-            float3 kc = tex2Dlod(sApertureKernelPoint, float4(centerK, 0.0, 0.0)).rgb;
+            float2 viewUv = CENTER_GRID + (k - 0.5) * 0.5;
+            float3 ks = SampleKernel(viewUv);
+            float3 kc = SampleKernel(CENTER_GRID);
             float  kp = max(max(kc.r, max(kc.g, kc.b)), 1e-12);
-            v = DehazeKernel(saturate(ks / kp));
+            v = saturate(ks / kp);
         }
         else
         {
@@ -1922,12 +1942,12 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         }
 #else
         // A DDS kernel has no pupil: full PSF on the left, its core at 2x on the right.
-        float2 kk = right ? (0.5 + (k - 0.5) * 0.5) : k;
+        float2 kk = CENTER_GRID + (k - 0.5) * (right ? 0.5 : 1.0);
         float  kp = max(tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a, 1e-12);
         v = saturate(max(SampleKernel(kk), 0.0) / kp);
 #endif
 
-        outc = pow(saturate(v), 1.0 / 2.2) * inside;
+        outc = saturate(v) * inside;
         if (abs(uv.x - 0.5) * BUFFER_WIDTH < 1.5)
             outc = float3(0.08, 0.08, 0.08);
     }
@@ -1969,18 +1989,11 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 
         if (q5.x < 1.0 && q5.y < 1.0)
         {
-#if KERNEL_MODE == 1
-
-            float2 centerK = float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE);
-            float2 kuv5 = centerK + (l - 0.5) * 0.5;
-            float3 ks5  = tex2Dlod(sApertureKernelPoint, float4(kuv5, 0.0, 0.0)).rgb;
-            float3 kc5  = tex2Dlod(sApertureKernelPoint, float4(centerK, 0.0, 0.0)).rgb;
+            float2 kuv5 = CENTER_GRID + (l - 0.5) * 0.5;
+            float3 ks5  = SampleKernel(kuv5);
+            float3 kc5  = SampleKernel(CENTER_GRID);
             float  kp5  = max(max(kc5.r, max(kc5.g, kc5.b)), 1e-12);
-            float3 kv5  = DehazeKernel(saturate(ks5 / kp5));
-            outc = pow(saturate(kv5), 1.0 / 2.2);
-#else
-            outc = pow(saturate(max(SampleKernel(l), 0.0)), 1.0 / 2.2);
-#endif
+            outc = saturate(ks5 / kp5);
         }
         else if (q5.x >= 1.0 && q5.y < 1.0)
             outc = max(BloomAt(l), 0.0);

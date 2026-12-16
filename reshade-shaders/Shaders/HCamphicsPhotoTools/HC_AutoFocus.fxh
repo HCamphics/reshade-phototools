@@ -40,28 +40,28 @@ uniform float2 AutoFocusCenter <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Center";
-    ui_tooltip = "Where Auto Focus measures: (0, 0) is the center and (-1, -1) the top left; values run -1 to 1.";
+    ui_tooltip = "Where Auto Focus measures, in Auto mode only: (0, 0) is the center and (-1, -1) the top left; values run -1 to 1.";
 > = float2(0.0, 0.0);
 
 uniform float AutoFocusRadius <
     ui_type = "drag"; ui_min = 0.05; ui_max = 0.5; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Radius";
-    ui_tooltip = "Auto Focus window half-height as a fraction of the frame; bigger is steadier.";
+    ui_tooltip = "Auto Focus window half-height as a fraction of the frame; bigger is steadier. Auto mode only.";
 > = 0.12;
 
 uniform float AutoFocusSpeed <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Speed";
-    ui_tooltip = "How fast Auto Focus follows a subject; 0 freezes it.";
+    ui_tooltip = "How fast Auto Focus follows a subject; 0 freezes it. Auto mode only.";
 > = 0.35;
 
 uniform float AutoFocusIgnoreNear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 10.0; ui_step = 0.01;
     ui_category = "Depth of Field";
     ui_label = "Auto Focus Near Limit";
-    ui_tooltip = "Auto Focus ignores measurements closer than this, in meters by default, so a held weapon cannot pull focus.";
+    ui_tooltip = "Auto Focus ignores measurements closer than this, in meters by default, so a held weapon cannot pull focus. Auto mode only.";
 > = 0.6;
 
 // Focus state, one texel each. Two of them so the autofocus pass can read last frame's plane and write this

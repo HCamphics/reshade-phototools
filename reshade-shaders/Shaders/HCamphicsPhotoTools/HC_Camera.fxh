@@ -84,6 +84,42 @@ sampler sHC_CameraState
 
 uniform uint HC_FRAMECOUNT < source = "framecount"; >;
 
+// DoF's hand-off to HC_ChromaticAberration: x focus plane (m), y 0 when DoF drives blur, negative when not
+// driving blur (LoCA is owned by HC_ChromaticAberration), z Petzval curvature, w masked frame stamp. The x > 0 test keeps an unwritten texel from
+// reading as frame 0's state; the stamp reverts to standalone CA when HC_DoF is off or removed.
+texture HC_DoFState { Width = 1; Height = 1; Format = RGBA32F; };
+
+sampler sHC_DoFState
+{
+    Texture   = HC_DoFState;
+    AddressU  = CLAMP;
+    AddressV  = CLAMP;
+    MagFilter = POINT;
+    MinFilter = POINT;
+    MipFilter = POINT;
+};
+
+#define HC_DOF_STAMP_MASK 0xFFFFu
+
+float4 HCDoFStateFetch()
+{
+    return tex2Dfetch(sHC_DoFState, int2(0, 0));
+}
+
+bool HCDoFStateLive(float4 s)
+{
+    if (s.x <= 0.0)
+        return false;
+    const uint stamp = (uint)max(s.w, 0.0);
+    const uint age   = (HC_FRAMECOUNT - stamp) & HC_DOF_STAMP_MASK;
+    return age <= 1u;
+}
+
+bool HCDoFStateActive(float4 s)
+{
+    return HCDoFStateLive(s) && s.y >= 0.0;
+}
+
 texture HC_SensorBody { Width = 1; Height = 1; Format = RG32F; };
 
 sampler sHC_SensorBody

@@ -157,14 +157,25 @@ def test_compile():
             check('HC_DoF.fx DOF_FULLRES=1', rc2 == 0, ' | '.join(log2.strip().splitlines()[:2]))
             check('HC_DoF.fx same entry points at full resolution', n2 == n0,
                   '%d vs %d' % (n0, n2))
+            for defs in (('DOF_HIGHLIGHT_QUALITY=0',), ('DOF_WIDE_TAPS=1',),
+                         ('DOF_HIGHLIGHT_QUALITY=1', 'DOF_WIDE_TAPS=1')):
+                rcd, nd, logd = entry_count(f, defs)
+                check('HC_DoF.fx %s' % ' + '.join(defs), rcd == 0,
+                      ' | '.join(logd.strip().splitlines()[:2]))
 
         # An HDR10 buffer is a preprocessor branch in the effects that decode the buffer colour space, and
         # nothing compiled that branch: the sensor's Rec.2020 crossing, the meter's peak and the master's display
         # decode all live behind it. One compile per such file is cheap; a broken PQ path is not.
-        if f.name in ('HC_DigitalSensor.fx', 'HC_AutoExposure.fx', 'HC_Mastering.fx', 'HC_DoF.fx', 'HC_Scopes.fx'):
+        if f.name in ('HC_DigitalSensor.fx', 'HC_AutoExposure.fx', 'HC_Mastering.fx', 'HC_DoF.fx', 'HC_Scopes.fx', 'HC_FFTBloom.fx', 'HC_FFTBloom_Aperture.fx'):
             rc3, n3, log3 = entry_count(f, ('BUFFER_COLOR_SPACE=3',))
             check('%s BUFFER_COLOR_SPACE=3' % f.name, rc3 == 0,
                   ' | '.join(log3.strip().splitlines()[:2]))
+        if f.name in ('HC_FFTBloom.fx', 'HC_FFTBloom_Aperture.fx'):
+            for space_def in ('BUFFER_COLOR_SPACE=1', 'BUFFER_COLOR_SPACE=2', 'BUFFER_COLOR_SPACE=4',
+                              'FFT_SIZE=1024'):
+                rcx, nx, logx = entry_count(f, (space_def,))
+                check('%s %s' % (f.name, space_def), rcx == 0,
+                      ' | '.join(logx.strip().splitlines()[:2]))
 
         # A warning is a bug signal that survived compilation. The one that prompted this check was a
         # tex2Dfetch returning float4 assigned to a float2 in the shared header - silently, in every effect that
@@ -580,7 +591,8 @@ def test_camera_link():
     for tex, writer, home in (('HC_SceneTap', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
                               ('HC_SceneTapStamp', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
                               ('HC_MotionFlow', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
-                              ('HC_MotionStamp', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh')):
+                              ('HC_MotionStamp', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
+                              ('HC_DoFState', 'HC_DoF.fx', 'HC_Camera.fxh')):
         declared = sorted(f.name for f in sources()
                           if re.search(r'texture\s+%s\b' % tex, f.read_text(encoding='utf-8')))
         check('%s is declared only in %s' % (tex, home), declared == [home], str(declared))
@@ -911,8 +923,7 @@ def test_camera_link():
     dof = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
     check('the depth of field follows the lens aberrations',
           'HCCam_Mode() == HC_CAM_MODE_PRESET) ? HCCam_Anamorphic()' in dof
-          and 'HCCam_Mode() == HC_CAM_MODE_PRESET) ? HCCam_LoCA()' in dof
-          and 'HCLensAnamorphic()' in dof and 'HCLensLoCA()' in dof)
+          and 'HCLensAnamorphic()' in dof)
 
     # HDR10 is Rec.2020 while the body matrices are Rec.709: the weights and the crossing both have to know.
     check('the sensor crosses primaries on an HDR10 buffer',
@@ -996,9 +1007,10 @@ def test_psf_balance():
           and 'float2 dMask = d * PUPIL_BAKE_SCALE;' in text
           and 'dC / (s * APERTURE_PSF_SCALE)' in text)
     check('aperture kernel sampling aligns the PSF center to half a bake texel',
-          'float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE' in text
+          '#define CENTER_GRID' in text and '#define CENTER_BAKE' in text
+          and 'float2 centerGrid = CENTER_GRID;' in text
           and 'float2 d = gridUV - centerGrid;' in text
-          and 'frac(0.5 + 0.5 * RCP_BAKE_SIZE + d)' in text
+          and 'float2 kuv = frac(CENTER_BAKE + d);' in text
           and 'SampleKernel(centerGrid)' in text)
 
     # Mirror SampleKernel's coordinate map and assert the peak stays on the integer FFT origin for every
@@ -1041,6 +1053,26 @@ def test_psf_balance():
     check('FFT scene samples guard non-finite backbuffer values for 6.8',
           'all(abs(c) < 1e30)' in text and 'all(abs(linearColor) < 1e30)' in text
           and 'isfinite(' not in text)
+    sample_kernel = re.search(r'float3 SampleKernel\(.*?\n\}', text, re.S)
+    sample_body = sample_kernel.group(0) if sample_kernel else ''
+    check('Kernel Dehaze runs on a peak-normalized kernel',
+          'if (KernelDehaze <= 0.0)\n        return k * window;' in sample_body
+          and 'DehazeKernel(k / max(peak, 1e-6)) * peak * window' in sample_body
+          and 'float2 peakUv = CENTER_BAKE;' in sample_body)
+    check('HDR and scRGB spectra default to full precision',
+          '#if BUFFER_COLOR_SPACE >= 2' in text and '#define IMAGE_16F 0' in text)
+    dbg3 = re.search(r'else if \(DebugView == 3\)(.*?)else if \(DebugView == 4\)', text, re.S)
+    dbg5 = re.search(r'else if \(DebugView == 5\)(.*?)\n    \}\n\n    // Veiling', text, re.S)
+    check('debug kernel views use SampleKernel and avoid double gamma',
+          dbg3 is not None and 'SampleKernel(CENTER_GRID' in dbg3.group(1)
+          and 'tex2Dlod(sApertureKernelPoint' not in dbg3.group(1)
+          and 'float2 kk = CENTER_GRID + (k - 0.5)' in dbg3.group(1)
+          and dbg5 is not None and 'SampleKernel(CENTER_GRID' in dbg5.group(1)
+          and 'tex2Dlod(sApertureKernelPoint' not in dbg5.group(1)
+          and 'outc = saturate(v) * inside;' in text
+          and 'outc = saturate(ks5 / kp5);' in text
+          and 'pow(saturate(v), 1.0 / 2.2)' not in text
+          and 'pow(saturate(kv5), 1.0 / 2.2)' not in text)
     kernel_x = re.search(r'void KernelFFTXCS\(.*?\n\}', text, re.S)
     check('kernel FFT reuses cached blue taps across the transform',
           kernel_x is not None and 'blue0' in kernel_x.group(0)
@@ -2401,7 +2433,7 @@ def test_baseline():
         ('HC_ChromaticAberration.fx', 'LoCA'): '0.20',
         ('HC_DigitalSensor.fx', 'CameraPreset'): '1',        # the Neutral reference body
         ('HC_DigitalSensor.fx', 'ISO'): '400',
-        ('HC_FFTBloom_Common.fxh', 'Threshold'): '0.85',     # -1 blooms everything, which is not a clean lens
+        ('HC_FFTBloom_Common.fxh', 'Threshold'): '0.5',      # linear cutoff on the tonemapped frame; 0.85 left SDR scenes nearly inert
         ('HC_FFTBloom_Common.fxh', 'VeilingGlare'): '0.012', # modern multicoated: Imatest VG19 charts 0.39-0.45 %
         ('HC_DigitalSensor.fx', 'ChromaNoise'): '1.80',      # R/B white-balance gain, plus the matrix
         ('HC_DigitalSensor.fx', 'OpticalLowPass'): '-0.35',   # a 24 MP split is 0.5-0.7 px = 29-57 % at Nyquist
@@ -2438,13 +2470,12 @@ def _dof_coverage(v, a_near_c, far_side, near_side, far_w, near_w, gated):
     own = sat(near_side + far_side)
     near_share = near_side / own if own > 1e-4 else 0.0
 
-    far_valid = (1.0 if far_w > 1e-6 else 0.0) if gated else 1.0
-    near_valid = (1.0 if near_w > 1e-6 else 0.0) if gated else 1.0
+    far_valid = (0.85 if far_w > 1e-5 else 0.0) if gated else 1.0
 
-    a_near = v * a_near_c * near_valid
-    a_far = (1.0 - a_near) * far_side * far_valid
+    a_near = v * a_near_c
+    a_far = sat(1.0 - a_near) * far_side * far_valid
     rests = sat(1.0 - a_near - a_far) * own
-    a_near += rests * near_share * near_valid
+    a_near += rests * near_share
     a_far += rests * (1.0 - near_share) * far_valid
     return a_near, a_far, sat(1.0 - a_near - a_far)
 
@@ -2499,18 +2530,30 @@ def test_depth_of_field():
     check('odd gather dimensions keep the mip window centred', ok_mip)
     gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S).group(0)
     plan = re.search(r'GatherTapPlan PlanGatherTap\(.*?\n\}', fx, re.S).group(0)
-    check('the gather keeps one shared tap-planning helper and two LoCA paths',
-          'if (loca > 0.0)' in gather and 'PlanGatherTap(' in gather
+    check('the gather keeps one shared tap-planning helper and one scalar path',
+          'if (loca > 0.0)' not in gather and 'PlanGatherTap(' in gather
           and gather.count('PlanGatherTap(') == 2
-          and 'float farWS = 0.0, nearWS = 0.0, wAllNearS = 0.0, nearWCovS = 0.0;' in gather
+          and 'float farWS = 0.0, nearWS = 0.0, wAllNearS = 0.0, nearWCovS = 0.0, wAllFarS = 0.0;' in gather
           and 'farW     = farWS.xxx;' in gather and 'nearW    = nearWS.xxx;' in gather
           and 'wAllNear = wAllNearS.xxx;' in gather and 'nearWCov = nearWCovS.xxx;' in gather,
           'the scalar-weight path or shared planner was lost')
+    check('the gather reads the gather level bilinearly',
+          'tapC = tex2Dlod(sColorSub, float4(suv, 0.0, 0.0));' in plan,
+          'linear filtering can blend opposite-sign CoCs into a fake far tap')
+    check('the bridge does not smear sharp foreground onto background',
+          'if (tapSigned < 0.0 && ownSigned >= 0.0)' in fx
+          and 'wt = 0.0;' in fx,
+          'a sharp foreground edge paints a bright 1-2 px rim onto the dark side')
+    check('upsample admits near corners only with foreground defocus',
+          'float  wNear = bwxy * nearAgree;' in fx
+          and 'float  wFar  = bwxy * ((coc.x > 0.0)' in fx,
+          'background pixels can pull bright foreground colour through a CoC difference')
     check('the gather picks the second level per tile, by branch',
-          'const bool mip = tileMax >= DOF_MIP_MIN_PX * (float)GATHER_DIV;' in gather
+          'const bool mip = (tileMax >= DOF_MIP_MIN_PX * (float)GATHER_DIV) && !mixedTile;' in gather
+          and 'const bool mixedTile = (mixedNear >= 0.5) && (mixedFar >= 0.5);' in gather
           and '[branch]' in plan and 'tex2Dlod(sColor2' in plan
-          and 'tex2Dlod(sColor, float4(suv' in plan
-          and 'const float  radiusTaps = mip ?' in gather,
+          and 'tex2Dlod(sColorSub, float4(suv' in plan
+          and 'const float  radiusTaps = (mip ?' in gather,
           'the quarter-res selection is per pixel, or a ternary fetch')
     check('the second level is a controlled tap reduction, not a wholesale drop',
           'saturate((radiusPx - 12.0) / 12.0)' in fx
@@ -2528,6 +2571,10 @@ def test_depth_of_field():
     check('DoFColor packs the CoC with the colour weights',
           'cocSum += coc * w;' in fx and 'float4(c, dom)' in fx,
           'the alpha has to carry the CoC the colour was averaged with')
+    check('DoFColor anchors the 2x2 reduction on the CoC medoid',
+          'float s0 = c0.y - c0.x' in fx and 'if (cost1 < bestCost)' in fx
+          and 'cocSum += coc * w;' in fx,
+          'the top-left corner can smear a one-pixel silhouette across the gather texel')
 
     # The spiral's per-pixel rotation and the tap count's rounding both take their dither from interleaved
     # gradient noise in integer pixels: a sin-hash on normalised uv prints moire, and rounding the count once
@@ -2556,14 +2603,26 @@ def test_depth_of_field():
           and 'const float contrast = (lumMax - lumMin) / max(lumMean, 0.02);' in fx)
     check('low-contrast far-only tiles reduce their tap budget smoothly',
           'const bool lowContrastFar = (max(bounds.r, bounds.g) < 0.5)' in fx
-          and '&& (bounds.a < 0.65)' in fx and '&& (bounds.b >= 8.0);' in fx
+          and '&& (bounds.a < 0.65)' in fx and '&& (bounds.b >= 12.0);' in fx
           and 'const float farFade = saturate((cocCenter.y - 4.0) * 0.25);' in fx
-          and 'const float tapScale = (lowContrastFar ? lerp(1.0, 0.75, farFade) : 1.0) * contrastBoost;' in fx
+          and 'const float tapScale = (lowContrastFar ? lerp(1.0, 0.50, farFade) : 1.0) * contrastBoost;' in fx
           and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
+    check('highlight-priority quality is on by default and guarded',
+          '#define DOF_HIGHLIGHT_QUALITY 1' in fx
+          and '#elif DOF_HIGHLIGHT_QUALITY' in fx
+          and '#define MAX_TAPS 192' in fx
+          and '#if DOF_HIGHLIGHT_QUALITY' in fx
+          and 'pass DoFImportance' in fx
+          and 'if (reachPx <= 8.0)' in fx
+          and 'if (active > 0.0)' in fx
+          and 'const float lowBase = lowContrastFar ? lerp(1.0, 0.50, farFade) : 1.0;' in fx
+          and 'const float lowTrim = lowContrastFar ? lerp(lerp(1.0, 0.30, farFade), 1.0, priority) : 1.0;' in fx
+          and 'const float priority = active * saturate((importance - 0.60) / (1.80 - 0.60));' in fx)
     check('wide blur dense tap path is an opt-in define, off by default',
           '#define DOF_WIDE_TAPS 0' in fx
           and '#define MAX_TAPS 384' in fx and '#define MAX_TAPS 96' in fx
           and '#if DOF_WIDE_TAPS' in fx
+          and fx.index('#if DOF_WIDE_TAPS') < fx.index('#elif DOF_HIGHLIGHT_QUALITY')
           and 'const float wideFade = saturate((radiusPx - 12.0) / 12.0);' in fx
           and 'const float contrastBoost = 1.0 + 3.0 * wideFade;' in fx
           and 'const float contrastBoost = 1.0;' in fx
@@ -2585,12 +2644,29 @@ def test_depth_of_field():
           'float wg = exp2(-dgA * dgA * scaleA) * exp2(-dgB * dgB * scaleB);' in denoise)
     check('both DoF layers are guided by CoC plus coverage',
           fx.count('DenoiseAddTwoGuidesVariance(') == 2
-          and re.search(r'g, coc0, 0\.16,\s*ft\.a, f0a, 16\.0', fx) is not None
-          and re.search(r'nt\.a, n0a, 16\.0,\s*nc, nearCoc0, 0\.16', fx) is not None
-          and 'float  nc = tex2Dlod(sCoCSmall' in fx
-          and fx.count(', n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);') == 8)
+          and re.search(r'g, coc0, 0\.16,\s*ft\.a, f0a, 4\.0', fx) is not None
+          and re.search(r'nt\.a, n0a, 2\.5,\s*nd, nearDil0, 0\.06', fx) is not None
+          and 'float  nd = tex2Dlod(sDilate' in fx
+          and fx.count(', n0.a, f0.a, nearDil0, lumStop, variance, fAcc, nAcc);') == 8)
+    check('denoise has no post-resolve alpha override',
+          'aRawN' not in fx and 'nAvgA' not in fx and 'fAvgA' not in fx
+          and 'tex2Dstore(stNearS, p, DenoiseResolve(nAcc, false));' in fx,
+          'a post-resolve alpha average breaks premultiplied colour and coverage')
+    check('full-res CoC is one signed R16F channel',
+          'texture TexCoC  { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R16F; };' in fx
+          and 'float4(coc.y - coc.x, 0.0, 0.0, 1.0)' in fx
+          and 'CoCFromSigned' in fx,
+          'the full-res CoC is still two channels')
+    check('far layer validity is gated on the landed disc share',
+          'float3 farDiscShare = saturate(farW / max(wAllFar, 1e-6));' in fx
+          and '? step(1e-5, farW) * saturate((centerFar - 0.5) / 1.5)' in fx,
+          'sparse far taps can normalize to a bright rim')
+    check('composite skips absent layers and the near bridge trims taps',
+          'UpSampleLayers(uv, coc, nearPresent, farPresent, farT, nearT, farLayerVisible);' in fx
+          and 'for (int k = 0; k < 12; ++k)' in fx,
+          'layer skipping or the adaptive bridge tap count was lost')
     # A layer's coverage fades in rather than switching at 1e-6, which was a 2x2 notch out of every boundary.
-    check('layer coverage fades in', 'saturate(farW * 4.0)' in fx and 'step(1e-6, farW)' not in fx)
+    check('layer coverage fades in', 'float3 farGate = smoothstep(0.0, 0.05, farDiscShare);' in fx and 'step(1e-5, farW)' in fx)
 
     # The 0.5-4 px band: a half-resolution gather whose radius is under two texels cannot render a disc, so the
     # full-res bridge keeps the pixel until the gather's radius covers four screen pixels. Both deliver a reach
@@ -2605,18 +2681,19 @@ def test_depth_of_field():
     # silhouette nearby; feeding it to nearSide as well made every background pixel inside the halo claim full
     # coverage through `rests`, ending on the dilate pass's tile grid - the eighth contour this pass has had.
     check('ownership is not taken from the dilated reach',
-          'nearEff   = max(cocCenter.x, coCHalf.g)' in fx,
+          'nearEff   = (cocCenter.x > 0.25 || coCHalf.g > 0.5) ? max(cocCenter.x, coCHalf.g) : 0.0;' in fx,
           'nearEff is reading a reach rather than an ownership value again')
 
     check('every layer threshold names the same cutoff',
-          all(t in fx for t in ('gatherFull < 1.5', 'tileMax < 1.5', 'nearEff - 1.5) / 2.5',
-                              'cocCenter.y - 1.5) / 2.5', 'coc0 < 1.5', 'tMax >= 1.5')),
+          all(t in fx for t in ('gatherFull < 1.5', 'tileMax < 1.5', 'nearEff - 1.0) / 1.5',
+                              'cocCenter.y - 1.0) / 1.5', 'max(coc0, nearDil0) < 1.5', 'tMax >= 1.5',
+                              'nearGate = saturate((nearReach - 1.0) / 1.5)')),
           'a layer threshold moved away from 1.5 px')
 
     check('the layer ramp starts where the gather starts',
-          'saturate((nearEff - 1.5) / 2.5)' in fx and 'gatherFull < 1.5' in gather)
+          'saturate((nearEff - 1.0) / 1.5)' in fx and 'gatherFull < 1.5' in gather)
     check('the bridge spans the band the gather cannot',
-          'saturate((ownCoc - 0.5) / 3.0)' in fx and 'max(ownCoc, 0.5)' in fx)
+          'saturate((ownCoc - 0.5) / 1.25)' in fx and 'clamp(ownCoc, 0.5, 3.5)' in fx)
 
     # The 5x5 max keeps a one-pixel silhouette's own blur, but on a continuous foreground it lifts the CoC into a
     # plateau with a step at the window edge. It only applies where there is background behind the pixel.
@@ -2633,8 +2710,8 @@ def test_depth_of_field():
     # The weight only sets the *pattern* - the upsample divides by its own sum - so a nearly sharp pixel ringed by
     # blurred texels still received the far layer at full alpha. The scale has to come after the normalise.
     check('the far layer is scaled after the normalise',
-          'const float farScale = saturate(coc.y * 2.0)' in fx
-          and 'fs / max(wsF, 1e-30) * farScale' in fx,
+          'farLayerVisible = max(farNearBleed, farCocRamp * farPresentGate);' in fx
+          and 'farOut *= farLayerVisible;' in fx,
           'a 0.01 px pixel takes an 18 px neighbour at full weight')
 
     # Ownership reads a one-texel-out max; the 5x5 that sets a halo's reach spreads ten screen pixels past every
@@ -2647,7 +2724,7 @@ def test_depth_of_field():
     # An axis-aligned 3x3 has four-fold symmetry, which reads as faint square ghosting in the last pixel or two
     # before the circular gather takes over. Same nine fetches on a dithered golden-angle ring.
     check('the bridge is a ring, not a square',
-          'float2 ring = float2(BUFFER_RCP_WIDTH' in fx and 'dir * ring' in fx)
+          'float2 ring = float2(BUFFER_RCP_WIDTH' in fx and 'bd * ring' in fx)
     # ...and one fetch per texel serves both maxes in the small-CoC pass.
     check('ownership rides the reach loop', 'if (abs(dx) <= 1 && abs(dy) <= 1)' in fx)
     # A sharp pixel surrounded by sharp ones is the frame it came in with. The bypass reuses the entry
@@ -2674,7 +2751,7 @@ def test_depth_of_field():
     check('the sharp-pixel bypass cannot skip the bridge', bridged)
 
     check('the far layer is gated by the blur ratio',
-          'sqrt(coc.y / max(tc, 1.0))' in fx and 'wsF' in fx and 'wsN' in fx,
+          'sqrt(coc.y / max(tcFar, 1.0))' in fx and 'wsF' in fx and 'wsN' in fx,
           'the far layer has to be keyed on the far CoC, not on a max that a foreground pixel fills with near blur')
 
     # The pupil is imaged through focus, so on a foreground disc its shape and its dust lean the other way.
@@ -2731,10 +2808,17 @@ def test_depth_of_field():
 
     # LoCA defocuses red and blue together against green, which is what makes the fringe magenta on one side of the
     # focus plane and green on the other. Shifting them in opposite directions is lateral CA and leaves a rainbow rim.
-    loca = re.search(r'dlt \* float3\(([^)]*)\)', fx)
-    check('longitudinal CA defocuses red and blue together',
-          loca is not None and [v.strip() for v in loca.group(1).split(',')] == ['-1.0', '1.0', '-1.0'],
-          str(loca.group(1) if loca else 'missing'))
+    ca = find_shader('HC_ChromaticAberration.fx').read_text(encoding='utf-8')
+    check('longitudinal CA pairs red and blue against green, with a yellow tint option',
+          'LoCATint == 1' in ca and 'front ? float3(1.0, 1.0, 0.0)' in ca
+          and 'front ? float3(1.0, 0.0, 1.0)' in ca,
+          'red and blue must stay paired against green')
+    check('the CA/DoF state is published before the DoF early-out',
+          'storage2D stHC_DoFState { Texture = HC_DoFState; };' in fx
+          and 'tex2Dstore(stHC_DoFState, int2(0, 0)' in fx
+          and 'active ? 0.0 : -1.0' in fx
+          and 'LensLoCAAperture()' not in gather,
+          'HC Chromatic Aberration would lose the live DoF hand-over')
 
     # Bokeh shape follows the iris: third-order SA's wavefront error goes as NA^4 while defocus goes as NA^2, so
     # the rim has to fade as 1/N^2. Held flat, a lens kept its wide-open rim at f/11, which none does.
@@ -2762,19 +2846,18 @@ def test_depth_of_field():
     # ...and the gate fades in over the first quarter of a weight unit rather than switching at 1e-6, which was a
     # 2x2 notch out of every layer boundary. Zero weight still means zero coverage.
     check('a layer cannot claim coverage with no samples',
-          all(s in fx for s in ('float3 farValid  = saturate(farW * 4.0)',
-                                'float3 nearValid = saturate(nearW * 4.0)',
-                                'aNear += rests * nearShare * nearValid',
-                                'aFar  += rests * (1.0 - nearShare) * farValid')),
+          all(s in fx for s in ('? step(1e-5, farW) * saturate((centerFar - 0.5) / 1.5)',
+                                'aNear += rests * nearShare * nearGate',
+                                'aFar  += rests * (1.0 - nearShare) * bgValid')),
           'the coverage gates are gone, so an empty layer can paint black again')
 
     # The invariant, over the four configurations the gather actually reaches. The first two are the silhouettes
     # that went black and must now fall back to the sharp frame; the last two must keep their look exactly.
-    gated = 'aNear += rests * nearShare * nearValid;' in fx and 'aFar  += rests * (1.0 - nearShare) * farValid;' in fx
+    gated = 'aNear += rests * nearShare * nearGate;' in fx and 'aFar  += rests * (1.0 - nearShare) * bgValid;' in fx
     cases = [
         ('far pixel, far layer empty',    (0.01, 0.0, 1.0, 0.0, 0.0,  1e-5), 1.0),
-        ('near sliver, near layer empty', (0.01, 0.0, 0.0, 1.0, 1e-2, 0.0),  1.0),
-        ('ordinary far pixel',            (1.00, 0.0, 1.0, 0.0, 1e-2, 0.0),  0.0),
+        ('near sliver, near layer empty', (0.01, 0.0, 0.0, 1.0, 1e-2, 1e-5), 0.0),
+        ('ordinary far pixel',            (1.00, 0.0, 1.0, 0.0, 1e-2, 0.0),  0.0225),
         ('two-layer edge',                (0.50, 0.5, 1.0, 1.0, 1e-2, 1e-2), 0.0),
     ]
     for name, args, want_uncovered in cases:

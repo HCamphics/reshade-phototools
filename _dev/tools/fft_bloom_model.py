@@ -138,6 +138,38 @@ def main():
     print('PSF energy within r=10/20/50 bake texels: %.3f / %.3f / %.3f'
           % tuple(baked_psf[rr <= r].sum() / baked_psf.sum() for r in (10, 20, 50)))
 
+    # DehazeKernel: the fixed path normalizes the PSF by its peak before the Levels curve.
+    # Confirm the old saturate(raw) path clips the core, while the normalized path keeps its gradient.
+    def levels_midtone(u, midtone):
+        return np.power(np.clip(u, 0.0, 1.0), 1.0 / max(midtone, 0.05))
+
+    def dehaze_curve(k, dehaze):
+        if dehaze <= 0.0:
+            return k
+        mid = 1.0 - 0.5 * np.clip(dehaze, 0.0, 1.0)
+        d = np.power(np.clip(k, 0.0, 1.0), 1.0 / 2.2)
+        d = levels_midtone(d, mid)
+        return np.power(d, 2.2)
+
+    sample = baked_psf / baked_psf.max() * 100.0   # stands in for an unnormalized PSF texel
+    peak = sample.max()
+    fixed = {d: dehaze_curve(sample / peak, d) * peak for d in (0.0, 0.25, 0.5, 1.0)}
+    old_center = dehaze_curve(sample, 0.5)
+    old_plateau = np.mean(old_center >= 0.999 * old_center.max())
+    assert np.allclose(fixed[0.0], sample, rtol=0.0, atol=1e-9)
+    assert abs(dehaze_curve(1.0, 0.5) - 1.0) < 1e-12
+    ratios = []
+    for d in (0.0, 0.25, 0.5, 1.0):
+        plateau = np.mean(fixed[d] >= 0.999 * fixed[d].max())
+        assert plateau < 0.05, 'normalized Dehaze still clips the PSF core'
+        ratios.append(fixed[d].max() / fixed[d].mean())
+    assert all(ratios[i] <= ratios[i + 1] + 1e-12 for i in range(len(ratios) - 1)), ratios
+    fixed_plateau = float(np.mean(fixed[0.5] >= 0.999 * fixed[0.5].max()))
+    assert old_plateau > fixed_plateau
+    print('PASS: Dehaze normalized core preserves gradient (old plateau %.3f, fixed %.3f; peak/mean %.2f -> %.2f)'
+          % (old_plateau, fixed_plateau, ratios[0], ratios[-1]))
+
+
 
 if __name__ == '__main__':
     main()

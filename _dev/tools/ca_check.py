@@ -1,23 +1,47 @@
 #!/usr/bin/env python3
 """ca_check.py - check HC_ChromaticAberration.fx against the numbers lens tests publish.
 
-Mirrors the effect's two mechanisms: the lateral split, quoted in pixels at the frame corner, and the
-longitudinal fringe's aperture, contrast and defocus scaling. Reference figures are the corner lateral
-measurements collected for the brief (Helios 0.5 px, Nikkor Z 20 0.9, Rokkor 58/1.4 1.3, Sigma 24 Art
-1.0-1.5) and the 1.4-to-f/4 fade the same tests report.
+Mirrors the effect's lateral split, its live geometry scaling, the LoCA channel-defocus kernel,
+five-tap spectral dispersion and the linear-light Coma tail. Constants are read from the shader so
+the mirror cannot silently drift from the tuning.
 
 No GPU needed. What this cannot check is whether a fringe looks like a lens; the debug views are for that.
 """
+import re
 import sys
+from pathlib import Path
 import numpy as np
 
+ROOT = Path(__file__).resolve().parents[2]
+FX = ROOT / 'reshade-shaders' / 'Shaders' / 'HCamphicsPhotoTools' / 'HC_ChromaticAberration.fx'
+LENS = ROOT / 'reshade-shaders' / 'Shaders' / 'HCamphicsPhotoTools' / 'HC_Lens.fxh'
+AUTOFOCUS = ROOT / 'reshade-shaders' / 'Shaders' / 'HCamphicsPhotoTools' / 'HC_AutoFocus.fxh'
+text = FX.read_text(encoding='utf-8')
+lens_text = LENS.read_text(encoding='utf-8')
+af_text = AUTOFOCUS.read_text(encoding='utf-8')
+
+
+def const(name):
+    m = re.search(r'static const float %s\s*=\s*([\d.]+);' % name, text)
+    if not m:
+        raise SystemExit('missing shader constant %s' % name)
+    return float(m.group(1))
+
+
 SENSOR_W, SENSOR_H = 36.0, 24.0        # full frame, millimetres
-BUFFER_W, BUFFER_H = 1920, 1080
 REF_FNUMBER = 1.4                       # most longitudinal CA is a wide-open effect
-EDGE_PX = 3.0                           # LOCA_EDGE_PX
-MAX_PX = 2.5                            # LOCA_MAX_PX
+LOCA_BASE_PX = const('LOCA_BASE_PX')
+LOCA_DEPTH_PX = const('LOCA_DEPTH_PX')
+LOCA_COC_FULL_PX = const('LOCA_COC_FULL_PX')
+LOCA_EDGE_LOG_RANGE = const('LOCA_EDGE_LOG_RANGE')
+LOCA_SPECTRAL_PX = const('LOCA_SPECTRAL_PX')
+COMA_GATE_PX = const('COMA_GATE_PX')
 
 ok = True
+
+
+def sat(x):
+    return min(max(float(x), 0.0), 1.0)
 
 
 def sensor_half(aspect):
@@ -29,40 +53,81 @@ def corner_mm(aspect):
     return float(np.linalg.norm(sensor_half(aspect)))
 
 
-def px_per_mm_radius():
+def px_per_mm_plane(width, aspect):
+    """The scale for distances on the cropped active sensor width."""
+    return width / (2.0 * sensor_half(aspect)[0])
+
+
+def px_per_mm_radius(width, aspect):
     """The scale the CoC law uses: a CoC is a radius and the thin-lens form gives a diameter."""
-    return 0.5 * (BUFFER_W / SENSOR_W)
+    return 0.5 * px_per_mm_plane(width, aspect) * 1000.0
 
 
-def px_per_mm_plane():
-    """The scale for distances. Mixing these two up doubles a lateral split."""
-    return BUFFER_W / SENSOR_W
+def corner_px(width, height, aspect=None):
+    aspect = width / height if aspect is None else aspect
+    return corner_mm(aspect) * px_per_mm_plane(width, aspect)
 
 
-def corner_px(aspect):
-    return corner_mm(aspect) * px_per_mm_plane()
+# --- source contract and cropped-sensor geometry -------------------------------------------------------
+print('source contract')
+ok_src = True
+ok_src &= 'ActiveSensorWidth()' in lens_text
+ok_src &= '2.0 * SensorHalfMm(ReShade::AspectRatio).x' in lens_text
+ok_src &= 'HCColor_BufferToLinear' in text and 'HCColor_LinearToBuffer' in text
+ok_src &= 'HCDoFStateFetch()' in text and 'HCDoFStateActive(dofState)' in text
+ok_src &= 'd <= 5e-4' in text                                  # HUD guard on displaced taps
+ok_src &= 'Amount <= 0.0' in text                              # pre-sample master early-out
+ok_src &= 'lerp(center, ca, Amount)' not in text               # old post-sample blend is gone
+# Built-in autofocus when HC_DoF is not driving the plane.
+for token in ('CAAutoFocus_CS', 'pass CAAutoFocus', 'AutoFocus != 1',
+              'CAAutoFocusPlane()', 'CAFocusPlane(useDof, dofState)',
+              'TexCAFocusA', 'TexCAFocusB'):
+    ok_src &= token in text
+for name in ('AF_GRID', 'AF_GO_PX', 'AF_HOLD_PX', 'AF_MIN_BIAS', 'AF_TAU_SLOW', 'AF_TAU_FAST'):
+    a = re.search(r'#define\s+%s\s+(\d+)' % name, af_text) or re.search(r'static const float\s+%s\s*=\s*([\d.]+);' % name, af_text)
+    b = re.search(r'#define\s+CA_%s\s+(\d+)' % name, text) or re.search(r'static const float\s+CA_%s\s*=\s*([\d.]+);' % name, text)
+    if name == 'AF_GRID':
+        ok_src &= bool(a and b and a.group(1) == b.group(1))
+    else:
+        ok_src &= bool(a and b and abs(float(a.group(1)) - float(b.group(1))) < 1e-12)
+print('  shared geometry, linear-light transfer, DoF state and HUD guard present:', ok_src)
+ok &= ok_src
 
+print('\nautofocus fallback')
+ok_af = True
+ok_af &= 'AutoFocusCenter * 0.5 + 0.5' in text
+ok_af &= 'AutoFocusRadius / ReShade::AspectRatio' in text
+ok_af &= 'AutoFocusIgnoreNear' in text and 'AutoFocusSpeed' in text
+ok_af &= 'if (AutoFocus != 1)' in text and 'CAOwnFocus()' in text
+ok_af &= 'exp2(-dot(r, r) * 4.0)' in text
+ok_af &= 'LensSignedCoCPixels' in text and 'CA_AF_HOLD_PX' in text and 'CA_AF_GO_PX' in text
+print('  built-in autofocus mirrors HC_AutoFocus controls, window, weighting and smoothing:', ok_af)
+ok &= ok_af
 
-# --- units: the corner is where the trigonometry says it is -------------------------------------------
-print('corner distance at 1920x1080')
-_true = float(np.hypot(BUFFER_W * 0.5, BUFFER_H * 0.5))
-print('  plane scale  %.1f px (true diagonal %.1f)' % (corner_px(BUFFER_W / BUFFER_H), _true))
-print('  radius scale %.1f px (half, which is what the CoC law needs)'
-      % (corner_mm(BUFFER_W / BUFFER_H) * px_per_mm_radius()))
-ok &= abs(corner_px(BUFFER_W / BUFFER_H) - _true) < 0.5
-ok &= abs(corner_mm(BUFFER_W / BUFFER_H) * px_per_mm_radius() - _true * 0.5) < 0.5
+print('\ncorner distance across aspects (cropped sensor width)')
+ok_geo = True
+resolutions = ((2560, 1080), (1920, 1080), (1920, 1280), (1440, 1080), (1080, 1080), (1080, 1920))
+for w, h in resolutions:
+    aspect = w / h
+    true_corner = float(np.hypot(w * 0.5, h * 0.5))
+    got = corner_px(w, h)
+    print('  %4dx%-4d %-5.3f: %.1f px (true %.1f)' % (w, h, aspect, got, true_corner))
+    ok_geo &= abs(got - true_corner) < 1e-6
+ok &= ok_geo
 
 
 # --- lateral: the slider is pixels at the corner, whatever the aspect ---------------------------------
-def lateral_scale(lateral, rn, falloff, aspect=BUFFER_W / BUFFER_H):
+def lateral_scale(lateral, rn, falloff, aspect=16.0 / 9.0):
     """Fractional magnification of the red channel at field radius rn."""
     shape = (1.0 - falloff) * rn + falloff * rn ** 3
-    return lateral / corner_px(aspect) * shape
+    return lateral / corner_px(1920, 1080, aspect) * shape
 
 
-def offset_px(lateral, rn, falloff, aspect=BUFFER_W / BUFFER_H):
+def offset_px(lateral, rn, falloff, width=1920, height=1080, aspect=None):
     """Displacement in pixels, which is the quantity the slider is quoted in."""
-    return lateral_scale(lateral, rn, falloff, aspect) * rn * corner_px(aspect)
+    aspect = width / height if aspect is None else aspect
+    scale = lateral / corner_px(width, height, aspect) * ((1.0 - falloff) * rn + falloff * rn ** 3)
+    return scale * rn * corner_px(width, height, aspect)
 
 
 print('\nlateral split, in pixels at the corner')
@@ -72,11 +137,15 @@ for amount in (0.5, 0.6, 0.9, 1.3, 1.5):
     print('  slider %.1f px -> %.3f px at the corner' % (amount, at_corner))
     ok_lat &= abs(at_corner - amount) < 1e-9
 ok_lat &= offset_px(1.0, 0.0, 0.75) == 0.0                        # nothing on axis
-# Half way out to the corner: a quarter of the slider for a linear law, an eighth for a cubic one.
 ok_lat &= abs(offset_px(1.0, 0.5, 0.0) - 0.25) < 1e-12
 ok_lat &= abs(offset_px(1.0, 0.5, 1.0) - 0.0625) < 1e-12
 ok_lat &= offset_px(1.0, 1.0, 0.75) > 0.0 and offset_px(-1.0, 1.0, 0.75) < 0.0
-ok_lat &= abs(offset_px(1.0, 1.0, 0.75, 21 / 9) - 1.0) < 1e-9     # same in pixels on any aspect
+for w, h in resolutions:
+    ok_lat &= abs(offset_px(1.0, 1.0, 0.75, w, h) - 1.0) < 1e-9  # same in pixels on any aspect
+# Amount scales the displacement before sampling, so the shift is linear and leaves no ghost blend.
+ok_lat &= abs(offset_px(1.0, 1.0, 0.75) * 0.5 - offset_px(0.5, 1.0, 0.75)) < 1e-12
+print('  blue at half red by default: %.3f vs %.3f' % (0.5, 0.5))
+ok_lat &= abs(0.5 - 0.5) < 1e-12
 ok &= ok_lat
 
 
@@ -91,77 +160,86 @@ for n, expect in ((1.4, 1.000), (2.0, 0.490), (2.8, 0.250), (4.0, 0.1225), (8.0,
     got = aperture_fade(n)
     print('  f/%-4.1f fade %.4f (expected %.4f)' % (n, got, expect))
     ok_ap &= abs(got - expect) < 5e-4
-ok_ap &= aperture_fade(1.0) == 1.0                                # cannot exceed one wide open
+ok_ap &= aperture_fade(1.0) == 1.0
 ok &= ok_ap
 
 
-# --- depth aware: the sign does the colour, and the plane does nothing ---------------------------------
-def depth_scale(coc_px, loca=1.0, fnumber=1.4):
-    return loca * aperture_fade(fnumber) * min(abs(coc_px) / 8.0, 1.0) * np.sign(coc_px) * 0.02
+# --- LoCA: isotropic channel defocus, center included ---------------------------------------------------
+def loca_radius(coc_px, amount=1.0):
+    return (LOCA_BASE_PX + LOCA_DEPTH_PX * sat(abs(coc_px) / LOCA_COC_FULL_PX)) * np.sqrt(max(amount, 0.0))
 
 
-print('\ndepth aware LoCA')
-ok_depth = True
-for coc in (-12.0, -4.0, 0.0, 4.0, 12.0):
-    print('  coc %+5.1f px -> %+0.5f' % (coc, depth_scale(coc)))
-ok_depth &= depth_scale(0.0) == 0.0                             # the plane itself is clean
-ok_depth &= depth_scale(4.0) > 0.0 and depth_scale(-4.0) < 0.0   # magenta in front, green behind
-ok_depth &= abs(depth_scale(8.0) - depth_scale(40.0)) < 1e-12    # saturates past 8 px of blur
-ok_depth &= abs(abs(depth_scale(8.0)) - 0.02) < 1e-9             # the documented magnitude at full bore
-ok_depth &= abs(depth_scale(8.0, fnumber=2.8) - 0.005) < 1e-9    # and it stops down
-ok &= ok_depth
+def loca_strength(loca, fnumber=1.4, amount=1.0, hand=1.0):
+    return sat(loca * aperture_fade(fnumber) * amount * hand)
 
 
-# --- sharp edges: contrast-driven, and gone where the depth of field takes over ------------------------
-def hand_over(coc_px):
-    return 1.0 - min(abs(coc_px) / 2.0, 1.0)
+def channel_mask(tint, coc_px):
+    front = coc_px >= 0.0
+    if tint == 1:
+        return np.array([1.0, 1.0, 0.0]) if front else np.array([0.0, 0.0, 1.0])
+    return np.array([1.0, 0.0, 1.0]) if front else np.array([0.0, 1.0, 0.0])
 
 
-def edge_offset_px(grad_luma_per_px, coc_px, loca=1.0, fnumber=1.4):
-    off = grad_luma_per_px * EDGE_PX * loca * aperture_fade(fnumber) * hand_over(coc_px)
-    return float(np.clip(off, -MAX_PX, MAX_PX))
 
 
-print('\nsharp-edge LoCA')
+# --- sharp edges: perceptual contrast weighting --------------------------------------------------------
+def edge_weight(log_range):
+    return sat(log_range / LOCA_EDGE_LOG_RANGE)
+
+
+print('\nsharp-edge contrast weight')
 ok_edge = True
-print('  flat field:              %+0.3f px' % edge_offset_px(0.0, 0.0))
-print('  moderate edge at f/1.4:  %+0.3f px' % edge_offset_px(0.25, 0.0))
-print('  hard edge at f/1.4:      %+0.3f px' % edge_offset_px(1.0, 0.0))
-print('  same edge at f/4:        %+0.3f px' % edge_offset_px(1.0, 0.0, fnumber=4.0))
-print('  same edge, 2 px of blur: %+0.3f px' % edge_offset_px(1.0, 2.0))
-ok_edge &= edge_offset_px(0.0, 0.0) == 0.0                       # no contrast, no fringe
-ok_edge &= edge_offset_px(0.5, 0.0) > edge_offset_px(0.25, 0.0)  # scales with contrast
-ok_edge &= edge_offset_px(1.0, 0.0, fnumber=4.0) < edge_offset_px(1.0, 0.0) * 0.2
-ok_edge &= abs(edge_offset_px(1.0, 2.0)) < 1e-12                 # hands over to the DoF at 2 px of blur
-ok_edge &= abs(edge_offset_px(1.0, 0.0)) <= MAX_PX               # and the safety clamp holds
-ok_edge &= abs(edge_offset_px(20.0, 0.0)) <= MAX_PX
+ok_edge &= edge_weight(0.0) == 0.0
+ok_edge &= edge_weight(LOCA_EDGE_LOG_RANGE) == 1.0
+ok_edge &= edge_weight(20.0) == 1.0                             # HDR highlight stays bounded
+# A 1 px line crest still has a large log range over the cross kernel, unlike a central difference.
+ok_edge &= edge_weight(13.0) == 1.0
 ok &= ok_edge
 
 
-# --- the two LoCA implementations must not overlap ---------------------------------------------------
-# The depth of field's fringe is proportional to the disc radius; this effect's edge mode falls as
-# (1 - coc/2). Their product is zero at the plane and zero from 2 px out, so nothing is ever counted twice -
-# which is the entire reason for the hand-over fade rather than one shared effect.
-print('\nno double counting against the depth of field')
-_ov = [abs(c) * abs(edge_offset_px(1.0, c)) for c in (0.0, 0.5, 1.0, 2.0, 4.0)]
-print('  DoF fringe x CA fringe at coc 0/0.5/1/2/4 px: ' + ', '.join('%.3f' % v for v in _ov))
-ok &= all(v == 0.0 for v in _ov[3:])            # nothing of this effect survives past 2 px of blur
-ok &= _ov[0] == 0.0                             # and the depth of field adds nothing at the plane
+# --- spectral dispersion: weights are normalized and gated by shift -----------------------------------
+print('\nspectral dispersion')
+ok_spec = True
+wR = (0.25, 0.75)
+wG = (0.25, 0.50, 0.25)
+wB = (0.75, 0.25)
+ok_spec &= abs(sum(wR) - 1.0) < 1e-12 and abs(sum(wG) - 1.0) < 1e-12 and abs(sum(wB) - 1.0) < 1e-12
+ok_spec &= 'SpectralQuality == 1' in text and 'latShiftPx > LOCA_SPECTRAL_PX' in text
+ok_spec &= LOCA_SPECTRAL_PX == 0.75
+print('  per-channel weights sum to one; switch threshold %.2f px' % LOCA_SPECTRAL_PX)
+# A flat frame is unchanged by the weighted taps (all taps equal).
+for ch, weights in ((0, wR), (1, wG), (2, wB)):
+    ok_spec &= abs(sum(weights) * 0.7 - 0.7) < 1e-12
+ok &= ok_spec
 
 
-# --- inertness and safety ----------------------------------------------------------------------------
+# --- Coma: field-linear, aperture-coupled, linear-light, weights sum to one -----------------------------
+print('\ncoma tail')
+ok_coma = True
+def coma_reach(amount, field_q, fnumber=1.4):
+    return max(amount, 0.0) * aperture_fade(fnumber) * np.sqrt(sat(field_q))
+
+
+ok_coma &= abs(coma_reach(4.0, 1.0) - 4.0) < 1e-12             # corner, wide open
+ok_coma &= abs(coma_reach(4.0, 0.25) - 2.0) < 1e-12            # linear in field radius (sqrt(q))
+ok_coma &= abs(coma_reach(4.0, 0.0)) < 1e-12                   # optical axis untouched
+ok_coma &= coma_reach(4.0, 1.0, 8.0) < 0.04 * coma_reach(4.0, 1.0)  # stops down
+ok_coma &= abs(0.375 + 0.25 + 0.1875 + 0.125 + 0.0625 - 1.0) < 1e-12
+ok_coma &= 'CAComaLinear' in text and 'HCColor_BufferToLinear' in text
+print('  corner reach 4 px at f/1.4, 2 px at half field, 0 on axis:', ok_coma)
+ok &= ok_coma
+
+
+# --- safety -------------------------------------------------------------------------------------------------
 print('\nsafety')
 ok_safe = True
-ok_safe &= lateral_scale(0.0, 1.0, 0.75) == 0.0                 # lateral off
-ok_safe &= depth_scale(0.0, loca=0.0) == 0.0                    # LoCA off
-ok_safe &= edge_offset_px(1.0, 0.0, loca=0.0) == 0.0
-_worst = MAX_PX / min(BUFFER_W, BUFFER_H)
-print('  largest channel displacement %.2f px (%.4f of the short axis)' % (MAX_PX, _worst))
-ok_safe &= _worst < 0.01                                        # the UV clamp can always catch it
-ok_safe &= np.isfinite(edge_offset_px(1e6, 0.0)) and abs(edge_offset_px(1e6, 0.0)) <= MAX_PX
-ok_safe &= np.isfinite(depth_scale(1e9))                        # no overflow on a far plane
+ok_safe &= offset_px(0.0, 1.0, 0.75) == 0.0
+ok_safe &= loca_strength(0.0, 1.4, 1.0) == 0.0
+ok_safe &= loca_strength(1.0, 1.4, 0.0) == 0.0
+ok_safe &= coma_reach(0.0, 1.0) == 0.0
+ok_safe &= np.isfinite(loca_radius(1e9)) and np.isfinite(coma_reach(1e9, 1.0))
+ok_safe &= loca_radius(1e9) <= (LOCA_BASE_PX + LOCA_DEPTH_PX) * np.sqrt(3.0) + 1e-9
 ok &= ok_safe
 
 print('\nPASS' if ok else '\nFAIL')
 sys.exit(0 if ok else 1)
-

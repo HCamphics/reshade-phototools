@@ -6,9 +6,6 @@ emulation suite underneath them.
 
 This is also pretty much a full digital camera emulation stack now.
 
-**Updating?** Read [CHANGELOG.md](CHANGELOG.md) first - defaults move between versions, and a saved preset
-will look different even when no control was renamed.
-
 ## Disclaimer
 
 This is made with AI - vibecoded, slop, whatever you want to call it. I am not a graphics programmer. I have only experience programming in Python, and as such I don't have the expertise required to make this myself. AI is not a
@@ -20,12 +17,23 @@ repo as truly an expression of my passion. I know it can be discouraging for sha
 but they are the real heroes in my opinion. I would be nowhere if it weren't for their own passion for photography
 and graphics.
 
-## Planned
+## Credits and thanks
 
-- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB, HDR10 or HLG buffer is each
-  handled in its own encoding. One gap remains: Rec.2020 primaries are still fed through Rec.709 matrices under
-  PQ. It wants tuning on an actual HDR display, which needs the hardware first.
-<!-- TODO: screenshots -->
+I don't have a page for donations and don't plan to, I don't think I'm worthy of it. If you'd like to support
+shader development, please do it through the donation pages of some amazing shader developers:
+
+- <https://www.patreon.com/mcflypg/>
+- <https://www.patreon.com/Zenteon>
+- <https://www.patreon.com/TreyM/>
+- <https://ko-fi.com/alucarddh>
+- <https://buymeacoffee.com/blueskydefender>
+- <https://buymeacoffee.com/papadanku>
+
+Their work is truly amazing and a major inspiration for this repo. Although some of my shaders do the same things
+theirs do, they are not replacements for what they have made: there is so much tuning and research gone into them,
+and I couldn't replicate it if I tried. Marty's DoF is incredibly beautiful, TreyM's FILMDECK is super well made
+and accurate, Zenteon has amazing optimization. They all deserve to be recognized. I mean all of this with the
+kindest of regards to them.
 
 ## Effects
 
@@ -37,13 +45,11 @@ and graphics.
 | `HC_FFTBloom.fx` | the same glow, from a pre-made shape in `Textures/Kernels` | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | blur by distance, with autofocus and the aperture's own bokeh | compute shaders, game depth buffer |
 | `HC_LensVignette.fx` | corner falloff: the cosine law, the barrel cutting light wide open, and cat's-eye clipping | compute shaders |
-| `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
+| `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | compute shaders, game depth buffer for the longitudinal modes |
 | `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
-| `HC_Motion.fx` | the one-frame motion field for the shutter: a 5-level matcher (ternary Census at L4..L1 with log-depth relief, ZMSAD plus blue-noise-rotated 4x4 L0 inverse-compositional solver at L0), checkerboard propagation, error-guided filters and a confidence-weighted soft median, then a depth/normal-guided full-res upsample published with the stamp; debug views compile with `HC_MOTION_DEBUG=1`; enable above HC Shutter | compute shaders + one full-res pixel pass, one frame of motion history, current+previous quarter-res log2 depth, scene-cut mean, full-res flow target |
-| `HC_Shutter.fx` | shutter-angle motion blur and rolling-shutter skew from HC Motion's field, AC/PWM flicker banding and EFCS shading | pixel shader; needs HC Motion above it for blur and skew |
 | `HC_Mastering.fx` | white balance, exposure, tone, color (including a Color Mixer with eight hue swatches) and dither, baked to a table | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
 | `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
@@ -93,12 +99,6 @@ other effects no longer have those controls.
   controls by hand. Pick one of the fixed sizes to override it. The sensor itself takes nothing from that rectangle -
   it counts photosites from the body's own `HC_CAM_MP` row - so the lens geometry and the pixel grid cannot disagree.
 - **The panel carries the recommended order.**
-
-Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about
-the shot: `Follow Lens Preset` in the chromatic aberration, `Coating Era` in the lens coating (*From Lens Preset*),
-and `Anamorphic Stretch` and `Longitudinal CA` in the depth of field. With the lens preset on Manual - which is what
-Neutral bundles - or with no link at all, the three sliders fall back to their values and Coating Era falls back
-to Modern Nano, the reference coating.
 
 ## Requirements
 

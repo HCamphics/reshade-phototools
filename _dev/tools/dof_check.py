@@ -114,17 +114,24 @@ for uv in ((0.5, 0.5), (0.25, 0.5), (0.1, 0.1), (0.9, 0.9)):
     else:
         ok &= np.linalg.norm(centroid) < 0.5      # round at the centre
 
-# --- LoCA: radius order must flip across the focus plane -----------------------------------------
-def loca_radii(radius_px, loca, near):
+# --- LoCA: red/blue and green swap radius order across the focus plane -----------------------------
+def loca_radii(radius_px, loca, near, tint=0, aperture=1.0):
     sgn = -1.0 if near else 1.0
-    dlt = loca * 0.18 * sgn * radius_px
-    return radius_px + dlt * np.array([-1.0, 0.0, 1.0])
+    amp = loca * aperture * 0.18
+    loca_sign = np.array([-1.0, -1.0, 1.0]) if tint == 1 else np.array([-1.0, 1.0, -1.0])
+    return radius_px * (1.0 + amp * sgn * loca_sign)
 
 for near in (True, False):
     rr = loca_radii(20.0, 0.5, near)
     tag = 'near (magenta)' if near else 'far  (green)'
     print('  %s  R/G/B radii %.1f %.1f %.1f' % (tag, *rr))
-    ok &= (rr[0] > rr[1] > rr[2]) if near else (rr[2] > rr[1] > rr[0])
+    ok &= ((rr[0] > rr[1] and rr[2] > rr[1]) if near
+           else (rr[1] > rr[0] and rr[1] > rr[2]))
+
+# At f/4 the shared aperture law keeps only (1.4/4)^2 of the wide-open split.
+rr_open = loca_radii(20.0, 0.5, True, aperture=1.0)
+rr_stopped = loca_radii(20.0, 0.5, True, aperture=(1.4 / 4.0) ** 2)
+ok &= (abs(rr_stopped[0] - rr_stopped[1]) < abs(rr_open[0] - rr_open[1]))
 
 # --- grain: can N taps resolve the aperture edge? -------------------------------------------------
 # The shader used to give the pupil a 1% soft edge regardless of how many taps it had. With 32 taps
@@ -1087,6 +1094,47 @@ for _r in np.arange(12.0, 32.01, 1.0):
         _mworst, _mat = _s, _r
 print('  level seam, 12-32 px (shader threshold): worst %.4f at %.0f px (quarter-pixel flicker is %.4f)' % (_mworst, _mat, _dt_cur))
 ok &= _mworst < _dt_cur         # a level change must stay quieter than the shimmer it trades for
+
+# --- highlight-priority budget: where the extra taps go (DOF_HIGHLIGHT_QUALITY, default on) ----------
+# The tile importance is min(relContrast, 8)*0.20 + saturate((lumMax-lumMean)/0.5)*0.5, dilated over the
+# gather footprint; priority=saturate((imp-0.60)/(1.80-0.60)), active=saturate((fullCoC-8)/8); the tap
+# scale is baseline far-only 0.75 trimmed toward 0.30 by priority and multiplied by 1+priority. Pins that
+# small blur is inert, highlights double, and the smooth trim only fires when the define is on and wide.
+def _hq_priority(imp):
+    return min(max((imp - 0.60) / (1.80 - 0.60), 0.0), 1.0)
+
+
+def _hq_tap_scale(contrast, imp, near_present, full_coc):
+    active = min(max((full_coc - 8.0) / 8.0, 0.0), 1.0)
+    pri = active * _hq_priority(imp)
+    far_fade = min(max((full_coc - 4.0) * 0.25, 0.0), 1.0)
+    low_contrast_far = (not near_present) and contrast < 0.65 and full_coc >= 12.0
+    low_base = (1.0 + (0.75 - 1.0) * far_fade) if low_contrast_far else 1.0
+    low_trim = ((1.0 + (0.30 - 1.0) * far_fade) * (1.0 - pri) + 1.0 * pri) if low_contrast_far else 1.0
+    low = low_base + (low_trim - low_base) * active
+    return low * (1.0 + pri)
+
+
+print('\nhighlight-priority tap budget')
+ok_hq = True
+print('  priority: imp 0.60 -> %.2f, 1.20 -> %.2f, 1.80 -> %.2f' %
+      tuple(_hq_priority(v) for v in (0.60, 1.20, 1.80)))
+ok_hq &= _hq_priority(0.60) == 0.0 and abs(_hq_priority(1.20) - 0.5) < 1e-12 and _hq_priority(1.80) == 1.0
+for _c in (0.2, 0.9):
+    for _fx in (True, False):
+        ok_hq &= abs(_hq_tap_scale(_c, 2.0, _fx, 4.0) - _hq_tap_scale(_c, 0.0, True, 4.0)) < 1e-12
+        _base = 1.0   # at 8 px the shipped 12 px low-contrast gate is not active yet
+        ok_hq &= abs(_hq_tap_scale(_c, 2.0, _fx, 8.0) - _base) < 1e-12
+print('  small blur (CoC 4 px) inert:', _hq_tap_scale(0.2, 2.0, False, 4.0))
+print('  wide smooth far tile, no highlight: scale %.2f' % _hq_tap_scale(0.2, 0.0, False, 64.0))
+print('  wide smooth far tile, highlight:    scale %.2f' % _hq_tap_scale(0.2, 2.0, False, 64.0))
+print('  near halo tile, highlight:          scale %.2f' % _hq_tap_scale(0.2, 2.0, True, 64.0))
+ok_hq &= abs(_hq_tap_scale(0.2, 0.0, False, 64.0) - 0.30) < 1e-12
+ok_hq &= abs(_hq_tap_scale(0.2, 2.0, False, 64.0) - 2.0) < 1e-12
+ok_hq &= abs(_hq_tap_scale(0.2, 2.0, True, 64.0) - 2.0) < 1e-12
+# Wide highlight tiles get 6.7x the taps of wide smooth far tiles (2.0 vs 0.30).
+ok_hq &= _hq_tap_scale(0.2, 2.0, False, 64.0) / _hq_tap_scale(0.2, 0.0, False, 64.0) > 6.0
+ok &= ok_hq
 
 
 print('\nPASS' if ok else '\nFAIL')
