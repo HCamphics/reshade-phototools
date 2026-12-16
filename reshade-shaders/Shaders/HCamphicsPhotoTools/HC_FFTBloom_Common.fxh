@@ -133,6 +133,14 @@
 #define RCP_BAKE_SIZE    (1.0 / BAKE_SIZE)
 #define INV_SQRT_BAKE    rsqrt((float)BAKE_SIZE)
 
+// The procedural aperture PSF is physically a very small Airy core relative to the frame grid. At 1:1 it
+// collapses into roughly one FFT texel and the bloom reads as a sharp copy of the scene. This artistic scale
+// widens the PSF so its core spans several FFT texels while keeping the blade spikes tight; KernelScale still
+// zooms it further.
+#ifndef APERTURE_PSF_SCALE
+    #define APERTURE_PSF_SCALE 2.0
+#endif
+
 // 0.20 rather than 0.15: an FFT convolution is periodic, so a light near the left edge whose PSF reaches
 // further than the padding wraps onto the right edge as a ghost of itself. 0.20 costs about 14 percent of
 // the content resolution inside the grid and removes the wrap for every kernel the pack ships.
@@ -681,8 +689,12 @@ float3 SceneLinear(float2 uv)
 
     return (length(uv - 0.5) < 0.004) ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
 #else
-    float3 c = SampleSceneRaw(uv);
-    return DisplayToLinear(c);
+    float3 c = DisplayToLinear(SampleSceneRaw(uv));
+    // Range test, not isfinite/isnan: ReShade 6.8 has no isfinite, and fxc assumes texture values are
+    // finite and folds isnan() away. Both NaN and infinity fail abs(x) < 1e30.
+    if (!all(abs(c) < 1e30))
+        return float3(0.0, 0.0, 0.0);
+    return c;
 #endif
 }
 
@@ -690,6 +702,8 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 {
     // No exposure gain here: multiplying before the threshold and dividing again in the composite
     // cancels exactly once Threshold is -1, so the control would look inert at its default.
+    if (!all(abs(linearColor) < 1e30))
+        return float3(0.0, 0.0, 0.0);
     float3 c = linearColor;
 
     if (HighlightShoulder > 0.0)
@@ -759,7 +773,9 @@ float BakeSignature()
     // 3.1: the diffraction-ray lift is scaled by how far the lens is stopped down.
     // 3.2: the dust wing is the Fraunhofer lobe of the dust size, normalised to carry half the blocked light.
     // 3.3: the apodization block and the two lens terms the dust wing needs joined the key.
-    #define BAKE_SIGNATURE_VERSION 3.3
+    // 3.4: the aperture PSF is scaled so the Airy core spans multiple FFT texels.
+    // 3.5: the pupil is shifted to the FFT origin so the spectrum has no alternating sign for bilinear resampling.
+    #define BAKE_SIGNATURE_VERSION 3.5
 
     // The link's field signature covers the pupil's shape and the dust, because it bakes those into
     // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the wing
@@ -859,7 +875,11 @@ float3 DehazeKernel(float3 k)
 
 float3 SampleKernel(float2 gridUV)
 {
-    float2 d = gridUV - 0.5;
+    // The kernel array origin is integer texel FFT_SIZE/2 (the inverse applies the matching (-1)^(k+row)
+    // shift), whose UV is centerGrid. Transform offsets from that origin so rotation and scale keep the
+    // peak at FFT_SIZE/2 instead of moving it a grid texel off pivot 0.5.
+    float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE);
+    float2 d = gridUV - centerGrid;
 
     float ang = radians(-KernelRotation);
     float ca = cos(ang);
@@ -876,13 +896,15 @@ float3 SampleKernel(float2 gridUV)
     // nothing outside the square is ever read.
     float  reach  = max(abs(d.x), abs(d.y));
     float  window = saturate((0.5 - reach) * (0.5 * (float)FFT_SIZE));
-    float2 kuv    = frac(0.5 + d);
 
 #if KERNEL_MODE == 1
-
+    // BakePSF centers the PSF on aperture texel BAKE_SIZE/2, whose center is at (o + 0.5) / BAKE_SIZE.
+    // With d measured from centerGrid, aperture UV = peak center + d.
+    float2 kuv = frac(0.5 + 0.5 * RCP_BAKE_SIZE + d);
     float3 k = tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb;
     return DehazeKernel(max(k, 0.0)) * window;
 #else
+    float2 kuv = frac(centerGrid + d);
     float3 k;
     if      (KernelFile == 1) k = tex2Dlod(sBloomKernel1, float4(kuv, 0.0, 0.0)).rgb;
     else if (KernelFile == 2) k = tex2Dlod(sBloomKernel2, float4(kuv, 0.0, 0.0)).rgb;
@@ -915,8 +937,9 @@ void FFTStages1N(uint lane, uint n, uint log2n, bool forward)
     uint halfSize = 1;
     for (uint s = 0; s < log2n; ++s)
     {
-        for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+        if (lane < (n >> 1))
         {
+            uint idx = lane;
             uint j  = idx & (halfSize - 1u);
             uint i0 = (idx << 1) - j;
             uint i1 = i0 + halfSize;
@@ -942,8 +965,9 @@ void FFTStages2N(uint lane, uint n, uint log2n, bool forward)
     uint halfSize = 1;
     for (uint s = 0; s < log2n; ++s)
     {
-        for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+        if (lane < (n >> 1))
         {
+            uint idx = lane;
             uint j  = idx & (halfSize - 1u);
             uint i0 = (idx << 1) - j;
             uint i1 = i0 + halfSize;
@@ -980,8 +1004,9 @@ float2 MulPlusI (float2 v) { return float2(-v.y,  v.x); }
 
 void FFTStageHalf1(uint lane, uint n, uint m, bool forward)
 {
-    for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+    if (lane < (n >> 1))
     {
+        uint idx = lane;
         uint j  = idx & (m - 1u);
         uint i0 = (idx << 1) - j;
         uint i1 = i0 + m;
@@ -997,8 +1022,9 @@ void FFTStageHalf1(uint lane, uint n, uint m, bool forward)
 
 void FFTStageHalf2(uint lane, uint n, uint m, bool forward)
 {
-    for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+    if (lane < (n >> 1))
     {
+        uint idx = lane;
         uint j  = idx & (m - 1u);
         uint i0 = (idx << 1) - j;
         uint i1 = i0 + m;
@@ -1023,8 +1049,9 @@ void FFTStages1FusedN(uint lane, uint n, uint log2n, bool forward)
     for (; s + 1 < log2n; s += 2)
     {
         uint m = 1u << s;
-        for (uint idx = lane; idx < (n >> 2); idx += (n >> 2))
+        if (lane < (n >> 2))
         {
+            uint idx = lane;
             uint j  = idx & (m - 1u);
             uint i0 = (idx - j) * 4u + j;
             uint i1 = i0 + m, i2 = i0 + 2u * m, i3 = i0 + 3u * m;
@@ -1061,8 +1088,9 @@ void FFTStages2FusedN(uint lane, uint n, uint log2n, bool forward)
     for (; s + 1 < log2n; s += 2)
     {
         uint m = 1u << s;
-        for (uint idx = lane; idx < (n >> 2); idx += (n >> 2))
+        if (lane < (n >> 2))
         {
+            uint idx = lane;
             uint j  = idx & (m - 1u);
             uint i0 = (idx - j) * 4u + j;
             uint i1 = i0 + m, i2 = i0 + 2u * m, i3 = i0 + 3u * m;
@@ -1227,12 +1255,16 @@ void KernelFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     uint row  = dtid.y;
     uint lane = gtid.x;
 
+    float blue0 = 0.0, blue1 = 0.0;
+    bool  second = false;
     for (uint k = lane; k < FFT_SIZE; k += FFT_THREADS)
     {
         float2 g = float2(((float)k + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
         float3 kern = SampleKernel(g);
         g_fft0[GIDX(BitRev(k))] = float2(kern.r, 0.0);
         g_fft1[GIDX(BitRev(k))] = float2(kern.g, 0.0);
+        if (second) blue1 = kern.b; else blue0 = kern.b;
+        second = true;
     }
     barrier();
 
@@ -1246,11 +1278,11 @@ void KernelFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     }
     barrier();
 
+    second = false;
     for (uint k3 = lane; k3 < FFT_SIZE; k3 += FFT_THREADS)
     {
-        float2 g = float2(((float)k3 + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
-        float3 kern = SampleKernel(g);
-        g_fft0[GIDX(BitRev(k3))] = float2(kern.b, 0.0);
+        g_fft0[GIDX(BitRev(k3))] = float2(second ? blue1 : blue0, 0.0);
+        second = true;
     }
     barrier();
 
@@ -1321,7 +1353,12 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
         return;
 
     int2 p = int2((int)dtid.x, (int)dtid.y);
-    float2 d = ((float2)p + 0.5) * RCP_BAKE_SIZE - 0.5;
+    // Put the pupil at the FFT origin (wrapped across the corners) so its Fourier spectrum has no
+    // (-1)^(kx+ky) sign alternation; bilinear resampling of that alternating spectrum carved a
+    // checkerboard of zero lines through the baked PSF. stPupil stays centred for DebugView 3 and DustSum.
+    int2 pShift = int2((p.x + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1),
+                       (p.y + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1));
+    float2 d = ((float2)pShift + 0.5) * RCP_BAKE_SIZE - 0.5;
 
     // Once for the whole texel: the pupil is a lens property, and the mask below is evaluated four times.
     ApertureState pupil = LoadAperture();
@@ -1348,7 +1385,7 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
 
     // x is the geometric mask on its own, y the dust: DustSumCS needs the pupil's shape without the dirt in it,
     // and the light that dirt blocks separately, because that light has to reappear as the veiling wing.
-    tex2Dstore(stPupil, p, float4(geom, dirt, 0.0, 0.0));
+    tex2Dstore(stPupil, pShift, float4(geom, dirt, 0.0, 0.0));
 }
 
 // One reduction for every bake statistic. Both callers dispatch a single group, so the sum lands on
@@ -1462,6 +1499,7 @@ void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 // The PSF grid spans the frame, so the whole lobe is inside it and the wing carries half the blocked light. A
 // Gaussian of sigma = 0.53 r1 puts 84 % of its energy inside the Airy core, and its normalisation is exact.
 
+[shader("compute")]
 void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BakeNeeded() || LensDirtScatter <= 0.0 || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
@@ -1575,7 +1613,9 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float s = 1.0 + disp * (2.0 * t - 1.0);
         s = max(s, 0.05);
 
-        float2 uvS = frac(dC / s + 0.5 * RCP_BAKE_SIZE);
+        // APERTURE_PSF_SCALE maps the core across several FFT texels; without it the physical scale is
+        // sub-texel and the kernel collapses to almost a delta. Dispersion still stretches radially by s.
+        float2 uvS = frac(dC / (s * APERTURE_PSF_SCALE) + 0.5 * RCP_BAKE_SIZE);
 
         // Linear, not a truncated texel fetch: this is a fractional resample of a periodic spectrum, and
         // truncating it printed stair-steps across the spectral fan.
@@ -1633,7 +1673,10 @@ void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float3 energy = 1.0 / max(dc, 1e-8);
     energy = lerp(energy, float3(1.0, 1.0, 1.0), step(dc, float3(1e-8, 1e-8, 1e-8)));
 
-    float3 centre = SampleKernel(float2(0.5, 0.5));
+    // Grid UV 0.5 is halfway between the two centre samples; the inverse-shift origin is the integer
+    // texel at FFT_SIZE/2, whose centre is 0.5 + 0.5/FFT_SIZE.
+    float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE);
+    float3 centre = SampleKernel(centerGrid);
     float  peak   = max(max(centre.r, centre.g), max(centre.b, 1e-8));
 
     tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak));
@@ -1657,6 +1700,7 @@ bool BloomNeeded()
     Image fft
 ==============================================================================*/
 
+[shader("compute")]
 void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BloomNeeded())
@@ -1679,14 +1723,36 @@ void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     float blue0 = 0.0, blue1 = 0.0;
     bool  second = false;
 
+    // GridToScreen divides by ContentSize, so one grid cell covers RCP_FFT_SIZE / ContentSize in screen UV.
+    float2 cell = RCP_FFT_SIZE / ContentSize();
+    float2 quarter = cell * 0.25;
+
     for (uint k = lane; k < FFT_SIZE; k += FFT_THREADS)
     {
         float2 g = float2(((float)k + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
         float2 s = GridToScreen(g);
 
+        // One cell covers several screen pixels, so a single center tap misses small glints between grid
+        // centers. Average the four quarter-cell taps instead: this is a 2x2 prefilter of the bright pass.
         float3 c = float3(0.0, 0.0, 0.0);
-        if (s.x >= 0.0 && s.x <= 1.0 && s.y >= 0.0 && s.y <= 1.0)
-            c = PrefilterLinear(SceneLinear(s), s);
+        float valid = 0.0;
+        [unroll]
+        for (int qy = 0; qy < 2; ++qy)
+        {
+            [unroll]
+            for (int qx = 0; qx < 2; ++qx)
+            {
+                float2 s2 = s + float2((qx == 0) ? -quarter.x : quarter.x,
+                                       (qy == 0) ? -quarter.y : quarter.y);
+                if (s2.x >= 0.0 && s2.x <= 1.0 && s2.y >= 0.0 && s2.y <= 1.0)
+                {
+                    c += PrefilterLinear(SceneLinear(s2), s2);
+                    valid += 1.0;
+                }
+            }
+        }
+        if (valid > 0.0)
+            c /= valid;
 
         g_fft0[GIDX(BitRev(k))] = float2(c.r, c.g);
         if (second) blue1 = c.b; else blue0 = c.b;
@@ -2010,8 +2076,8 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     else if (DebugView == 3)
     {
         // Pupil and kernel side by side. Each half is a square window in kernel space, so the
-        // frame's aspect cannot stretch the pattern; both are normalized to their own peak and
-        // never apply artistic controls (Beam Emphasis), or the view cannot be trusted.
+        // frame's aspect cannot stretch the pattern; both are normalized to their own peak. The kernel
+        // half shows the baked PSF (including Beam Emphasis and Kernel Dehaze), matching what is convolved.
         float2 px     = uv * float2(BUFFER_WIDTH, BUFFER_HEIGHT);
         float  side   = min(BUFFER_WIDTH * 0.5, BUFFER_HEIGHT);
         bool   right  = uv.x >= 0.5;
@@ -2024,8 +2090,9 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 #if KERNEL_MODE == 1
         if (right)
         {
-            float3 ks = tex2Dlod(sApertureKernelPoint, float4(k, 0.0, 0.0)).rgb;
-            float3 kc = tex2Dlod(sApertureKernelPoint, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+            float2 centerK = float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE);
+            float3 ks = tex2Dlod(sApertureKernelPoint, float4(k + (centerK - 0.5), 0.0, 0.0)).rgb;
+            float3 kc = tex2Dlod(sApertureKernelPoint, float4(centerK, 0.0, 0.0)).rgb;
             float  kp = max(max(kc.r, max(kc.g, kc.b)), 1e-12);
             v = DehazeKernel(saturate(ks / kp));
         }
@@ -2077,11 +2144,12 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         {
 #if KERNEL_MODE == 1
 
-            float2 kuv5 = 0.5 + (l - 0.5) * 0.5;
+            float2 centerK = float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE);
+            float2 kuv5 = centerK + (l - 0.5) * 0.5;
             float3 ks5  = tex2Dlod(sApertureKernelPoint, float4(kuv5, 0.0, 0.0)).rgb;
-            float3 kc5  = tex2Dlod(sApertureKernelPoint, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+            float3 kc5  = tex2Dlod(sApertureKernelPoint, float4(centerK, 0.0, 0.0)).rgb;
             float  kp5  = max(max(kc5.r, max(kc5.g, kc5.b)), 1e-12);
-            float3 kv5  = pow(saturate(ks5 / kp5), ApertureRayGain());
+            float3 kv5  = DehazeKernel(saturate(ks5 / kp5));
             outc = pow(saturate(kv5), 1.0 / 2.2);
 #else
             outc = pow(saturate(max(SampleKernel(l), 0.0)), 1.0 / 2.2);
@@ -2091,16 +2159,17 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
             outc = max(BloomAt(l), 0.0);
         else if (q5.x < 1.0 && q5.y >= 1.0)
         {
-            float4 a = tex2D(sImageA, l);
+            // The inverse pass has already overwritten TexImageA with the spatial (R, G, B) bloom; only
+            // TexImageB still holds a frequency spectrum (blue), so reading A here mixed the scene into the tile.
             float4 b = tex2D(sImageB, l);
-            float m = length(a.xy) + length(a.zw) + length(b.xy);
+            float m = length(b.xy);
             outc = log(1.0 + 5.0 * m).xxx;
         }
         else
         {
 
             float pk5 = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a;
-            outc = saturate((log10(max(pk5, 1e-9)) + 9.0) / 9.0).xxx;
+            outc = saturate((log10(max(pk5, 1e-3)) + 3.0) / 9.0).xxx;
         }
     }
 

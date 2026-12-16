@@ -984,6 +984,62 @@ def test_psf_balance():
           bool(re.search(r'acc\s*/\=\s*max\(wSum', text)))
     check('bake samples the spectrum with dC centered on the DC texel',
           bool(re.search(r'\(float2\(o\)\s*-\s*\(float\)\(BAKE_SIZE\s*/\s*2\)\)', text)))
+    check('procedural PSF is scaled so its core spans multiple FFT texels',
+          '#define APERTURE_PSF_SCALE 2.0' in text
+          and 'dC / (s * APERTURE_PSF_SCALE)' in text)
+    check('aperture kernel sampling aligns the PSF center to half a bake texel',
+          'float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE' in text
+          and 'float2 d = gridUV - centerGrid;' in text
+          and 'frac(0.5 + 0.5 * RCP_BAKE_SIZE + d)' in text
+          and 'SampleKernel(centerGrid)' in text)
+
+    # Mirror SampleKernel's coordinate map and assert the peak stays on the integer FFT origin for every
+    # rotation/scale combination. The old 0.5 pivot moved it one texel at 90 degrees and sqrt(2) at 180.
+    def _kernel_peak_index(n, rotation, scale, stretch=1.0):
+        center = 0.5 + 0.5 / n
+        peak = 0.5 + 0.5 / (2 * n)       # aperture peak centre in kernel UV (BAKE_SIZE = 2*FFT_SIZE)
+        ang = math.radians(-rotation)
+        ca, sa = math.cos(ang), math.sin(ang)
+        best, best_err = None, 1e9
+        for k in range(n):
+            g = (k + 0.5) / n
+            dx, dy = g - center, g - center
+            dx, dy = (dx * ca - dy * sa) / scale, (dx * sa + dy * ca) / scale / stretch
+            u = (peak + dx) % 1.0
+            v = (peak + dy) % 1.0
+            err = abs(u - peak) + abs(v - peak)
+            if err < best_err:
+                best, best_err = k, err
+        return best, best_err
+    bad = []
+    for rotation in (0.0, 90.0, 180.0, -90.0, 30.0):
+        for scale in (1.0, 3.0):
+            idx, err = _kernel_peak_index(512, rotation, scale)
+            if idx != 256 or err > 2e-5:
+                bad.append('%g/%g->%d %.2g' % (rotation, scale, idx, err))
+    check('kernel peak stays at FFT_SIZE/2 under rotation and scale', not bad, str(bad))
+    check('pupil is shifted to the FFT origin for bilinear spectrum sampling',
+          'pShift' in text and 'stPupil, pShift' in text
+          and 'stBakeA, p' in text)
+    check('quadrant spectrum tile only reads the surviving blue spectrum',
+          'float m = length(b.xy);' in text
+          and 'length(a.xy) + length(a.zw) + length(b.xy);' not in text)
+    check('compute entry points carry shader attributes',
+          '[shader("compute")]\nvoid BakeWingCS' in text
+          and '[shader("compute")]\nvoid ImageFFTXCS' in text)
+    check('image FFT prefilter samples four quarter-cell taps',
+          'float2 cell = RCP_FFT_SIZE / ContentSize();' in text
+          and 'float2 quarter = cell * 0.25;' in text
+          and 'for (int qy = 0; qy < 2; ++qy)' in text
+          and 'c /= valid;' in text)
+    check('FFT scene samples guard non-finite backbuffer values for 6.8',
+          'all(abs(c) < 1e30)' in text and 'all(abs(linearColor) < 1e30)' in text
+          and 'isfinite(' not in text)
+    kernel_x = re.search(r'void KernelFFTXCS\(.*?\n\}', text, re.S)
+    check('kernel FFT reuses cached blue taps across the transform',
+          kernel_x is not None and 'blue0' in kernel_x.group(0)
+          and 'blue1' in kernel_x.group(0)
+          and kernel_x.group(0).count('SampleKernel(g)') == 1)
 
     # The spectrum debug view reads TexImageA/B, and the inverse passes are exactly what overwrite them - so both of
     # them have to stand down on the frame it is showing, or the view renders the spatial bloom normalised by padding.
@@ -1096,7 +1152,7 @@ def test_dust_wing():
     # An opaque speck and the outside of the pupil both appear as zero in mask * dirt, so the dust
     # figure cannot be recovered by dividing. The bake publishes the geometric mask instead.
     check('the bake stores the geometric mask beside the dust',
-          bool(re.search(r'tex2Dstore\(stPupil, p, float4\(geom, dirt, 0\.0, 0\.0\)\)', code)),
+          bool(re.search(r'tex2Dstore\(stPupil, pShift, float4\(geom, dirt, 0\.0, 0\.0\)\)', code)),
           'channels x/y must hold the geometric mask and the dust separately, not mask * dirt')
 
     body = re.search(r'void DustSumCS\(.*?\n\}', code, re.S)
