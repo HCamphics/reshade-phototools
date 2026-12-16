@@ -723,17 +723,47 @@ def _luma(c):
     return 0.2126 * float(c[0]) + 0.7152 * float(c[1]) + 0.0722 * float(c[2])
 
 
-def _denoise(centre, centre_guide, taps, guide_scale, lum_stop, strength, clamp_range):
-    """Mirror of DenoiseSeed / DenoiseAdd / DenoiseResolve."""
+DENOISE_CHROMA_SCALE = 16.0
+DENOISE_HIGHLIGHT_RATIO = 0.08
+
+
+def _chroma(c, l):
+    """Mirror of DenoiseChroma: luma-normalised chroma, attenuated on bright pixels."""
+    c = np.array(c, float)
+    ly = max(float(l), 0.0)
+    return (c - l) / (ly + 0.05) / (1.0 + ly)
+
+
+def _denoise(centre, centre_guide, taps, guide_scale, lum_stop, strength, clamp_range,
+             centre_guide2=None, guide_scale2=0.0):
+    """Mirror of DenoiseSeed / DenoiseAddWeight / DenoiseAddTwoGuidesVariance / DenoiseResolve."""
     s, w = np.array(centre, float), 1.0
-    c_luma = _luma(centre)
+    c = np.array(centre, float)
+    c_luma = _luma(c)
+    c_chroma = _chroma(c, c_luma)
     lo = hi = c_luma
-    for payload, guide in taps:
-        lp = _luma(payload)
+    hi_fade = min(max(c_luma - 0.5, 0.0), 1.0)
+    for tap in taps:
+        if len(tap) == 3:
+            payload, guide, guide2 = tap
+        else:
+            payload, guide = tap
+            guide2 = guide
+        p = np.array(payload, float)
+        lp = _luma(p)
         dg = guide - centre_guide
+        guide_w = 2.0 ** (-dg * dg * guide_scale)
+        if centre_guide2 is not None:
+            dg2 = guide2 - centre_guide2
+            guide_w *= 2.0 ** (-dg2 * dg2 * guide_scale2)
         dl = lp - c_luma
-        weight = (2.0 ** (-dg * dg * guide_scale)) * (2.0 ** (-dl * dl / (lum_stop * lum_stop))) * strength
-        s += np.array(payload, float) * weight
+        wl = 2.0 ** (-dl * dl / (lum_stop * lum_stop))
+        dc = _chroma(p, lp) - c_chroma
+        wc = 2.0 ** (-float(np.dot(dc, dc)) * DENOISE_CHROMA_SCALE)
+        ldiff = abs(lp - c_luma) / max(c_luma, 1e-4)
+        whi = 1.0 + (2.0 ** (-(ldiff / DENOISE_HIGHLIGHT_RATIO) ** 2) - 1.0) * hi_fade
+        weight = guide_w * wl * wc * whi * strength
+        s += p * weight
         w += weight
         lo, hi = min(lo, lp), max(hi, lp)
     out = s / max(w, 1e-6)
@@ -881,6 +911,38 @@ for _scale in (0.16, 16.0):
 _seq = [_luma(_denoise(_centre, 0.5, _hi_taps, 0.16, 5.0, s, True)) for s in (0.0, 0.25, 0.5, 1.0, 2.0)]
 print('  strength 0/0.25/0.5/1/2 -> ' + ', '.join('%.3f' % v for v in _seq))
 ok_dn &= all(b >= a - 1e-12 for a, b in zip(_seq, _seq[1:]))
+
+# 5b. Chroma and highlight preservation. A red centre and blue tap have similar-ish luma; the chroma
+#     term must keep the result on the red side instead of letting the luma-only average turn it grey.
+_red = (0.6, 0.2, 0.2)
+_blue = (0.2, 0.2, 0.6)
+_c_out = _denoise(_red, 0.5, [(_blue, 0.5)] * 8, 0.16, 5.0, 1.0, True)
+print('  chroma: red centre + blue taps -> %s' % np.round(_c_out, 3))
+ok_dn &= bool(_c_out[0] > _c_out[2] + 0.01)
+# Dark, mildly coloured neighbours must not be frozen out by the normalisation floor.
+_d0 = (0.05, 0.03, 0.03)
+_d1 = (0.03, 0.05, 0.03)
+_dc = _chroma(_d1, _luma(_d1)) - _chroma(_d0, _luma(_d0))
+_wc = 2.0 ** (-float(np.dot(_dc, _dc)) * DENOISE_CHROMA_SCALE)
+print('  chroma weight on a true dark colour step (luma ~0.03-0.04): %.3f' % _wc)
+ok_dn &= _wc > 0.2
+# Bright-centre grain must stay unbiased: equal dimmer and brighter neighbours around 2.0 return 2.0.
+_bright_c = (2.0, 2.0, 2.0)
+_sym_t = [((1.8, 1.8, 1.8), 0.5), ((2.2, 2.2, 2.2), 0.5)] * 4
+_hi_out = _luma(_denoise(_bright_c, 0.5, _sym_t, 0.16, 5.0, 1.0, True))
+print('  highlight: bright centre 2.0 with 1.8/2.2 symmetric grain -> %.6f' % _hi_out)
+ok_dn &= abs(_hi_out - 2.0) < 1e-6
+# Two distinct guides multiply; with the second guide far away the result must move closer to centre.
+_one = _denoise((0.3, 0.3, 0.3), 0.5, [((0.6, 0.6, 0.6), 0.4)], 16.0, 1.0, 1.0, True)
+_two = _denoise((0.3, 0.3, 0.3), 0.5, [((0.6, 0.6, 0.6), 0.4, 0.8)], 16.0, 1.0, 1.0, True,
+                centre_guide2=0.5, guide_scale2=16.0)
+_gw = (2.0 ** (-(0.4 - 0.5) ** 2 * 16.0)) * (2.0 ** (-(0.8 - 0.5) ** 2 * 16.0))
+_wl = 2.0 ** (-((0.6 - 0.3) / 1.0) ** 2)
+_w2 = _gw * _wl
+_expect2 = (0.3 + 0.6 * _w2) / (1.0 + _w2)
+print('  two guides: one-guide %.3f, two-guide %.6f, expected %.6f (centre 0.300)'
+      % (_luma(_one), _luma(_two), _expect2))
+ok_dn &= abs(_luma(_two) - _expect2) < 1e-12
 
 # 6. The variance-aware tolerance: exact at scale 0 (so the shipped look is reproducible), and squared
 #    tolerances adding with the variance rather than sigmas doing something undefined near zero.

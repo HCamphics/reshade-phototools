@@ -1202,21 +1202,25 @@ void DoFVariance_CS(uint3 tid : SV_DispatchThreadID)
 
 // One tap, written out eight times by the pass below: a stacked [unroll] over a body with `continue` is a
 // shape DXC refuses to unroll.
-void DenoiseTap(float2 t, float coc0, float n0a, float lumStop, float2 variance,
+void DenoiseTap(float2 t, float coc0, float n0a, float f0a, float nearCoc0, float lumStop, float2 variance,
                 inout DenoiseAccum fAcc, inout DenoiseAccum nAcc)
 {
     float4 ft = tex2Dlod(sFar,       float4(t, 0.0, 0.0));
     float4 nt = tex2Dlod(sNear,      float4(t, 0.0, 0.0));
     float  g  = tex2Dlod(sGatherCoC, float4(t, 0.0, 0.0)).r;
+    float  nc = tex2Dlod(sCoCSmall,  float4(t, 0.0, 0.0)).r;
 
-    // Defocus: a tap with a different CoC is a different surface. This is the stop that holds
-    // silhouettes together, because depth is the only geometry a DoF pass can see. Half weight at 2.5 px
-    // of CoC difference.
-    DenoiseAddVariance(fAcc, ft, g,    coc0, 0.16, lumStop, variance.r, DenoiseVariance, Denoise);
+    // Far layer: defocus range plus its coverage fade. Two separate stops, one shared payload weight.
+    DenoiseAddTwoGuidesVariance(fAcc, ft,
+                                g, coc0, 0.16,    ft.a, f0a, 16.0,
+                                lumStop, variance.r, DenoiseVariance, Denoise);
 
-    // Coverage: the near layer's own boundary, which has nothing to do with depth. Half weight at a
-    // quarter of full coverage.
-    DenoiseAddVariance(nAcc, nt, nt.a, n0a,  16.0, lumStop, variance.g, DenoiseVariance, Denoise);
+    // Near layer: coverage boundary plus its own near CoC. Coverage alone could exchange grain between
+    // two near-blurred surfaces at different blur radii; the total gather reach would be dominated by a
+    // far halo at the same pixel.
+    DenoiseAddTwoGuidesVariance(nAcc, nt,
+                                nt.a, n0a, 16.0,  nc, nearCoc0, 0.16,
+                                lumStop, variance.g, DenoiseVariance, Denoise);
 }
 
 // The tap's uv. Uses the caller's p, hi and rcp, which exist only to keep eight calls short.
@@ -1250,6 +1254,8 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
+    float  nearCoc0 = tex2Dlod(sCoCSmall, float4(uv, 0.0, 0.0)).r;
+
     // Luminance tolerance in linear luma. A wide disc is sampled by fewer taps per unit area, so it
     // has more variance and may look further afield for samples that agree with it.
     // Tied to the local level as well as to the radius: a flat dark bokeh disc has almost no variance to
@@ -1267,14 +1273,14 @@ void DoFDenoise_CS(uint3 tid : SV_DispatchThreadID)
     DenoiseAccum fAcc = DenoiseSeed(f0);
     DenoiseAccum nAcc = DenoiseSeed(n0);
 
-    DenoiseTap(DN_TEXEL(-1, -1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL( 0, -1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL( 1, -1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL(-1,  0), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL( 1,  0), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL(-1,  1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL( 0,  1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
-    DenoiseTap(DN_TEXEL( 1,  1), coc0, n0.a, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL(-1, -1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL( 0, -1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL( 1, -1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL(-1,  0), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL( 1,  0), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL(-1,  1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL( 0,  1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
+    DenoiseTap(DN_TEXEL( 1,  1), coc0, n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);
 
     // The far layer takes the overshoot clamp; the near layer is premultiplied by a coverage and is left
     // as it was, which is also what the shipped look was tuned against.

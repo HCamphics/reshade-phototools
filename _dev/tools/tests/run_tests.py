@@ -2432,6 +2432,7 @@ def test_depth_of_field():
 
     fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
     af = find_shader('HC_AutoFocus.fxh').read_text(encoding='utf-8')
+    denoise = find_shader('HC_Denoise.fxh').read_text(encoding='utf-8')
 
     # The autofocus owns its state pair, its measurement and its pass; the DoF file owns only the dispatch.
     check('autofocus is a separate module with the state carry helper',
@@ -2545,6 +2546,18 @@ def test_depth_of_field():
     check('a sharp block of tiles skips the upsample',
           'float Bounds1(int2 tile, float2 rcp)' in fx and 'if (tMax >= 1.5)' in fx)
 
+    check('the denoise weights include chroma and symmetric highlight preservation',
+          'HC_DENOISE_CHROMA_SCALE' in denoise and 'HC_DENOISE_HIGHLIGHT_RATIO' in denoise
+          and 'DenoiseChroma' in denoise and 'wHi' in denoise
+          and 'DenoiseAddTwoGuidesVariance' in denoise)
+    check('the two-guide weight is a product of independent guide terms',
+          'float wg = exp2(-dgA * dgA * scaleA) * exp2(-dgB * dgB * scaleB);' in denoise)
+    check('both DoF layers are guided by CoC plus coverage',
+          fx.count('DenoiseAddTwoGuidesVariance(') == 2
+          and re.search(r'g, coc0, 0\.16,\s*ft\.a, f0a, 16\.0', fx) is not None
+          and re.search(r'nt\.a, n0a, 16\.0,\s*nc, nearCoc0, 0\.16', fx) is not None
+          and 'float  nc = tex2Dlod(sCoCSmall' in fx
+          and fx.count(', n0.a, f0.a, nearCoc0, lumStop, variance, fAcc, nAcc);') == 8)
     # A layer's coverage fades in rather than switching at 1e-6, which was a 2x2 notch out of every boundary.
     check('layer coverage fades in', 'saturate(farW * 4.0)' in fx and 'step(1e-6, farW)' not in fx)
 
