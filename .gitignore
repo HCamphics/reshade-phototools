@@ -33,22 +33,22 @@ sopt-out/
 *.kate-swp
 
 # Add-on build artefacts: the SDK is fetched, never committed
-addon/deps/
-addon/build/
+_dev/archive/helper-addon/deps/
+_dev/archive/helper-addon/build/
 
 # testbed run artefacts
 _dev/testbed-out/
 
 # Design scratch and notes that are not part of the pack: the add-on spec drafts, their mockups, and the testbed's
 # live plan. Move any of these into the repo proper and delete the matching line if you want it published.
-addon/addon idea.txt
-addon/addon pseudocode.txt
-addon/addon ui mockup.png
-addon/phototools_helper_mockup.py
-addon/ADDON-PLAN.md
-addon/info.txt
+_dev/archive/helper-addon/addon idea.txt
+_dev/archive/helper-addon/addon pseudocode.txt
+_dev/archive/helper-addon/addon ui mockup.png
+_dev/archive/helper-addon/phototools_helper_mockup.py
+_dev/archive/helper-addon/ADDON-PLAN.md
+_dev/archive/helper-addon/info.txt
 TESTING_PLAN.md
-addon/Addon should be.txt
-addon/Addon Extras.txt
-addon/nightplans.txt
+_dev/archive/helper-addon/Addon should be.txt
+_dev/archive/helper-addon/Addon Extras.txt
+_dev/archive/helper-addon/nightplans.txt
 .clinerules

@@ -1,0 +1,1421 @@
+Both issues—the broken `HC_CameraLink` detection and the UI layout diverging from `addon ui mockup_2.png` and `phototools_helper_mockup.py`—come from two specific places in `main_4.cpp`.
+
+### 1. Why `HC_CameraLink` Was Still Not Recognized
+
+In `main_4.cpp`, `index_uniform_cb` and `index_texture_cb` call `get_uniform_variable_effect_name` and `get_texture_variable_effect_name`, while `scan_techniques_cb` chops off the last character of every technique name:
+
+* In `scan_techniques_cb`, ReShade's `get_technique_name(technique, name, &size)` writes `strlen(name)` (without the null terminator) into `size`, so `std::string text(name, size > 1 ? size - 1 : 0)` truncates `"HC_CameraLink"` to `"HC_CameraLin"`. That breaks `link_index()` (`g.techniques[i].name == "HC_CameraLink"`).
+
+
+* In `index_uniform_cb` / `index_texture_cb` and `lower_file_name`, `hc_controls.h` stores effect names without `.fx` (just like `hc::kRecommendedOrder` has `"HC_CameraLink"`), whereas `get_uniform_variable_effect_name` returns `"HC_CameraLink.fx"`. Because `lower_file_name` does not strip `.fx`, `"hc_cameralink" != "hc_cameralink.fx"`, so `lookup_uniform` and `lookup_texture` return `0` for every control.
+
+
+
+---
+
+### 2. Why the UI Didn't Match `addon ui mockup_2.png`
+
+`main_4.cpp` renders a horizontal `ImGui::BeginTabBar` with `Stack / Lens / Lens Dirt / Look / Status` tabs instead of the vertical single-column layout in `addon ui mockup_2.png` and `phototools_helper_mockup.py`:
+
+* **Camera Setup** master dropdown (`Custom`, `Deakins Open Gate`, `70s Soviet Street`, `Sci-Fi Anamorphic`).
+
+
+* **Camera body** dropdown + custom sliders (`Base ISO`, `Gamut`, `Read Noise`).
+
+
+* **Lens & aperture** dropdown + centered 140×140 `aperture` / `psf` texture preview (backed by `HC_CameraLink` / `HC_FFTBloom` texture bindings) with the `aperture` / `psf` selector right underneath.
+
+
+* **Sensor** dropdown + vector `ImDrawList` gate diagram showing the dark housing, reference gate bezel, warm beige sensor rectangle, and `35 mm` / `12 mm` dimension labels.
+
+
+* **Mastering** dropdown + `pre-balancing` and `amount` sliders.
+
+
+* **Advanced settings** collapsing header at the bottom (housing stack status/auto-order, Lens Dirt controls + preview, Lens Filters, and preset save/export).
+
+
+
+---
+
+### 3. Complete Drop-In Replacement (`main_4.cpp`)
+
+Below is the updated `main_4.cpp` fixing both the `HC_CameraLink` name/extension lookup and rebuilding `draw_panel` to match `addon ui mockup_2.png` and `phototools_helper_mockup.py` using real `effect_runtime` uniforms and `ImDrawList` vectors.
+
+```cpp
+/*==============================================================================
+
+    HC Phototools Helper - a ReShade 6.8+ add-on for the HCamphicsPhotoTools pack.
+
+    Matches the vertical Phototools Helper layout:
+      - Camera Setup (master rig presets)
+      - Camera body (ISO, gamut, read noise)
+      - Lens & aperture (shader-baked aperture / PSF preview + lens controls)
+      - Sensor (live ImDrawList gate diagram + sensor gate sliders)
+      - Mastering (LUT / grade + pre-balancing + amount)
+      - Advanced settings (stack order check, lens dirt map, filters, preset save)
+
+    ReShade 6.8.0 / API 20. Single-player titles only.
+
+==============================================================================*/
+
+#include <imgui.h>
+#include <reshade.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "hc_controls.h"
+#include "lens_file.h"
+
+namespace {
+
+using namespace reshade::api;
+
+struct resolved_control
+{
+    const hc::control      *spec = nullptr;
+    effect_uniform_variable var {};
+};
+
+struct technique_row
+{
+    effect_technique handle {};
+    std::string      name;
+    bool             enabled = false;
+};
+
+struct look_control
+{
+    std::string             effect;
+    std::string             name;
+    effect_uniform_variable var {};
+    uint32_t                count = 1;
+    bool                    is_float = true;
+};
+
+bool is_float_format(format base)
+{
+    return base == format::r32_float || base == format::r32g32_float
+        || base == format::r32g32b32_float || base == format::r32g32b32a32_float
+        || base == format::r16_float || base == format::r16g16_float;
+}
+
+struct state
+{
+    HMODULE         module = nullptr;
+    effect_runtime *runtime = nullptr;
+
+    std::vector<resolved_control> lens;
+    std::vector<resolved_control> status;
+    std::vector<technique_row>    techniques;
+    std::vector<std::string>      lens_files;
+
+    std::vector<look_control>     look_controls;
+    std::vector<std::string>      look_files;
+    int                           selected_look = -1;
+    char                          look_name[64] = "My look";
+
+    std::vector<resolved_control> dirt;
+    effect_texture_variable       dirt_field {};
+    effect_texture_variable       aperture_tex {};
+    effect_texture_variable       psf_tex {};
+    bool                          dirt_preview = true;
+    int                           dirt_channel = 0;
+
+    // Mockup UI selections & cached values synced to/from shader uniforms
+    int   setup_idx      = 0;   // 0: Custom, 1: Deakins Open Gate, 2: 70s Soviet Street, 3: Sci-Fi Anamorphic
+    int   body_idx       = 0;   // 0: Custom, 1: ARRI Alexa Mini LF, 2: Sony FX3, 3: RED Komodo 6K, 4: Kodak Vision3 500T
+    int   lens_preset_ui = 0;   // 0: Custom, + loaded .ini files
+    int   preview_mode   = 0;   // 0: aperture, 1: psf
+    int   sensor_idx     = 0;   // 0: Custom, 1..7 standard gates
+    float sensor_w_mm    = 35.0f;
+    float sensor_h_mm    = 12.0f;
+
+    // Direct uniform handles for mockup sections
+    effect_uniform_variable u_focal {}, u_fstop {}, u_blades {}, u_curvature {}, u_catseye {};
+    effect_uniform_variable u_sensor_w {}, u_sensor_h {}, u_sensor_preset {};
+    effect_uniform_variable u_iso {}, u_gamut {}, u_read_noise {};
+    effect_uniform_variable u_comp {};
+    effect_uniform_variable u_master_lut {}, u_master_prebal {}, u_master_amount {};
+    effect_uniform_variable u_filter_type {}, u_filter_strength {};
+    effect_uniform_variable u_uses_dds {};
+
+    bool osd = true;
+
+    // IGCS FOV link
+    effect_uniform_variable igcs_fov {};
+    bool                    fov_follow = false;
+    float                   fov_ref_degrees = 0.0f;
+    float                   fov_ref_focal   = 0.0f;
+
+    int         selected_lens = -1;
+    char        save_name[64] = "My lens";
+    std::string message;
+    bool        dirty = true;
+};
+
+state g;
+
+// ---------------------------------------------------------------------------------------- paths & helpers
+
+std::filesystem::path addon_directory()
+{
+    if (g.module == nullptr)
+        return std::filesystem::current_path();
+
+    wchar_t buffer[MAX_PATH * 2] = {};
+    const DWORD length = GetModuleFileNameW(g.module, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0)
+        return std::filesystem::current_path();
+
+    return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+}
+
+std::filesystem::path lens_directory() { return addon_directory() / "LensPresets"; }
+std::filesystem::path look_directory() { return addon_directory() / "Looks"; }
+
+bool has_prefix(const std::string &text, const char *prefix)
+{
+    const std::size_t length = std::strlen(prefix);
+    return text.size() >= length && text.compare(0, length, prefix) == 0;
+}
+
+void set_message(const std::string &text) { g.message = text; }
+
+std::string sanitise_name(const char *typed)
+{
+    std::string out;
+    for (const char *c = typed; c != nullptr && *c != '\0' && out.size() < 48; ++c)
+    {
+        const unsigned char u = static_cast<unsigned char>(*c);
+        const bool plain = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')
+                           || u == ' ' || u == '-' || u == '_';
+        out.push_back(plain ? static_cast<char>(u) : '_');
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.'))
+        out.erase(out.begin());
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out.empty() ? std::string("My lens") : out;
+}
+
+float read_f32(effect_runtime *rt, effect_uniform_variable var, float fallback)
+{
+    if (var == 0) return fallback;
+    float v = fallback;
+    rt->get_uniform_value_float(var, &v, 1);
+    return v;
+}
+
+void write_f32(effect_runtime *rt, effect_uniform_variable var, float v)
+{
+    if (var != 0) rt->set_uniform_value_float(var, &v, 1);
+}
+
+int read_i32(effect_runtime *rt, effect_uniform_variable var, int fallback)
+{
+    if (var == 0) return fallback;
+    int32_t v = fallback;
+    rt->get_uniform_value_int(var, &v, 1);
+    return static_cast<int>(v);
+}
+
+void write_i32(effect_runtime *rt, effect_uniform_variable var, int v)
+{
+    if (var != 0)
+    {
+        const int32_t val = v;
+        rt->set_uniform_value_int(var, &val, 1);
+    }
+}
+
+effect_uniform_variable manual_switch()
+{
+    for (const resolved_control &control : g.lens)
+        if (std::strcmp(control.spec->uniform, "LensPreset") == 0)
+            return control.var;
+    return {};
+}
+
+// ---------------------------------------------------------------------------------------- enumeration
+
+std::vector<technique_row>    *s_technique_sink = nullptr;
+std::vector<effect_technique> *s_order_sink     = nullptr;
+effect_uniform_variable        s_igcs_found {};
+
+void scan_techniques_cb(effect_runtime *runtime, effect_technique technique, void *)
+{
+    char name[256] = {};
+    std::size_t size = sizeof(name);
+    runtime->get_technique_name(technique, name, &size);
+    name[sizeof(name) - 1] = '\0';
+
+    std::string text(name);
+    if (!has_prefix(text, "HC_") || s_technique_sink == nullptr)
+        return;
+
+    s_technique_sink->push_back({ technique, std::move(text), runtime->get_technique_state(technique) });
+}
+
+void collect_techniques_cb(effect_runtime *, effect_technique technique, void *)
+{
+    if (s_order_sink != nullptr)
+        s_order_sink->push_back(technique);
+}
+
+std::size_t s_technique_probe = 0;
+std::size_t s_effects_seen    = 0;
+std::size_t s_effects_stable  = 0;
+constexpr std::size_t kSettleFrames = 20;
+
+void count_techniques_cb(effect_runtime *, effect_technique, void *) { ++s_technique_probe; }
+
+std::size_t count_effects(effect_runtime *runtime)
+{
+    s_technique_probe = 0;
+    runtime->enumerate_techniques(nullptr, &count_techniques_cb, nullptr);
+    return s_technique_probe;
+}
+
+bool any_effect_loaded(effect_runtime *runtime) { return count_effects(runtime) != 0; }
+
+void scan_igcs_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+    if (std::strcmp(name, "IGCS_cameraFoV") == 0)
+        s_igcs_found = var;
+}
+
+// Strips directory path, lower-cases, and removes ".fx" so both "HC_CameraLink" and "HC_CameraLink.fx" match.
+std::string lower_file_name(const char *path)
+{
+    std::string text = path != nullptr ? path : "";
+
+    const std::size_t cut = text.find_last_of("\\/");
+    if (cut != std::string::npos)
+        text.erase(0, cut + 1);
+
+    for (char &letter : text)
+        letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+
+    if (text.size() >= 3 && text.compare(text.size() - 3, 3, ".fx") == 0)
+        text.erase(text.size() - 3);
+
+    return text;
+}
+
+bool is_pack_effect(const char *effect_name)
+{
+    const std::string name = lower_file_name(effect_name);
+    if (name.empty())
+        return false;
+
+    for (std::size_t i = 0; i < hc::kRecommendedCount; ++i)
+        if (name == lower_file_name(hc::kRecommendedOrder[i]))
+            return true;
+
+    return false;
+}
+
+void scan_look_uniform_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_uniform_variable_effect_name(var, effect, &effect_size);
+
+    if (!is_pack_effect(effect))
+        return;
+
+    char label[128] = {};
+    if (!runtime->get_annotation_string_from_uniform_variable(var, "ui_label", label))
+        return;
+
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+
+    format   base   = format::unknown;
+    uint32_t rows   = 1, cols = 1, length = 1;
+    runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+
+    const uint32_t count = rows * cols * length;
+    if (count == 0 || count > 4)
+        return;
+
+    const bool floats = is_float_format(base) || base == format::unknown;
+    if (!floats && count != 1)
+        return;
+
+    g.look_controls.push_back({ effect, name, var, count, floats });
+}
+
+// ---------------------------------------------------------------------------------------- index
+
+struct uniform_entry
+{
+    std::string             effect;
+    std::string             name;
+    effect_uniform_variable var;
+};
+
+struct texture_entry
+{
+    std::string             effect;
+    std::string             name;
+    effect_texture_variable var;
+};
+
+std::vector<uniform_entry> s_uniforms;
+std::vector<texture_entry> s_textures;
+
+void index_uniform_cb(effect_runtime *runtime, effect_uniform_variable var, void *)
+{
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_uniform_variable_effect_name(var, effect, &effect_size);
+
+    char name[128] = {};
+    runtime->get_uniform_variable_name(var, name);
+
+    if (name[0] != '\0')
+        s_uniforms.push_back({ lower_file_name(effect), name, var });
+}
+
+void index_texture_cb(effect_runtime *runtime, effect_texture_variable var, void *)
+{
+    char effect[260] = {};
+    std::size_t effect_size = sizeof(effect);
+    runtime->get_texture_variable_effect_name(var, effect, &effect_size);
+
+    char name[128] = {};
+    runtime->get_texture_variable_name(var, name);
+
+    if (name[0] != '\0')
+        s_textures.push_back({ lower_file_name(effect), name, var });
+}
+
+void index_effects(effect_runtime *runtime)
+{
+    s_uniforms.clear();
+    s_textures.clear();
+
+    runtime->enumerate_uniform_variables(nullptr, &index_uniform_cb, nullptr);
+    runtime->enumerate_texture_variables(nullptr, &index_texture_cb, nullptr);
+}
+
+effect_uniform_variable lookup_uniform(const char *effect, const char *name)
+{
+    const std::string wanted = lower_file_name(effect);
+    for (const uniform_entry &entry : s_uniforms)
+        if (entry.effect == wanted && entry.name == name)
+            return entry.var;
+    return {};
+}
+
+effect_texture_variable lookup_texture(const char *effect, const char *name)
+{
+    const std::string wanted = lower_file_name(effect);
+    for (const texture_entry &entry : s_textures)
+        if (entry.effect == wanted && entry.name == name)
+            return entry.var;
+    return {};
+}
+
+// ---------------------------------------------------------------------------------------- cache & rebuild
+
+void refresh_lens_files()
+{
+    g.lens_files.clear();
+    std::error_code ec;
+    const std::filesystem::path directory = lens_directory();
+    if (!std::filesystem::exists(directory, ec))
+        return;
+
+    for (const auto &item : std::filesystem::directory_iterator(directory, ec))
+        if (item.is_regular_file(ec) && item.path().extension() == ".ini")
+            g.lens_files.push_back(item.path().filename().string());
+
+    std::sort(g.lens_files.begin(), g.lens_files.end());
+    if (g.selected_lens >= static_cast<int>(g.lens_files.size()))
+        g.selected_lens = g.lens_files.empty() ? -1 : 0;
+}
+
+void refresh_look_files()
+{
+    g.look_files.clear();
+    std::error_code ec;
+    const std::filesystem::path directory = look_directory();
+    if (std::filesystem::exists(directory, ec))
+        for (const auto &item : std::filesystem::directory_iterator(directory, ec))
+            if (item.is_regular_file(ec) && item.path().extension() == ".ini")
+                g.look_files.push_back(item.path().filename().string());
+
+    std::sort(g.look_files.begin(), g.look_files.end());
+    if (g.selected_look >= static_cast<int>(g.look_files.size()))
+        g.selected_look = g.look_files.empty() ? -1 : 0;
+}
+
+void rebuild_controls(effect_runtime *runtime);
+bool game_fov(effect_runtime *runtime, float &degrees);
+
+void rebuild(effect_runtime *runtime)
+{
+    g.runtime = runtime;
+    g.lens.clear();
+    g.status.clear();
+    g.dirt.clear();
+    g.dirt_field = g.aperture_tex = g.psf_tex = {};
+    g.u_focal = g.u_fstop = g.u_blades = g.u_curvature = g.u_catseye = {};
+    g.u_sensor_w = g.u_sensor_h = g.u_sensor_preset = {};
+    g.u_iso = g.u_gamut = g.u_read_noise = g.u_comp = {};
+    g.u_master_lut = g.u_master_prebal = g.u_master_amount = {};
+    g.u_filter_type = g.u_filter_strength = g.u_uses_dds = {};
+    g.igcs_fov = {};
+    g.techniques.clear();
+    g.dirty = true;
+
+    if (runtime == nullptr || !any_effect_loaded(runtime))
+        return;
+
+    index_effects(runtime);
+
+    for (const hc::control &spec : hc::kLensControls)
+    {
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
+        if (var != 0)
+            g.lens.push_back({ &spec, var });
+    }
+
+    for (const hc::control &spec : hc::kStatusControls)
+    {
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
+        if (var != 0)
+            g.status.push_back({ &spec, var });
+    }
+
+    for (const hc::control &spec : hc::kDirtControls)
+    {
+        const effect_uniform_variable var = lookup_uniform(spec.effect, spec.uniform);
+        if (var != 0)
+            g.dirt.push_back({ &spec, var });
+    }
+
+    // Texture bindings for previews
+    g.dirt_field   = lookup_texture(hc::kDirtFieldEffect, hc::kDirtFieldTexture);
+    g.aperture_tex = lookup_texture("HC_CameraLink.fx", "TexHC_AperturePreview");
+    if (g.aperture_tex == 0)
+        g.aperture_tex = g.dirt_field; // fallback to pupil radius channel if dedicated preview tex is absent
+    g.psf_tex = lookup_texture("HC_FFTBloom.fx", "TexBloomKernel");
+    if (g.psf_tex == 0)
+        g.psf_tex = lookup_texture("HC_FFTBloom_Aperture.fx", "TexApertureKernel");
+
+    // Uniform handles for the UI sections
+    g.u_focal         = lookup_uniform("HC_CameraLink.fx",    "FocalLength");
+    g.u_fstop         = lookup_uniform("HC_CameraLink.fx",    "ApertureNumber");
+    g.u_blades        = lookup_uniform("HC_CameraLink.fx",    "ApertureBlades");
+    g.u_curvature     = lookup_uniform("HC_CameraLink.fx",    "BladeCurvature");
+    g.u_catseye       = lookup_uniform("HC_CameraLink.fx",    "CatsEyeVignette");
+    g.u_sensor_preset = lookup_uniform("HC_CameraLink.fx",    "SensorPreset");
+    g.u_sensor_w      = lookup_uniform("HC_CameraLink.fx",    "SensorWidth");
+    g.u_sensor_h      = lookup_uniform("HC_CameraLink.fx",    "SensorHeight");
+    g.u_iso           = lookup_uniform("HC_DigitalSensor.fx", "ISO");
+    g.u_gamut         = lookup_uniform("HC_DigitalSensor.fx", "ColorGamut");
+    g.u_read_noise    = lookup_uniform("HC_DigitalSensor.fx", "ReadNoise");
+    g.u_comp          = lookup_uniform("HC_AutoExposure.fx",  "AeCompensation");
+    g.u_master_lut    = lookup_uniform("HC_Mastering.fx",     "GradePreset");
+    g.u_master_prebal = lookup_uniform("HC_Mastering.fx",     "PreBalance");
+    g.u_master_amount = lookup_uniform("HC_Mastering.fx",     "GradeAmount");
+    g.u_filter_type   = lookup_uniform("HC_LensFilters.fx",   "FilterType");
+    g.u_filter_strength = lookup_uniform("HC_LensFilters.fx", "FilterStrength");
+    g.u_uses_dds      = lookup_uniform("HC_FFTBloom.fx",      "UseDDSKernel");
+
+    // Sync initial sensor dims if shader exposes them
+    g.sensor_w_mm = read_f32(runtime, g.u_sensor_w, g.sensor_w_mm);
+    g.sensor_h_mm = read_f32(runtime, g.u_sensor_h, g.sensor_h_mm);
+
+    s_igcs_found = {};
+    runtime->enumerate_uniform_variables(nullptr, &scan_igcs_cb, nullptr);
+    g.igcs_fov = s_igcs_found;
+
+    s_technique_sink = &g.techniques;
+    runtime->enumerate_techniques(nullptr, &scan_techniques_cb, nullptr);
+    s_technique_sink = nullptr;
+
+    refresh_lens_files();
+
+    if (g.selected_lens < 0 && !g.lens_files.empty())
+    {
+        char remembered[128] = {};
+        std::size_t size = sizeof(remembered);
+        if (reshade::get_config_value(runtime, "HC_PHOTOTOOLS_HELPER", "SelectedLens", remembered, &size))
+            for (std::size_t i = 0; i < g.lens_files.size(); ++i)
+                if (g.lens_files[i] == remembered)
+                {
+                    g.selected_lens = static_cast<int>(i);
+                    break;
+                }
+        if (g.selected_lens < 0)
+            g.selected_lens = 0;
+    }
+
+    if (!g.techniques.empty())
+        rebuild_controls(runtime);
+
+    refresh_look_files();
+    g.dirty = false;
+}
+
+// ---------------------------------------------------------------------------------------- look & lens IO
+
+void rebuild_controls(effect_runtime *runtime)
+{
+    g.look_controls.clear();
+    if (runtime != nullptr)
+        runtime->enumerate_uniform_variables(nullptr, &scan_look_uniform_cb, nullptr);
+}
+
+std::vector<hc::preset_entry> capture_look(effect_runtime *runtime)
+{
+    std::vector<hc::preset_entry> entries;
+    entries.reserve(g.look_controls.size());
+
+    for (const look_control &control : g.look_controls)
+    {
+        std::string value;
+        if (control.is_float)
+        {
+            float components[4] = {};
+            runtime->get_uniform_value_float(control.var, components, control.count);
+            for (uint32_t i = 0; i < control.count; ++i)
+            {
+                if (i > 0) value += ',';
+                value += hc::from_float(components[i]);
+            }
+        }
+        else
+        {
+            int32_t number = 0;
+            runtime->get_uniform_value_int(control.var, &number, 1);
+            value = std::to_string(number);
+        }
+        entries.push_back({ control.effect, control.name, value });
+    }
+    return entries;
+}
+
+bool apply_look(effect_runtime *runtime, const std::vector<hc::preset_entry> &entries)
+{
+    int written = 0, missing = 0, refused = 0;
+
+    for (const hc::preset_entry &entry : entries)
+    {
+        const effect_uniform_variable var = lookup_uniform(entry.section.c_str(), entry.key.c_str());
+        if (var == 0) { ++missing; continue; }
+
+        format   base   = format::unknown;
+        uint32_t rows   = 1, cols = 1, length = 1;
+        runtime->get_uniform_variable_type(var, &base, &rows, &cols, &length);
+
+        const uint32_t count  = std::max<uint32_t>(rows * cols * length, 1);
+        const bool     floats = is_float_format(base) || base == format::unknown;
+
+        if (floats)
+        {
+            float components[4] = {};
+            uint32_t parsed = 0;
+            std::size_t start = 0;
+            while (start <= entry.value.size() && parsed < count && parsed < 4)
+            {
+                const std::size_t comma = entry.value.find(',', start);
+                const std::string part = entry.value.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                double number = 0.0;
+                if (!hc::to_number(part, number)) break;
+                components[parsed++] = static_cast<float>(number);
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+            if (parsed == 0) { ++refused; continue; }
+            for (uint32_t i = parsed; i < count && i < 4; ++i)
+                components[i] = components[parsed - 1];
+            runtime->set_uniform_value_float(var, components, count);
+            ++written;
+            continue;
+        }
+
+        double number = 0.0;
+        if (!hc::to_number(entry.value, number)) { ++refused; continue; }
+        const int32_t value = static_cast<int32_t>(number);
+        runtime->set_uniform_value_int(var, &value, 1);
+        ++written;
+    }
+
+    if (written == 0)
+    {
+        set_message("Nothing applied: no matching control.");
+        return false;
+    }
+    set_message("Applied " + std::to_string(written) + " controls.");
+    return true;
+}
+
+bool apply_lens(effect_runtime *runtime, const hc::lens &lens)
+{
+    int written = 0, skipped = 0;
+    for (const resolved_control &control : g.lens)
+    {
+        const std::string *text = lens.find(control.spec->uniform);
+        if (text == nullptr) continue;
+
+        double number = 0.0;
+        if (!hc::to_number(*text, number)) { ++skipped; continue; }
+
+        switch (control.spec->kind)
+        {
+        case hc::type::f32:
+        {
+            const float value = static_cast<float>(number);
+            runtime->set_uniform_value_float(control.var, &value, 1);
+            break;
+        }
+        case hc::type::i32:
+        {
+            const int32_t value = static_cast<int32_t>(number);
+            runtime->set_uniform_value_int(control.var, &value, 1);
+            break;
+        }
+        case hc::type::boolean:
+        {
+            const bool value = number != 0.0;
+            runtime->set_uniform_value_bool(control.var, &value, 1);
+            break;
+        }
+        }
+        ++written;
+    }
+
+    if (written == 0)
+    {
+        set_message("Nothing applied: no matching control.");
+        return false;
+    }
+
+    const effect_uniform_variable preset = manual_switch();
+    if (preset != 0)
+    {
+        const int32_t manual = 0;
+        runtime->set_uniform_value_int(preset, &manual, 1);
+    }
+
+    set_message(skipped > 0 ? "Applied with warnings." : "Applied " + lens.name + ".");
+    return true;
+}
+
+hc::lens capture_current(effect_runtime *runtime, const char *name)
+{
+    hc::lens lens;
+    lens.name = (name != nullptr && *name != '\0') ? name : "Untitled lens";
+
+    for (const resolved_control &control : g.lens)
+    {
+        if (std::strcmp(control.spec->uniform, "LensPreset") == 0)
+        {
+            lens.entries.push_back({ control.spec->uniform, "0" });
+            continue;
+        }
+        double number = 0.0;
+        switch (control.spec->kind)
+        {
+        case hc::type::f32:
+        {
+            float value = 0.0f;
+            runtime->get_uniform_value_float(control.var, &value, 1);
+            number = value;
+            break;
+        }
+        case hc::type::i32:
+        {
+            int32_t value = 0;
+            runtime->get_uniform_value_int(control.var, &value, 1);
+            number = value;
+            break;
+        }
+        case hc::type::boolean:
+        {
+            bool value = false;
+            runtime->get_uniform_value_bool(control.var, &value, 1);
+            number = value ? 1.0 : 0.0;
+            break;
+        }
+        }
+        lens.entries.push_back({ control.spec->uniform, hc::from_float(number) });
+    }
+    return lens;
+}
+
+// ---------------------------------------------------------------------------------------- stack order
+
+int link_index()
+{
+    for (std::size_t i = 0; i < g.techniques.size(); ++i)
+        if (g.techniques[i].name == "HC_CameraLink")
+            return static_cast<int>(i);
+    return -1;
+}
+
+int recommended_rank(const std::string &name)
+{
+    for (std::size_t i = 0; i < hc::kRecommendedCount; ++i)
+        if (name == hc::kRecommendedOrder[i])
+            return static_cast<int>(i);
+    return static_cast<int>(hc::kRecommendedCount);
+}
+
+void apply_recommended_order(effect_runtime *runtime)
+{
+    if (g.techniques.empty()) return;
+
+    std::vector<effect_technique> all;
+    std::vector<std::size_t>      slots;
+
+    s_order_sink = &all;
+    runtime->enumerate_techniques(nullptr, &collect_techniques_cb, nullptr);
+    s_order_sink = nullptr;
+
+    for (std::size_t i = 0; i < all.size(); ++i)
+        for (const technique_row &row : g.techniques)
+            if (row.handle == all[i]) { slots.push_back(i); break; }
+
+    std::vector<effect_technique> ordered;
+    ordered.reserve(slots.size());
+    for (std::size_t slot : slots)
+        ordered.push_back(all[slot]);
+
+    std::stable_sort(ordered.begin(), ordered.end(), [runtime](effect_technique a, effect_technique b) {
+        char name_a[256] = {}, name_b[256] = {};
+        std::size_t size_a = sizeof(name_a), size_b = sizeof(name_b);
+        runtime->get_technique_name(a, name_a, &size_a);
+        runtime->get_technique_name(b, name_b, &size_b);
+        return recommended_rank(name_a) < recommended_rank(name_b);
+    });
+
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        all[slots[i]] = ordered[i];
+
+    runtime->reorder_techniques(all.size(), all.data());
+    set_message("Applied recommended order.");
+    g.dirty = true;
+}
+
+// ---------------------------------------------------------------------------------------- mockup presets & visuals
+
+const ImVec4 kBad    = ImVec4(1.00f, 0.45f, 0.40f, 1.00f);
+const ImVec4 kNotice = ImVec4(1.00f, 0.80f, 0.35f, 1.00f);
+const ImVec4 kGood   = ImVec4(0.55f, 0.90f, 0.60f, 1.00f);
+
+void apply_body_preset(effect_runtime *rt, int idx)
+{
+    g.body_idx = idx;
+    if (idx == 0) return; // Custom
+    struct body_spec { int iso; int gamut; float noise; };
+    static constexpr body_spec kBodies[] = {
+        { 800, 0, 1.8f }, // Custom
+        { 800, 1, 1.1f }, // ARRI Alexa Mini LF
+        { 640, 2, 1.3f }, // Sony FX3 / A7S III
+        { 800, 3, 1.6f }, // RED Komodo 6K
+        { 500, 4, 2.4f }, // Kodak Vision3 500T
+    };
+    const body_spec &b = kBodies[std::clamp(idx, 0, 4)];
+    write_i32(rt, g.u_iso, b.iso);
+    write_i32(rt, g.u_gamut, b.gamut);
+    write_f32(rt, g.u_read_noise, b.noise);
+}
+
+void apply_sensor_preset(effect_runtime *rt, int idx)
+{
+    g.sensor_idx = idx;
+    static constexpr float kSensors[][2] = {
+        { 35.0f, 12.0f }, // Custom (matches mockup 35 mm x 12 mm)
+        { 36.0f, 24.0f }, // Full Frame 35mm
+        { 36.7f, 25.5f }, // ARRI Open Gate
+        { 24.9f, 18.7f }, // Super 35
+        { 37.7f, 25.2f }, // VistaVision
+        { 36.0f, 15.1f }, // 2.39:1 Scope Crop
+        { 17.3f, 13.0f }, // Micro Four Thirds
+        { 54.1f, 25.6f }, // Medium Format 65
+    };
+    const int clamped = std::clamp(idx, 0, 7);
+    g.sensor_w_mm = kSensors[clamped][0];
+    g.sensor_h_mm = kSensors[clamped][1];
+    write_i32(rt, g.u_sensor_preset, clamped);
+    write_f32(rt, g.u_sensor_w, g.sensor_w_mm);
+    write_f32(rt, g.u_sensor_h, g.sensor_h_mm);
+}
+
+void apply_setup_preset(effect_runtime *rt, int idx)
+{
+    g.setup_idx = idx;
+    if (idx == 0)
+    {
+        g.body_idx = 0;
+        g.lens_preset_ui = 0;
+        g.sensor_idx = 0;
+        return;
+    }
+    if (idx == 1) // Deakins Open Gate
+    {
+        apply_body_preset(rt, 1);
+        apply_sensor_preset(rt, 2);
+        write_f32(rt, g.u_focal, 40.0f);
+        write_f32(rt, g.u_fstop, 2.3f);
+        write_i32(rt, g.u_blades, 9);
+        write_f32(rt, g.u_curvature, 0.45f);
+    }
+    else if (idx == 2) // 70s Soviet Street
+    {
+        apply_body_preset(rt, 4);
+        apply_sensor_preset(rt, 1);
+        write_f32(rt, g.u_focal, 58.0f);
+        write_f32(rt, g.u_fstop, 2.0f);
+        write_i32(rt, g.u_blades, 8);
+        write_f32(rt, g.u_curvature, 0.15f);
+    }
+    else if (idx == 3) // Sci-Fi Anamorphic
+    {
+        apply_body_preset(rt, 3);
+        apply_sensor_preset(rt, 5);
+        write_f32(rt, g.u_focal, 65.0f);
+        write_f32(rt, g.u_fstop, 2.0f);
+        write_i32(rt, g.u_blades, 10);
+        write_f32(rt, g.u_curvature, 0.25f);
+    }
+}
+
+// Draws the 140x140 aperture or PSF preview centered in the panel, matching addon ui mockup_2.png
+void draw_aperture_widget(effect_runtime *rt, float panel_w)
+{
+    const float side = 140.0f;
+    const float indent = std::max(0.0f, (panel_w - side) * 0.5f);
+
+    bool uses_dds = false;
+    if (g.u_uses_dds != 0)
+        rt->get_uniform_value_bool(g.u_uses_dds, &uses_dds, 1);
+    if (uses_dds)
+        g.preview_mode = 1; // lock to psf when DDS kernel is active
+
+    effect_texture_variable tex_var = (g.preview_mode == 0) ? g.aperture_tex : g.psf_tex;
+    resource_view view {}, view_srgb {};
+    if (tex_var != 0)
+        rt->get_texture_binding(tex_var, &view, &view_srgb);
+
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + side, p0.y + side);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    if (view != 0)
+    {
+        // If using dirt_field fallback in aperture mode, tint red channel (pupil radius) to white
+        const ImVec4 tint = (g.preview_mode == 0 && tex_var == g.dirt_field)
+            ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f)
+            : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+        ImGui::ImageWithBg(ImTextureRef(static_cast<ImTextureID>(view.handle)), ImVec2(side, side),
+                           ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                           ImVec4(0.0f, 0.0f, 0.0f, 1.0f), tint);
+    }
+    else
+    {
+        // Vector fallback drawing exact polygonal aperture from live uniforms when texture is not yet baked
+        dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255));
+        const int blades = std::clamp(read_i32(rt, g.u_blades, 7), 3, 16);
+        const float cx = (p0.x + p1.x) * 0.5f;
+        const float cy = (p0.y + p1.y) * 0.5f;
+        const float r  = side * 0.36f;
+
+        ImVec2 poly[16];
+        for (int i = 0; i < blades; ++i)
+        {
+            const float ang = -1.5707963f + (6.2831853f * static_cast<float>(i)) / static_cast<float>(blades);
+            poly[i] = ImVec2(cx + std::cos(ang) * r, cy + std::sin(ang) * r);
+        }
+        dl->AddConvexPolyFilled(poly, blades, IM_COL32(250, 250, 252, 255));
+        ImGui::Dummy(ImVec2(side, side));
+    }
+
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+    ImGui::SetNextItemWidth(side);
+    ImGui::BeginDisabled(uses_dds);
+    ImGui::Combo("##preview_mode", &g.preview_mode, "aperture\0psf\0");
+    ImGui::EndDisabled();
+}
+
+// Draws the vector sensor gate diagram from addon ui mockup_2.png (35 mm x 12 mm beige sensor inside dark bezel)
+void draw_sensor_gate_widget(float panel_w)
+{
+    const float canvas_w = 156.0f;
+    const float canvas_h = 108.0f;
+    const float indent = std::max(0.0f, (panel_w - canvas_w) * 0.5f);
+
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + canvas_w, p0.y + canvas_h);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    // Outer dark housing & inner reference bezel
+    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 2.0f), ImVec2(p1.x - 2.0f, p1.y - 2.0f),
+                      IM_COL32(52, 53, 56, 255), 4.0f);
+    dl->AddRect(ImVec2(p0.x + 2.0f, p0.y + 2.0f), ImVec2(p1.x - 2.0f, p1.y - 2.0f),
+                IM_COL32(72, 74, 78, 255), 4.0f, 0, 1.5f);
+
+    const ImVec2 g0(p0.x + 14.0f, p0.y + 12.0f);
+    const ImVec2 g1(p1.x - 14.0f, p1.y - 12.0f);
+    dl->AddRectFilled(g0, g1, IM_COL32(42, 43, 46, 255));
+    dl->AddRect(g0, g1, IM_COL32(130, 132, 136, 255), 0.0f, 0, 1.2f);
+
+    // Scale sensor rectangle relative to 56 x 38 mm max gate
+    const float sw = std::max(4.0f, g.sensor_w_mm);
+    const float sh = std::max(4.0f, g.sensor_h_mm);
+    const float scale = std::min(((g1.x - g0.x) - 16.0f) / 56.0f, ((g1.y - g0.y) - 18.0f) / 38.0f);
+    const float box_w = std::max(14.0f, sw * scale);
+    const float box_h = std::max(10.0f, sh * scale);
+
+    const float cx = (p0.x + p1.x) * 0.5f - 4.0f;
+    const float cy = (p0.y + p1.y) * 0.5f + 4.0f;
+    const ImVec2 s0(cx - box_w * 0.5f, cy - box_h * 0.5f);
+    const ImVec2 s1(cx + box_w * 0.5f, cy + box_h * 0.5f);
+
+    // Warm beige-gray sensor silicon rectangle
+    dl->AddRectFilled(s0, s1, IM_COL32(196, 185, 176, 255));
+    dl->AddRect(s0, s1, IM_COL32(165, 155, 148, 255), 0.0f, 0, 1.0f);
+
+    char w_txt[24], h_txt[24];
+    std::snprintf(w_txt, sizeof(w_txt), "%.0f mm", sw);
+    std::snprintf(h_txt, sizeof(h_txt), "%.0f mm", sh);
+
+    const ImVec2 w_sz = ImGui::CalcTextSize(w_txt);
+    dl->AddText(ImVec2(cx - w_sz.x * 0.5f, s0.y - w_sz.y - 2.0f), IM_COL32(235, 235, 235, 255), w_txt);
+    dl->AddText(ImVec2(s1.x + 5.0f, cy - 6.0f), IM_COL32(235, 235, 235, 255), h_txt);
+
+    ImGui::Dummy(ImVec2(canvas_w, canvas_h));
+}
+
+// ---------------------------------------------------------------------------------------- dirt helpers
+
+float annotation_float(effect_runtime *runtime, effect_uniform_variable var, const char *name, float fallback)
+{
+    float value = fallback;
+    return runtime->get_annotation_float_from_uniform_variable(var, name, &value, 1) ? value : fallback;
+}
+
+int annotation_int(effect_runtime *runtime, effect_uniform_variable var, const char *name, int fallback)
+{
+    int32_t value = fallback;
+    return runtime->get_annotation_int_from_uniform_variable(var, name, &value, 1) ? static_cast<int>(value) : fallback;
+}
+
+std::string annotation_text(effect_runtime *runtime, effect_uniform_variable var, const char *name)
+{
+    char text[256] = {};
+    return runtime->get_annotation_string_from_uniform_variable(var, name, text) ? std::string(text) : std::string();
+}
+
+void draw_dirt_control(effect_runtime *runtime, const resolved_control &control)
+{
+    const std::string label = annotation_text(runtime, control.var, "ui_label");
+    if (label.empty()) return;
+
+    if (control.spec->kind == hc::type::f32)
+    {
+        float value = 0.0f;
+        runtime->get_uniform_value_float(control.var, &value, 1);
+        const float lo = annotation_float(runtime, control.var, "ui_min", 0.0f);
+        const float hi = annotation_float(runtime, control.var, "ui_max", 1.0f);
+        if (ImGui::SliderFloat(label.c_str(), &value, lo, hi, "%.2f"))
+            runtime->set_uniform_value_float(control.var, &value, 1);
+    }
+    else
+    {
+        int32_t stored = 0;
+        runtime->get_uniform_value_int(control.var, &stored, 1);
+        int value = static_cast<int>(stored);
+        const int lo = annotation_int(runtime, control.var, "ui_min", 0);
+        const int hi = annotation_int(runtime, control.var, "ui_max", 100);
+        if (ImGui::SliderInt(label.c_str(), &value, lo, hi))
+        {
+            const int32_t number = value;
+            runtime->set_uniform_value_int(control.var, &number, 1);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------- main panel (mockup layout)
+
+void draw_panel(effect_runtime *runtime, bool /*tabs*/)
+{
+    if (runtime == nullptr)
+        return;
+
+    if ((g.dirty || g.runtime != runtime) && s_effects_stable >= kSettleFrames)
+        rebuild(runtime);
+
+    const float panel_w = ImGui::GetContentRegionAvail().x;
+    const int link = link_index();
+    const bool link_ok = (!g.techniques.empty() && link >= 0 && g.techniques[link].enabled);
+
+    if (!link_ok)
+    {
+        if (g.techniques.empty())
+            ImGui::TextColored(kBad, "No HC techniques loaded.");
+        else if (link < 0)
+            ImGui::TextColored(kBad, "HC_CameraLink not found.");
+        else
+            ImGui::TextColored(kBad, "HC_CameraLink is disabled.");
+        ImGui::Separator();
+    }
+
+    // 1. Camera Setup
+    ImGui::TextUnformatted("Camera Setup");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##setup", &g.setup_idx,
+                     "Custom\0Deakins Open Gate\00070s Soviet Street\0Sci-Fi Anamorphic\0"))
+    {
+        apply_setup_preset(runtime, g.setup_idx);
+    }
+    ImGui::Separator();
+
+    // 2. Camera body
+    ImGui::TextUnformatted("Camera body");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##body", &g.body_idx,
+                     "Custom\0ARRI Alexa Mini LF\0Sony FX3 / A7S III\0RED Komodo 6K\0Kodak Vision3 500T\0"))
+    {
+        g.setup_idx = 0;
+        apply_body_preset(runtime, g.body_idx);
+    }
+    if (g.body_idx == 0)
+    {
+        int iso = read_i32(runtime, g.u_iso, 800);
+        if (ImGui::SliderInt("ISO", &iso, 100, 12800))
+            write_i32(runtime, g.u_iso, iso);
+
+        float noise = read_f32(runtime, g.u_read_noise, 1.8f);
+        if (ImGui::SliderFloat("Read noise", &noise, 0.2f, 6.0f, "%.2f"))
+            write_f32(runtime, g.u_read_noise, noise);
+    }
+    ImGui::Separator();
+
+    // 3. Lens & aperture
+    ImGui::TextUnformatted("Lens & aperture");
+    {
+        std::vector<const char *> items;
+        items.push_back("Custom");
+        for (const std::string &f : g.lens_files)
+            items.push_back(f.c_str());
+
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::Combo("##lens_preset", &g.lens_preset_ui, items.data(), static_cast<int>(items.size())))
+        {
+            g.setup_idx = 0;
+            if (g.lens_preset_ui > 0)
+            {
+                g.selected_lens = g.lens_preset_ui - 1;
+                hc::lens lens;
+                std::string error;
+                const std::filesystem::path path = lens_directory() / g.lens_files[g.selected_lens];
+                if (hc::load_lens(path, lens, error))
+                    apply_lens(runtime, lens);
+                else
+                    set_message(error);
+            }
+        }
+    }
+
+    draw_aperture_widget(runtime, panel_w);
+
+    if (g.lens_preset_ui == 0)
+    {
+        float focal = read_f32(runtime, g.u_focal, 50.0f);
+        if (ImGui::SliderFloat("Focal (mm)", &focal, 12.0f, 300.0f, "%.1f"))
+            write_f32(runtime, g.u_focal, focal);
+
+        float fstop = read_f32(runtime, g.u_fstop, 2.0f);
+        if (ImGui::SliderFloat("Aperture (f/)", &fstop, 0.95f, 22.0f, "%.2f"))
+            write_f32(runtime, g.u_fstop, fstop);
+
+        int blades = read_i32(runtime, g.u_blades, 7);
+        if (ImGui::SliderInt("Blades", &blades, 3, 16))
+            write_i32(runtime, g.u_blades, blades);
+    }
+    ImGui::Separator();
+
+    // 4. Sensor
+    ImGui::TextUnformatted("Sensor");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::Combo("##sensor", &g.sensor_idx,
+                     "Custom\0Full Frame 35mm (36x24)\0ARRI Open Gate (36.7x25.5)\0Super 35 (24.9x18.7)\0"
+                     "VistaVision (37.7x25.2)\0002.39:1 Scope (36x15.1)\0Micro Four Thirds (17.3x13)\0"
+                     "Medium Format 65 (54.1x25.6)\0"))
+    {
+        g.setup_idx = 0;
+        apply_sensor_preset(runtime, g.sensor_idx);
+    }
+
+    draw_sensor_gate_widget(panel_w);
+
+    if (g.sensor_idx == 0)
+    {
+        if (ImGui::SliderFloat("Width (mm)", &g.sensor_w_mm, 6.0f, 65.0f, "%.1f"))
+            write_f32(runtime, g.u_sensor_w, g.sensor_w_mm);
+        if (ImGui::SliderFloat("Height (mm)", &g.sensor_h_mm, 6.0f, 50.0f, "%.1f"))
+            write_f32(runtime, g.u_sensor_h, g.sensor_h_mm);
+    }
+    ImGui::Separator();
+
+    // 5. Mastering
+    ImGui::TextUnformatted("Mastering");
+    ImGui::SetNextItemWidth(-1.0f);
+    int lut = read_i32(runtime, g.u_master_lut, 0);
+    if (ImGui::Combo("##master_lut", &lut,
+                     "None\0Blade Runner 2049\0The Batman\0Dune\0Matrix (1999)\0Kodak 2383 Print\0"))
+    {
+        write_i32(runtime, g.u_master_lut, lut);
+    }
+
+    float prebal = read_f32(runtime, g.u_master_prebal, 0.50f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("pre-balancing");
+    ImGui::SameLine(110.0f);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::SliderFloat("##prebal", &prebal, 0.0f, 1.0f, "%.2f"))
+        write_f32(runtime, g.u_master_prebal, prebal);
+
+    float amount = read_f32(runtime, g.u_master_amount, 0.50f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("amount");
+    ImGui::SameLine(110.0f);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::SliderFloat("##amount", &amount, 0.0f, 1.0f, "%.2f"))
+        write_f32(runtime, g.u_master_amount, amount);
+
+    ImGui::Spacing();
+
+    // 6. Advanced settings (collapsed by default, matching mockup bottom)
+    if (ImGui::CollapsingHeader("Advanced settings", 0))
+    {
+        // Stack order & technique toggles
+        if (link_ok && link == 0)
+            ImGui::TextColored(kGood, "HC_CameraLink is first and enabled.");
+        else if (link > 0)
+            ImGui::TextColored(kNotice, "HC_CameraLink is technique %d (should be 1).", link + 1);
+
+        if (ImGui::Button("Apply recommended order"))
+            apply_recommended_order(runtime);
+        ImGui::SameLine();
+        if (ImGui::Button("Re-scan"))
+            g.dirty = true;
+
+        for (technique_row &row : g.techniques)
+        {
+            bool enabled = row.enabled;
+            if (ImGui::Checkbox(row.name.c_str(), &enabled))
+            {
+                runtime->set_technique_state(row.handle, enabled);
+                row.enabled = enabled;
+            }
+        }
+
+        ImGui::Separator();
+
+        // Lens Dirt controls
+        if (!g.dirt.empty())
+        {
+            ImGui::TextUnformatted("Lens Dirt");
+            for (const resolved_control &control : g.dirt)
+                draw_dirt_control(runtime, control);
+        }
+
+        ImGui::Separator();
+
+        // IGCS FOV Link & OSD
+        ImGui::BeginDisabled(g.igcs_fov == 0);
+        if (ImGui::Checkbox("Follow the game's FOV", &g.fov_follow))
+        {
+            g.fov_ref_degrees = 0.0f;
+            g.fov_ref_focal   = 0.0f;
+        }
+        ImGui::EndDisabled();
+
+        ImGui::Checkbox("Camera line in the OSD", &g.osd);
+
+        ImGui::Separator();
+
+        // Save lens / preset
+        ImGui::InputText("Lens name", g.save_name, sizeof(g.save_name));
+        if (ImGui::IsItemActive())
+            runtime->block_input_next_frame();
+
+        if (ImGui::Button("Save lens .ini"))
+        {
+            std::string error;
+            const std::string stem = sanitise_name(g.save_name);
+            const std::string file = stem + ".ini";
+            const hc::lens current = capture_current(runtime, stem.c_str());
+            if (hc::save_lens(lens_directory() / file, current.name, "HC_CameraLink.fx", current.entries, error))
+            {
+                refresh_lens_files();
+                set_message("Wrote LensPresets/" + file);
+            }
+            else
+                set_message(error);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save ReShade preset"))
+        {
+            runtime->save_current_preset();
+            set_message("Saved active ReShade preset.");
+        }
+    }
+
+    if (!g.message.empty())
+    {
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", g.message.c_str());
+    }
+}
+
+// ---------------------------------------------------------------------------------------- add-on hooks
+
+void on_init_effect_runtime(effect_runtime *runtime)
+{
+    g.runtime = runtime;
+    g.dirty = true;
+}
+
+void on_reloaded_effects(effect_runtime *runtime)
+{
+    rebuild(runtime);
+}
+
+void draw_settings(effect_runtime *runtime) { draw_panel(runtime, false); }
+void draw_window(effect_runtime *runtime)   { draw_panel(runtime, true); }
+
+void draw_osd(effect_runtime *runtime)
+{
+    if (runtime == nullptr || !g.osd || g.u_focal == 0)
+        return;
+
+    float focal = 0.0f, fstop = 0.0f, comp = 0.0f;
+    int32_t iso = 0;
+
+    runtime->get_uniform_value_float(g.u_focal, &focal, 1);
+    if (focal <= 0.0f) return;
+
+    if (g.u_fstop != 0) runtime->get_uniform_value_float(g.u_fstop, &fstop, 1);
+    if (g.u_comp  != 0) runtime->get_uniform_value_float(g.u_comp,  &comp,  1);
+    if (g.u_iso   != 0) runtime->get_uniform_value_int(g.u_iso,     &iso,   1);
+
+    ImGui::Text("%.0f mm  f/%.1f  ISO %d  %+.1f EV", focal, fstop, static_cast<int>(iso), comp);
+}
+
+bool game_fov(effect_runtime *runtime, float &degrees)
+{
+    if (g.igcs_fov == 0) return false;
+    float value = 0.0f;
+    runtime->get_uniform_value_float(g.igcs_fov, &value, 1);
+    if (!(value > 1.0f && value < 179.0f)) return false;
+    degrees = value;
+    return true;
+}
+
+void update_fov_link(effect_runtime *runtime)
+{
+    if (!g.fov_follow || g.u_focal == 0) return;
+
+    float degrees = 0.0f;
+    if (!game_fov(runtime, degrees)) return;
+
+    const double kDegToHalfRad = 3.14159265358979323846 / 360.0;
+    if (g.fov_ref_degrees <= 0.0f || g.fov_ref_focal <= 0.0f)
+    {
+        float focal = 0.0f;
+        runtime->get_uniform_value_float(g.u_focal, &focal, 1);
+        g.fov_ref_degrees = degrees;
+        g.fov_ref_focal   = focal;
+        return;
+    }
+
+    const double reference = std::tan(static_cast<double>(g.fov_ref_degrees) * kDegToHalfRad);
+    const double current   = std::max(std::tan(static_cast<double>(degrees) * kDegToHalfRad), 1e-4);
+    const float target     = static_cast<float>(static_cast<double>(g.fov_ref_focal) * reference / current);
+
+    float actual = 0.0f;
+    runtime->get_uniform_value_float(g.u_focal, &actual, 1);
+    if (std::fabs(target - actual) > 0.01f)
+        runtime->set_uniform_value_float(g.u_focal, &target, 1);
+}
+
+void on_present(effect_runtime *runtime)
+{
+    const std::size_t effects = count_effects(runtime);
+    if (effects != 0 && effects == s_effects_seen)
+        s_effects_stable = std::min(s_effects_stable + 1, kSettleFrames);
+    else
+        s_effects_stable = 0;
+    s_effects_seen = effects;
+
+    if (g.dirty && s_effects_stable >= kSettleFrames)
+        rebuild(runtime);
+
+    update_fov_link(runtime);
+}
+
+} // namespace
+
+extern "C" __declspec(dllexport) const char *NAME = "HC Phototools Helper";
+extern "C" __declspec(dllexport) const char *DESCRIPTION =
+    "Camera setup, lens presets, sensor gate preview, and stack checks for the HC phototools pack.";
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
+{
+    switch (reason)
+    {
+    case DLL_PROCESS_ATTACH:
+        if (!reshade::register_addon(hModule))
+            return FALSE;
+
+        g.module = hModule;
+
+        reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
+        reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(on_reloaded_effects);
+        reshade::register_event<reshade::addon_event::reshade_present>(on_present);
+
+        reshade::register_overlay(nullptr, draw_settings);
+        reshade::register_overlay("Phototools Helper", draw_window);
+        reshade::register_overlay("OSD", draw_osd);
+        break;
+
+    case DLL_PROCESS_DETACH:
+        reshade::unregister_addon(hModule);
+        break;
+    }
+
+    return TRUE;
+}
+
+```
+
+### Verification
+
+1. Build `HCPhototoolsHelper.addon64` from this file and launch `UnityEmpty3d.exe`.
+
+
+2. Open ReShade (`Home`) and open **Overlay $\rightarrow$ Phototools Helper** (window title matches `Phototools Helper` in your mockup).
+
+
+3. Confirm the red `"HC_CameraLink not found"` banner is gone, the centered aperture polygon renders cleanly under **Lens & aperture**, and the beige `35 mm` × `12 mm` sensor box renders inside the dark bezel under **Sensor**.

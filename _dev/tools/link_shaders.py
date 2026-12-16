@@ -21,7 +21,6 @@ What gets linked, all by symlink so an edit here is live in the game:
     <game>/reshade-shaders/Shaders/HCamphicsPhotoTools   -> this repo
     <game>/reshade-shaders/Textures/Kernels             -> this repo
     <game>/reshade-shaders/Textures/RequirementWarning.png -> this repo
-    <game>/HCPhototoolsHelper.addon64                   -> this repo's add-on, when it has been built
 """
 
 import argparse
@@ -33,7 +32,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 PACK = Path('reshade-shaders/Shaders/HCamphicsPhotoTools')
 TEXTURES = Path('reshade-shaders/Textures')
-ADDON_BUILD = Path('addon/build/HCPhototoolsHelper.dll')
 STOCK_DEFAULT = Path.home() / 'Desktop' / 'reshade-shaders'
 GAME_DEFAULT = REPO / '_dev' / 'SponzaCrytekBox'
 
@@ -55,13 +53,6 @@ def plan(repo, stock):
     textures = repo / TEXTURES
     for item in sorted(textures.iterdir()):
         entries.append((Path('reshade-shaders/Textures') / item.name, item))
-
-    # The add-on lives beside the game executable, not inside reshade-shaders/, and ReShade only loads *.addon* names -
-    # the suffix has to carry the bitness. Only when it has actually been built, so a fresh clone without a compiler
-    # does not fail --check over a file it was never going to have.
-    addon = repo / ADDON_BUILD
-    if addon.is_file():
-        entries.append((Path('HCPhototoolsHelper.addon64'), addon))
 
     return entries
 

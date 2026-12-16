@@ -1,0 +1,492 @@
+Since the add-on already runs strictly inside `effect_runtime` and `ImDrawList` without touching swapchain hooks, you can build several genuinely useful optical visualizations and quality-of-life tools directly on top of the uniforms and textures `HC_CameraLink` and the downstream shaders already expose.
+
+For optical and camera visualizations, an **interactive Depth-of-Field and Hyperfocal ruler** drawn with `ImDrawList` is one of the highest-value additions. Using your active focal length, f-stop, focus distance, and sensor dimensions (to compute the circle of confusion), you can render a live horizontal distance bar showing the near focus limit, focus plane, far focus limit, and hyperfocal mark—updating in real time as the user drags sliders or as IGCS changes the focal length. Right alongside that, a **Field-of-View framing comparison overlay** can draw nested aspect-ratio and crop rectangles (comparing your active sensor gate against full-frame 36×24 mm, Super 35, or 2.39:1 scope, plus optional rule-of-thirds or golden-ratio viewfinder guides in the viewport) along with calculated horizontal/vertical FOV angles and 35mm-equivalent focal length.
+
+You can also visualize the optical math your shaders are computing under the hood:
+
+* **Chromatic aberration & distortion curve plot:** Draw a compact `ImDrawList` radial graph (`r = 0` center to `r = 1` corner) plotting R/G/B lateral magnification dispersion from `HC_ChromaticAberration` and barrel/pincushion displacement from `HC_LensDistortion` so users can see the exact curve shape rather than guessing from numbers.
+* **Sensor dynamic range & exposure latitude bar:** Using `HC_DigitalSensor` (base ISO, full-well capacity, read noise) and `HC_AutoExposure` compensation, draw a stop-scale bar (`-8 EV` to `+6 EV`) showing shadow noise floor, middle gray, and highlight clipping threshold, plus an optional live exposure-meter needle in the OSD.
+
+For an example of how another ReShade 6.8 add-on structures stack order and effect layering, see [Reshade REST addon guide - effects behind the UI](https://www.youtube.com/watch?v=uoSA9_xGiZM).
+
+Because ReShade gives you `ImGui::GetBackgroundDrawList()` during any registered overlay callback, you can draw crisp, zero-overhead vector HUD elements directly over the live game viewport—even when the main ReShade menu is closed—using only `effect_runtime` uniforms and `ImDrawList`.
+
+Here are four optical overlays that fit directly into your existing `HC_CameraLink` + `HC_DoF` + `HC_DigitalSensor` architecture:
+
+**1. Interactive Depth-of-Field & Hyperfocal Distance Scale**
+A compact horizontal distance bar (dockable at the bottom of the screen or inside your helper window) driven by `FocalLength`, `ApertureNumber`, your focus distance uniform from `HC_DoF.fx`, and sensor dimensions from `HC_CameraLink.fx`.
+
+* Compute the circle of confusion $c \approx \frac{d_{\text{diag}}}{1500}$ from the active sensor gate width and height, hyperfocal distance $H = \frac{f^2}{N \cdot c} + f$, near limit $D_n = \frac{s(H - f)}{H + s - 2f}$, and far limit $D_f = \frac{s(H - f)}{H - s}$ (clamping to $\infty$ when $s \ge H$).
+* Draw a logarithmic tick ruler with a shaded depth-of-field bracket between $D_n$ and $D_f$, a bright tick at the active focus plane $s$, and an `H` marker showing where hyperfocal lock begins. When `Follow the game's FOV` is active, watching the DoF bracket expand and contract live as you zoom is genuinely useful for framing shots.
+
+**4. Dynamic Range & Exposure Zone Meter**
+Instead of just printing `%+.1f EV` in the OSD, render a horizontal stop bar (`-7 EV` to `+5 EV`) derived from `HC_DigitalSensor.fx` (`ISO`, read noise, full-well capacity) and `HC_AutoExposure.fx` (`AeCompensation` plus a readback uniform of average scene luminance if exposed).
+
+* Mark the shadow noise floor (where SNR drops below 1), Zone V middle gray, and the highlight clipping point for the active ISO/gamut, with a live needle showing where the current frame's exposure sits.
+
+To keep these unobtrusive while playing, register a dedicated `"Viewfinder"` overlay with `reshade::register_overlay("Viewfinder", draw_viewfinder)` (or draw onto `ImGui::GetBackgroundDrawList()` inside `draw_osd` when toggled on) and expose individual checkboxes (`DoF Ruler`, `Aspect Frame Lines`, `Split-Prism Focus Aid`, `EV Latitude Bar`) with opacity and scale sliders.
+
+You can implement all four visualizations as a self-contained module (`hc_optics_ui.h` / `hc_optics_ui.cpp`) wired straight into `main_2.cpp`'s existing `state` struct and `draw_osd` hook.
+
+### Why `draw_osd` + `ImGui::GetBackgroundDrawList()` works best here
+
+In ReShade's overlay subsystem, `register_overlay("OSD", draw_osd)` fires every frame even when the main ReShade overlay (`Home`) is closed, whereas a named overlay (`register_overlay("Viewfinder", ...)`) only draws while the ReShade overlay window is open. Drawing HUD elements onto `ImGui::GetBackgroundDrawList()` from inside `draw_osd` gives you a true live camera viewfinder during gameplay while keeping panel plots (`ImGui::GetWindowDrawList()`) inside a new `"Optics"` tab in `draw_panel`.
+
+Note on sensor dimensions: earlier you mentioned `HC_CameraLink` keeps the sensor gate in an 8×1 texture that an add-on cannot read directly without a staging copy. If `SensorWidth` / `SensorHeight` (or `SensorPreset`) are uniforms on `HC_CameraLink.fx`, read them directly; otherwise, map `SensorPreset` (or expose `SensorWidthMm` / `SensorHeightMm` uniforms on `HC_CameraLink.fx`) with a `36.0f × 24.0f` mm fallback.
+
+---
+
+### 1. Uniform Handles & State Additions (`state` in `main_2.cpp`)
+
+Add these handles to `struct state` and resolve them inside `rebuild(effect_runtime *runtime)` right alongside `g.osd_focal`:
+
+```cpp
+// Optical visualization handles (resolved in rebuild(), zeroed before scan)
+effect_uniform_variable opt_sensor_w {}, opt_sensor_h {};   // HC_CameraLink.fx (mm, fallback 36x24)
+effect_uniform_variable opt_focus_dist {};                  // HC_DoF.fx (meters)
+effect_uniform_variable opt_ca_r {}, opt_ca_b {};           // HC_ChromaticAberration.fx (or dispersion scalar)
+effect_uniform_variable opt_dist_k1 {}, opt_dist_k2 {};     // HC_LensDistortion.fx
+effect_uniform_variable opt_base_iso {}, opt_fwc {}, opt_read_noise {}; // HC_DigitalSensor.fx
+effect_uniform_variable opt_ae_luma {};                     // HC_AutoExposure.fx (optional avg EV/luma)
+
+// Overlay toggles & styling
+bool  hud_dof_ruler     = false;
+bool  hud_frame_guides  = false;
+int   hud_aspect_preset = 0;      // 0: Sensor native, 1: 2.39:1 Scope, 2: 1.85:1 Flat, 3: 4:3, 4: 16:9
+int   hud_grid_mode     = 1;      // 0: None, 1: Rule of Thirds, 2: Golden Ratio, 3: Crosshair only
+float hud_mask_opacity  = 0.55f;
+float hud_scale         = 1.0f;
+
+```
+
+In `rebuild(effect_runtime *runtime)`, look them up safely with `find_uniform_variable` (adjust the exact uniform names to match your `.fx` declarations; any missing uniform simply falls back cleanly):
+
+```cpp
+g.opt_sensor_w   = runtime->find_uniform_variable("HC_CameraLink.fx",          "SensorWidth");
+g.opt_sensor_h   = runtime->find_uniform_variable("HC_CameraLink.fx",          "SensorHeight");
+g.opt_focus_dist = runtime->find_uniform_variable("HC_DoF.fx",                 "FocusDistance");
+g.opt_ca_r       = runtime->find_uniform_variable("HC_ChromaticAberration.fx", "ChromaticAberrationR");
+g.opt_ca_b       = runtime->find_uniform_variable("HC_ChromaticAberration.fx", "ChromaticAberrationB");
+g.opt_dist_k1    = runtime->find_uniform_variable("HC_LensDistortion.fx",      "DistortionK1");
+g.opt_dist_k2    = runtime->find_uniform_variable("HC_LensDistortion.fx",      "DistortionK2");
+g.opt_base_iso   = runtime->find_uniform_variable("HC_DigitalSensor.fx",       "BaseISO");
+g.opt_fwc        = runtime->find_uniform_variable("HC_DigitalSensor.fx",       "FullWellCapacity");
+g.opt_read_noise = runtime->find_uniform_variable("HC_DigitalSensor.fx",       "ReadNoise");
+g.opt_ae_luma    = runtime->find_uniform_variable("HC_AutoExposure.fx",        "MeasuredEV");
+
+```
+
+---
+
+### 2. Core Optical Math & Drawing Implementation
+
+Drop these helpers into `main_2.cpp` (above `draw_panel`):
+
+```cpp
+struct optics_snapshot
+{
+    float focal_mm      = 50.0f;
+    float fstop         = 2.8f;
+    float focus_m       = 3.0f;
+    float sensor_w      = 36.0f;
+    float sensor_h      = 24.0f;
+    float coc_mm        = 0.029f;
+    float hyperfocal_m  = 30.8f;
+    float near_m        = 2.73f;
+    float far_m         = 3.33f;
+    bool  far_infinite  = false;
+    float fov_h_deg     = 39.6f;
+    float fov_v_deg     = 27.0f;
+    float eq35_mm       = 50.0f;
+};
+
+float read_float_or(effect_runtime *rt, effect_uniform_variable var, float fallback)
+{
+    if (var == 0)
+        return fallback;
+    float v = fallback;
+    rt->get_uniform_value_float(var, &v, 1);
+    return v;
+}
+
+optics_snapshot compute_optics(effect_runtime *rt)
+{
+    optics_snapshot s;
+    s.focal_mm = std::max(read_float_or(rt, g.osd_focal,      50.0f), 1.0f);
+    s.fstop    = std::max(read_float_or(rt, g.osd_fstop,       2.8f), 0.1f);
+    s.focus_m  = std::max(read_float_or(rt, g.opt_focus_dist,  3.0f), 0.05f);
+    s.sensor_w = std::max(read_float_or(rt, g.opt_sensor_w,   36.0f), 1.0f);
+    s.sensor_h = std::max(read_float_or(rt, g.opt_sensor_h,   24.0f), 1.0f);
+
+    const float diag_mm = std::hypot(s.sensor_w, s.sensor_h);
+    const float ff_diag = std::hypot(36.0f, 24.0f); // 43.2666 mm
+    s.coc_mm   = diag_mm / 1500.0f;
+    s.eq35_mm  = s.focal_mm * (ff_diag / diag_mm);
+
+    const float f_m = s.focal_mm * 0.001f;
+    const float c_m = s.coc_mm   * 0.001f;
+
+    s.hyperfocal_m = (f_m * f_m) / (s.fstop * c_m) + f_m;
+    s.near_m       = (s.focus_m * (s.hyperfocal_m - f_m)) / std::max(s.hyperfocal_m + s.focus_m - 2.0f * f_m, 1e-5f);
+
+    if (s.focus_m >= s.hyperfocal_m)
+    {
+        s.far_infinite = true;
+        s.far_m        = 1e6f;
+    }
+    else
+    {
+        s.far_infinite = false;
+        s.far_m        = (s.focus_m * (s.hyperfocal_m - f_m)) / std::max(s.hyperfocal_m - s.focus_m, 1e-5f);
+    }
+
+    const float kRadToDeg = 57.2957795f;
+    s.fov_h_deg = 2.0f * std::atan(s.sensor_w / (2.0f * s.focal_mm)) * kRadToDeg;
+    s.fov_v_deg = 2.0f * std::atan(s.sensor_h / (2.0f * s.focal_mm)) * kRadToDeg;
+    return s;
+}
+
+```
+
+#### A. Interactive DoF & Hyperfocal Distance Ruler
+
+Works both inside a panel (`ImGui::GetWindowDrawList()`) and on the live HUD (`ImGui::GetBackgroundDrawList()`):
+
+```cpp
+void draw_dof_ruler_at(ImDrawList *dl, ImVec2 origin, float width, float height, const optics_snapshot &o)
+{
+    // Logarithmic distance scale from 0.25 m to 100 m
+    constexpr float kMinM = 0.25f;
+    constexpr float kMaxM = 100.0f;
+    const float log_min = std::log10(kMinM);
+    const float log_max = std::log10(kMaxM);
+
+    auto dist_to_x = [&](float meters) -> float {
+        const float clamped = std::clamp(meters, kMinM, kMaxM);
+        const float t = (std::log10(clamped) - log_min) / (log_max - log_min);
+        return origin.x + t * width;
+    };
+
+    const ImVec2 br(origin.x + width, origin.y + height);
+    dl->AddRectFilled(origin, br, IM_COL32(14, 16, 20, 210), 4.0f);
+    dl->AddRect(origin, br, IM_COL32(255, 255, 255, 45), 4.0f);
+
+    // Distance ticks
+    const float ticks[] = { 0.3f, 0.5f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 20.0f, 50.0f, 100.0f };
+    for (float m : ticks)
+    {
+        const float x = dist_to_x(m);
+        dl->AddLine(ImVec2(x, origin.y + height - 12.0f), ImVec2(x, origin.y + height - 2.0f),
+                    IM_COL32(200, 200, 200, 90), 1.0f);
+
+        char buf[16];
+        if (m < 1.0f)
+            std::snprintf(buf, sizeof(buf), ".%gm", m * 10.0f);
+        else
+            std::snprintf(buf, sizeof(buf), "%.0fm", m);
+        dl->AddText(ImVec2(x + 2.0f, origin.y + 3.0f), IM_COL32(190, 195, 205, 170), buf);
+    }
+
+    // In-focus zone [near_m, far_m]
+    const float x_near  = dist_to_x(o.near_m);
+    const float x_far   = o.far_infinite ? br.x : dist_to_x(o.far_m);
+    const float x_focus = dist_to_x(o.focus_m);
+    const float x_hyper = dist_to_x(o.hyperfocal_m);
+
+    const float band_top = origin.y + 18.0f;
+    const float band_bot = origin.y + height - 14.0f;
+
+    dl->AddRectFilled(ImVec2(x_near, band_top), ImVec2(x_far, band_bot), IM_COL32(95, 215, 130, 85), 2.0f);
+    dl->AddLine(ImVec2(x_near, band_top), ImVec2(x_near, band_bot), IM_COL32(120, 235, 150, 220), 1.5f);
+    if (!o.far_infinite)
+        dl->AddLine(ImVec2(x_far, band_top), ImVec2(x_far, band_bot), IM_COL32(120, 235, 150, 220), 1.5f);
+
+    // Hyperfocal marker (amber)
+    if (o.hyperfocal_m <= kMaxM)
+    {
+        dl->AddLine(ImVec2(x_hyper, band_top - 2.0f), ImVec2(x_hyper, band_bot + 2.0f),
+                    IM_COL32(255, 195, 70, 220), 1.5f);
+        dl->AddText(ImVec2(x_hyper + 2.0f, band_top - 2.0f), IM_COL32(255, 195, 70, 230), "H");
+    }
+
+    // Active focus plane needle (white/cyan)
+    dl->AddLine(ImVec2(x_focus, origin.y + 2.0f), ImVec2(x_focus, br.y - 2.0f),
+                IM_COL32(110, 225, 255, 255), 2.0f);
+}
+
+```
+
+#### B. Optical Viewfinder & Gate Crop Mask (Viewport Overlay)
+
+Draws cinema letterbox/pillarbox mattes, corner brackets, rule-of-thirds / golden-ratio grid lines, and FOV/35mm-equiv telemetry onto `ImGui::GetBackgroundDrawList()`:
+
+```cpp
+void draw_viewfinder_hud(const optics_snapshot &o)
+{
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    if (disp.x <= 1.0f || disp.y <= 1.0f)
+        return;
+
+    float target_aspect = disp.x / disp.y;
+    switch (g.hud_aspect_preset)
+    {
+    case 0: target_aspect = o.sensor_w / o.sensor_h; break; // Sensor native gate
+    case 1: target_aspect = 2.39f; break;                  // Anamorphic Scope
+    case 2: target_aspect = 1.85f; break;                  // Theatrical Flat
+    case 3: target_aspect = 4.0f / 3.0f; break;            // Academy / 4:3
+    case 4: target_aspect = 16.0f / 9.0f; break;           // 16:9
+    }
+
+    // Fit target_aspect inside display
+    float gate_w = disp.x;
+    float gate_h = disp.y;
+    if (disp.x / disp.y > target_aspect)
+        gate_w = disp.y * target_aspect;
+    else
+        gate_h = disp.x / target_aspect;
+
+    const ImVec2 tl((disp.x - gate_w) * 0.5f, (disp.y - gate_h) * 0.5f);
+    const ImVec2 br(tl.x + gate_w, tl.y + gate_h);
+    const ImU32  matte = IM_COL32(0, 0, 0, static_cast<int>(g.hud_mask_opacity * 255.0f));
+
+    // Outer crop mattes
+    if (tl.y > 0.5f)
+    {
+        bg->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(disp.x, tl.y), matte);
+        bg->AddRectFilled(ImVec2(0.0f, br.y), ImVec2(disp.x, disp.y), matte);
+    }
+    if (tl.x > 0.5f)
+    {
+        bg->AddRectFilled(ImVec2(0.0f, tl.y), ImVec2(tl.x, br.y), matte);
+        bg->AddRectFilled(ImVec2(br.x, tl.y), ImVec2(disp.x, br.y), matte);
+    }
+
+    // Gate hairline & corner ticks
+    const ImU32 line_col = IM_COL32(235, 240, 245, 145);
+    const float tick = 18.0f * g.hud_scale;
+    bg->AddRect(tl, br, IM_COL32(235, 240, 245, 70), 0.0f, 0, 1.0f);
+
+    bg->AddLine(tl, ImVec2(tl.x + tick, tl.y), line_col, 2.0f);
+    bg->AddLine(tl, ImVec2(tl.x, tl.y + tick), line_col, 2.0f);
+    bg->AddLine(ImVec2(br.x, tl.y), ImVec2(br.x - tick, tl.y), line_col, 2.0f);
+    bg->AddLine(ImVec2(br.x, tl.y), ImVec2(br.x, tl.y + tick), line_col, 2.0f);
+    bg->AddLine(ImVec2(tl.x, br.y), ImVec2(tl.x + tick, br.y), line_col, 2.0f);
+    bg->AddLine(ImVec2(tl.x, br.y), ImVec2(tl.x, br.y - tick), line_col, 2.0f);
+    bg->AddLine(br, ImVec2(br.x - tick, br.y), line_col, 2.0f);
+    bg->AddLine(br, ImVec2(br.x, br.y - tick), line_col, 2.0f);
+
+    // Composition guides
+    const ImU32 grid_col = IM_COL32(255, 255, 255, 55);
+    if (g.hud_grid_mode == 1 || g.hud_grid_mode == 2)
+    {
+        const float r1 = (g.hud_grid_mode == 1) ? (1.0f / 3.0f) : 0.381966f;
+        const float r2 = 1.0f - r1;
+        bg->AddLine(ImVec2(tl.x + gate_w * r1, tl.y), ImVec2(tl.x + gate_w * r1, br.y), grid_col, 1.0f);
+        bg->AddLine(ImVec2(tl.x + gate_w * r2, tl.y), ImVec2(tl.x + gate_w * r2, br.y), grid_col, 1.0f);
+        bg->AddLine(ImVec2(tl.x, tl.y + gate_h * r1), ImVec2(br.x, tl.y + gate_h * r1), grid_col, 1.0f);
+        bg->AddLine(ImVec2(tl.x, tl.y + gate_h * r2), ImVec2(br.x, tl.y + gate_h * r2), grid_col, 1.0f);
+    }
+
+    // Center reticle
+    const ImVec2 c((tl.x + br.x) * 0.5f, (tl.y + br.y) * 0.5f);
+    bg->AddLine(ImVec2(c.x - 8.0f, c.y), ImVec2(c.x + 8.0f, c.y), line_col, 1.0f);
+    bg->AddLine(ImVec2(c.x, c.y - 8.0f), ImVec2(c.x, c.y + 8.0f), line_col, 1.0f);
+
+    // Top-left viewfinder readout inside the gate
+    char hud_text[128];
+    std::snprintf(hud_text, sizeof(hud_text),
+                  "%.0fmm (%.0fmm eq)  f/%.1f  FOV %.1fx%.1f deg  Gate %.1fx%.1fmm",
+                  o.focal_mm, o.eq35_mm, o.fstop, o.fov_h_deg, o.fov_v_deg, o.sensor_w, o.sensor_h);
+    bg->AddText(ImVec2(tl.x + 10.0f, tl.y + 8.0f), IM_COL32(235, 240, 245, 210), hud_text);
+}
+
+```
+
+#### C. Chromatic Aberration & Lens Distortion Radial Curve Plot (Panel Widget)
+
+Plots normalized radius $r \in [0, 1]$ from optical center to corner so you can inspect Brown-Conrady distortion ($r' = r(1 + k_1 r^2 + k_2 r^4)$) and lateral R/B dispersion directly inside the Optics tab:
+
+```cpp
+void draw_aberration_plot(effect_runtime *rt)
+{
+    const float k1   = read_float_or(rt, g.opt_dist_k1, 0.0f);
+    const float k2   = read_float_or(rt, g.opt_dist_k2, 0.0f);
+    const float ca_r = read_float_or(rt, g.opt_ca_r,    0.002f);
+    const float ca_b = read_float_or(rt, g.opt_ca_b,   -0.002f);
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float w = std::max(avail.x, 180.0f);
+    const float h = 110.0f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(18, 20, 24, 255), 4.0f);
+    dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 40), 4.0f);
+
+    const float mid_y = p0.y + h * 0.5f;
+    dl->AddLine(ImVec2(p0.x, mid_y), ImVec2(p1.x, mid_y), IM_COL32(255, 255, 255, 50), 1.0f);
+
+    constexpr int kSteps = 48;
+    ImVec2 pts_dist[kSteps + 1];
+    ImVec2 pts_r[kSteps + 1];
+    ImVec2 pts_b[kSteps + 1];
+
+    // Gain scaled so small optical shifts (e.g. 1-5% radial displacement) fill the graph cleanly
+    const float dist_scale = h * 1.6f;
+    const float ca_scale   = h * 12.0f;
+
+    for (int i = 0; i <= kSteps; ++i)
+    {
+        const float r  = static_cast<float>(i) / static_cast<float>(kSteps);
+        const float r2 = r * r;
+        const float x  = p0.x + r * w;
+
+        const float dr = r * (k1 * r2 + k2 * r2 * r2);
+        pts_dist[i] = ImVec2(x, std::clamp(mid_y - dr * dist_scale, p0.y + 2.0f, p1.y - 2.0f));
+        pts_r[i]    = ImVec2(x, std::clamp(mid_y - (r * ca_r) * ca_scale, p0.y + 2.0f, p1.y - 2.0f));
+        pts_b[i]    = ImVec2(x, std::clamp(mid_y - (r * ca_b) * ca_scale, p0.y + 2.0f, p1.y - 2.0f));
+    }
+
+    dl->AddPolyline(pts_dist, kSteps + 1, IM_COL32(230, 230, 235, 220), 0, 1.75f);
+    dl->AddPolyline(pts_r,    kSteps + 1, IM_COL32(255, 95,  90,  220), 0, 1.5f);
+    dl->AddPolyline(pts_b,    kSteps + 1, IM_COL32(95,  165, 255, 220), 0, 1.5f);
+
+    dl->AddText(ImVec2(p0.x + 6.0f, p0.y + 4.0f), IM_COL32(200, 205, 215, 190),
+                "Radial profile (r=0..1): White=Distortion, Red/Blue=Lateral CA");
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+```
+
+#### D. Sensor Dynamic Range & Exposure Latitude Bar
+
+Computes total engineering dynamic range $\text{DR}_{\text{stops}} = \log_2\left(\frac{\text{FWC}_{\text{eff}}}{\sigma_{\text{read}}}\right)$ from your sensor parameters and plots the shadow noise floor, Zone V middle gray, highlight clipping headroom, and live exposure needle:
+
+```cpp
+void draw_exposure_latitude(effect_runtime *rt)
+{
+    int32_t iso_i = 100;
+    if (g.osd_iso != 0)
+        rt->get_uniform_value_int(g.osd_iso, &iso_i, 1);
+
+    const float iso        = std::max(static_cast<float>(iso_i), 25.0f);
+    const float base_iso   = std::max(read_float_or(rt, g.opt_base_iso,   100.0f), 25.0f);
+    const float fwc        = std::max(read_float_or(rt, g.opt_fwc,      45000.0f), 100.0f);
+    const float read_noise = std::max(read_float_or(rt, g.opt_read_noise,   2.2f), 0.1f);
+    const float comp_ev    = read_float_or(rt, g.osd_comp,    0.0f);
+    const float meas_ev    = read_float_or(rt, g.opt_ae_luma, comp_ev);
+
+    // Higher ISO reduces highlight headroom above 18% middle gray while read noise sets the floor
+    const float iso_gain    = std::max(iso / base_iso, 0.25f);
+    const float eff_fwc     = fwc / iso_gain;
+    const float total_stops = std::clamp(std::log2(eff_fwc / read_noise), 4.0f, 16.0f);
+
+    // Anchor Zone V (middle gray) ~2.47 stops below clipping at base ISO
+    const float clip_ev  = std::max(2.47f - std::log2(iso_gain), 0.5f);
+    const float floor_ev = clip_ev - total_stops;
+
+    constexpr float kBarMin = -9.0f;
+    constexpr float kBarMax =  5.0f;
+    auto ev_to_x = [&](float ev, float x0, float w) -> float {
+        const float t = std::clamp((ev - kBarMin) / (kBarMax - kBarMin), 0.0f, 1.0f);
+        return x0 + t * w;
+    };
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float w = std::max(avail.x, 180.0f);
+    const float h = 44.0f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(18, 20, 24, 255), 4.0f);
+
+    const float x_floor = ev_to_x(floor_ev, p0.x, w);
+    const float x_clip  = ev_to_x(clip_ev,  p0.x, w);
+    const float x_zero  = ev_to_x(0.0f,     p0.x, w);
+    const float x_meter = ev_to_x(meas_ev,  p0.x, w);
+
+    // Shadow noise region (red tint), usable latitude (slate/green), clipped highlights (amber/red)
+    dl->AddRectFilled(ImVec2(p0.x + 2.0f, p0.y + 18.0f), ImVec2(x_floor, p1.y - 4.0f), IM_COL32(190, 65, 65, 95));
+    dl->AddRectFilled(ImVec2(x_floor, p0.y + 18.0f),     ImVec2(x_clip,  p1.y - 4.0f), IM_COL32(85, 175, 130, 110));
+    dl->AddRectFilled(ImVec2(x_clip,  p0.y + 18.0f),     ImVec2(p1.x - 2.0f, p1.y - 4.0f), IM_COL32(235, 155, 55, 115));
+
+    // Zone V (0 EV) & live meter needle
+    dl->AddLine(ImVec2(x_zero, p0.y + 15.0f), ImVec2(x_zero, p1.y - 2.0f), IM_COL32(255, 255, 255, 160), 1.0f);
+    dl->AddLine(ImVec2(x_meter, p0.y + 14.0f), ImVec2(x_meter, p1.y - 2.0f), IM_COL32(110, 225, 255, 255), 2.5f);
+
+    char label[96];
+    std::snprintf(label, sizeof(label), "DR %.1f stops (ISO %.0f) | Floor %+.1f EV | Clip %+.1f EV",
+                  total_stops, iso, floor_ev, clip_ev);
+    dl->AddText(ImVec2(p0.x + 6.0f, p0.y + 3.0f), IM_COL32(210, 215, 225, 210), label);
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+```
+
+---
+
+### 3. Wiring Into `draw_osd` and `draw_panel`
+
+1. **Inside `draw_osd(effect_runtime *runtime)**` (just before `ImGui::Text(...)`):
+
+```cpp
+if (g.hud_dof_ruler || g.hud_frame_guides)
+{
+    const optics_snapshot opt = compute_optics(runtime);
+    if (g.hud_frame_guides)
+        draw_viewfinder_hud(opt);
+
+    if (g.hud_dof_ruler)
+    {
+        const ImVec2 disp = ImGui::GetIO().DisplaySize;
+        const float rw = std::min(disp.x * 0.42f, 520.0f) * g.hud_scale;
+        const float rh = 38.0f * g.hud_scale;
+        draw_dof_ruler_at(ImGui::GetBackgroundDrawList(),
+                          ImVec2((disp.x - rw) * 0.5f, disp.y - rh - 24.0f), rw, rh, opt);
+    }
+}
+
+```
+
+2. **Inside `draw_panel(effect_runtime *runtime, bool tabs)**` (add an `"Optics"` tab right after `"Lens"`):
+
+```cpp
+if (begin_section("Optics", tabs, false))
+{
+    const optics_snapshot opt = compute_optics(runtime);
+    ImGui::Text("CoC %.3f mm | Hyperfocal %.2f m | DoF %.2f m .. %s",
+                opt.coc_mm, opt.hyperfocal_m, opt.near_m,
+                opt.far_infinite ? "inf" : (std::to_string(opt.far_m).substr(0, 5) + " m").c_str());
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float ruler_w = std::max(avail.x, 180.0f);
+    draw_dof_ruler_at(ImGui::GetWindowDrawList(), p0, ruler_w, 40.0f, opt);
+    ImGui::Dummy(ImVec2(ruler_w, 42.0f));
+
+    ImGui::Spacing();
+    draw_aberration_plot(runtime);
+
+    ImGui::Spacing();
+    draw_exposure_latitude(runtime);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Checkbox("Viewport DoF ruler HUD", &g.hud_dof_ruler);
+    ImGui::Checkbox("Viewport frame guides & crop mask", &g.hud_frame_guides);
+    ImGui::Combo("Frame aspect", &g.hud_aspect_preset,
+                 "Sensor native\0002.39:1 Scope\0001.85:1 Flat\0004:3 Academy\00016:9\0");
+    ImGui::Combo("Composition grid", &g.hud_grid_mode,
+                 "None\0Rule of thirds\0Golden ratio\0Crosshair only\0");
+    ImGui::SliderFloat("Matte opacity", &g.hud_mask_opacity, 0.0f, 0.95f, "%.2f");
+    ImGui::SliderFloat("HUD scale", &g.hud_scale, 0.75f, 1.5f, "%.2f");
+
+    end_section(tabs);
+}
+
+```
+
+If `HC_CameraLink.fx` currently stores sensor gate size only inside its 8×1 texture rather than uniforms, exposing `uniform float SensorWidthMm` and `uniform float SensorHeightMm` (or writing them alongside your `PostProcessVS` 8×1 pass) will make the FOV, 35mm-equivalent focal length, and circle-of-confusion math match your active camera body automatically.

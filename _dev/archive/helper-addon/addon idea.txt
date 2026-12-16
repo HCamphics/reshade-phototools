@@ -1,0 +1,66 @@
+Here is everything captured across both pages of your notes, followed by concrete architectural rules to hand off to a coding model.
+
+### Complete Functional Specification from Your Notes
+
+* **Top-Level Window & Master Rig Preset (`Camera Setup`):** The helper panel (`Phototools Helper`) opens with a master `Camera Setup` dropdown that configures the entire rig at once (sensor, lens, camera body, and related parameters). Setting it to `Custom` unlocks independent mixing and matching across all sub-sections below.
+
+
+* **Modular Preset Pattern (`☆` Sections):** Every modular hardware section is prefixed with a star (`☆`) to indicate it can switch between curated/user presets and manual custom sliders. This is only for your reference and shouldnt be in the final addon
+
+
+* **Camera Body (`☆ Camera body`):** Provides a dropdown to select between built-in/user camera body presets or custom body sliders. You noted a possible camera body image display here, flagged as uncertain because every body would need to be drawn or modeled.
+
+
+* **Lens, Aperture & PSF Preview (`☆ Lens & aperture`):** Includes a lens preset dropdown (`Custom` or preset) above a square dark preview viewport and a secondary mode dropdown (`aperture` in the sketch). The viewport renders the procedural aperture shape by default and lets the user toggle to view the FFT bloom Point Spread Function (PSF), automatically locking/defaulting to the PSF view when `HC_FFTBloom.fx` is using the `.dds` kernel library.
+
+
+* **Sensor Gate & Dimensions (`☆ Sensor`):** Includes a sensor preset dropdown above a visual gate preview showing the sensor's aspect ratio and physical dimensions (illustrated as a `35mm` by `12mm` inner frame inside a dark outer boundary), with a note about potentially making custom preview graphics in Photoshop.
+
+
+* **Movie LUT Mastering (`Mastering`):** Sits below the camera rig sections and deliberately omits custom grading sliders—its sole job is loading movie-inspired LUT presets (`None` by default). It pairs the LUT selector with two sliders: `Pre-balancing` (to neutralize the game's base white balance/exposure look so movie LUTs behave consistently across different games) and `Amount` (overall wet/dry blend).
+
+
+* **Advanced & Experimental Controls (`Advanced settings`):** A collapsible section housing preprocessor definition toggles and experimental features.
+
+
+* **Additional Controls Noted Outside the Sketch:** Space constraints omitted three planned panels from the drawing: lens filter settings, a dust/lens-dirt texture customizer, and the standard custom parameter sliders (which mirror the existing `.fx` shader controls).
+
+
+* **Standalone Compatibility & Preset Persistence:** All shaders must continue working normally without the add-on installed, and user-created presets must be saved in a format/location that survives if the user deletes the add-on.
+
+
+* **Compile-Time Add-On Guard (`ADDON` Preprocessor Definition):** Shaders should check an `ADDON` preprocessor macro (`0` by default, `1` when active) so add-on-specific code paths add zero runtime overhead for standalone users. If `ADDON == 1` is set while the add-on is missing or unloaded, the shader must display a clear warning.
+
+
+* **Smart Technique Auto-Disabling & Python Reference:** The add-on should automatically disable downstream `HC_*` effects that contribute nothing to the currently active camera setup, and implementation should reference the repository's existing Python scripts for data/LUT conventions.
+
+
+
+---
+
+### Recommendations for a Programming Model to Act On
+
+When prompting an AI model to generate the C++ add-on and shader updates, lock down these seven constraints so it does not over-engineer graphics hooks or break standalone behavior:
+
+1. **Restrict the C++ Add-On to `effect_runtime` and Overlay Callbacks:** Instruct the model to build a minimal C++17 `.addon64` DLL using only ReShade 6.8's `effect_runtime` and `reshade::register_overlay` APIs—no D3D11/D3D12/Vulkan command-list or swapchain hooks. Remind it that ReShade already wraps overlay callbacks in `ImGui::Begin`/`End` (so the root panel must not call `ImGui::Begin`) and that text input fields must call `runtime->block_input_next_frame()`.
+2. **Pair `#if ADDON == 1` with a Runtime Heartbeat Uniform:** ReShade saves preprocessor definitions to `.ini` files, meaning `ADDON=1` will stay stuck in a user's config if they uninstall the add-on. Have the model pair `#if ADDON == 1` with `uniform bool HC_AddonHeartbeat < hidden = true; > = false;` that the add-on sets to `true` every frame/reload. In the shader UI, if `ADDON == 1 && !HC_AddonHeartbeat`, display your warning banner and fall back to standalone sliders so the shader never locks out controls. Also put `Advanced settings` preprocessor toggles behind an explicit **Apply & Recompile** button so checkboxes do not stall the game mid-click.
+3. **Discover Uniforms via Annotations, Not Hardcoded Names:** Following ReShade's `02-freepie` pattern, tag controllable uniforms in `HC_CameraLink.fx` with custom annotations (e.g., `source = "hc_body"`, `source = "hc_lens"`, `source = "hc_sensor"`). Have the add-on scan and cache `effect_uniform_variable` handles on `init_effect_runtime` and `reshade_reloaded_effects` so renaming or adding shader sliders never breaks the C++ bridge.
+4. **Save User Presets as Native ReShade `.ini` Files:** To guarantee presets survive add-on removal, store user presets in `reshade-shaders/Presets/Phototools/` using standard ReShade `.ini` section syntax (`[HC_CameraLink.fx]`, etc.). ReShade's built-in preset selector natively reads those files if the user deletes the `.addon64` later.
+
+
+5. **Replace Photoshop Mockups & Body Renders with `ImDrawList` & Metadata:** Skip external image assets for the UI previews:
+* Draw the `35mm × 12mm` sensor gate directly with Dear ImGui's `ImDrawList` (`AddRect`, `AddConvexPolyFilled`, `AddText`) so they scale crisply at any DPI.
+* For the PSF preview in `.dds` kernel mode, decode a small grayscale/RGB thumbnail on the CPU when the kernel changes and bind its SRV as an `ImTextureID`.
+* Replace the camera body image box with a compact technical readout (sensor format, crop factor, mount, native color/noise profile) pulled from preset metadata.
+Draw the procedural aperature using the shader bake and that is actually cleaner than redrawing the blades in C++ because the preview stays identical to whatever blade curvature, cat's-eye clipping, or apodization the shader actually bakes—and the exact same path lets you preview the active `.dds` PSF kernel from `HC_FFTBloom.fx` without writing a CPU DDS decoder. In ReShade's API, `effect_runtime` lets you look up a shader texture with `find_texture_variable` and pull its bound shader resource view via `get_texture_binding`, which you can pass directly to `ImGui::Image` because ReShade's ImGui backend treats `reshade::api::resource_view` handles as `ImTextureID`.
+
+There are just three practical details to handle so the preview does not break. First, if the bake pass lives inside `HC_FFTBloom_Aperture.fx` and the user—or your auto-toggle logic—disables that shader, the compute pass stops executing and the preview goes blank or freezes on stale settings. Hosting the aperture bake inside `HC_CameraLink.fx` avoids that problem since the link stays enabled at the top of the stack anyway, and downstream shaders like `HC_FFTBloom_Aperture.fx` and `HC_DoF.fx` can share the result.
+
+Second, check the texture format before feeding it to ImGui: if the baked mask is single-channel (`R8` or `R16F`), `ImGui::Image` will display it in bright red instead of white-on-black unless it is stored as `RGBA8` or swizzled, and if `HC_FFTBloom_Aperture.fx` packs complex FFT data into that buffer rather than a spatial pupil mask, you will want to expose the pre-FFT spatial aperture texture instead. Finally, because ReShade destroys and recreates effect textures whenever shaders recompile, re-query the `resource_view` inside `addon_event::reshade_reloaded_effects` instead of caching the `ImTextureID` across reloads.
+
+6. **Wire `Mastering` to C++ `.cube` Parsing and Pre-Balance Uniforms:** Have the add-on parse `.cube` files into a 2D-tiled 3D buffer matching `HC_Mastering.fx`'s layout (`8x8` tiles for `64³`, or `8x4` if you drop to `32³`) and upload it via `runtime->update_texture`. Map `Pre-balancing` to white-balance/exposure compensation applied before the LUT lookup and `Amount` to the final wet/dry blend.
+
+
+7. **Gate Technique Auto-Toggling & Use `stb_image.h` for Dirt Maps:** Implement auto-disabling of unused effects via `runtime->set_technique_state` behind an opt-in checkbox (`Auto-disable inactive effects`) so users understand why techniques toggle off, and bundle single-header `stb_image.h` so the dust customizer can load user `.png`/`.jpg` textures directly into `update_texture` without requiring `.dds` conversion.
+
+

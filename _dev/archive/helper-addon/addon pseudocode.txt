@@ -1,0 +1,335 @@
+// ============================================================================
+//  1. HC_Addon.fxh  (Include this at the top of every HC_*.fx shader)
+// ============================================================================
+#ifndef HC_ADDON_INCLUDED
+#define HC_ADDON_INCLUDED
+
+// Set to 1 by Phototools Helper (or manually in Preprocessor Definitions).
+// Kept 0 by default so standalone users pay zero compile or runtime overhead.
+#ifndef ADDON
+    #define ADDON 0
+#endif
+
+#if ADDON == 1
+    // Driven to true every frame/reload by the C++ add-on.
+    // Because ReShade persists preprocessor macros in .ini files, this catches
+    // stale ADDON=1 configs if the user later deletes the .addon64 file.
+    uniform bool HC_AddonHeartbeat < hidden = true; > = false;
+
+    #define HC_ADDON_WARNING_UI(ID_SUFFIX) \
+        uniform int HC_AddonWarn_##ID_SUFFIX < \
+            ui_type = "combo"; \
+            ui_label = "Add-on Status"; \
+            ui_items = "ADDON=1 Active (Requires Phototools Helper)\0"; \
+            ui_text = "WARNING: ADDON=1 is set. If Phototools Helper is not installed or loaded, shaders fall back to standalone mode. Set ADDON=0 in Preprocessor Definitions to hide this."; \
+        > = 0;
+#else
+    #define HC_ADDON_WARNING_UI(ID_SUFFIX)
+#endif
+
+bool HC_IsAddonLive()
+{
+#if ADDON == 1
+    return HC_AddonHeartbeat;
+#else
+    return false;
+#endif
+}
+
+#endif // HC_ADDON_INCLUDED
+
+
+// ============================================================================
+//  2. HC_CameraLink.fx  (Uniform discovery tags + shared aperture preview)
+// ============================================================================
+#include "ReShade.fxh"
+#include "ReShadeUI.fxh"
+#include "HC_Addon.fxh"
+
+HC_ADDON_WARNING_UI(CameraLink)
+
+// Built-in preset dropdowns are hidden when the add-on provides its modular UI,
+// while the underlying sliders stay accessible for fallback and .ini preset saving.
+#if ADDON == 0
+uniform int BuiltInCameraSetup < ui_type = "combo"; ui_label = "Camera Setup"; ui_items = "Custom\0..."; > = 0;
+uniform int BuiltInLensPreset  < ui_type = "combo"; ui_label = "Lens Preset";  ui_items = "Manual\0..."; > = 0;
+#endif
+
+// Tagging uniforms with custom `source` annotations lets C++ discover and bind
+// them dynamically without hardcoding variable names or breaking on refactors.
+uniform float2 SensorSizeMM <
+    source = "hc_sensor_size";
+    ui_type = "drag"; ui_min = 4.0; ui_max = 70.0; ui_label = "Sensor Gate (mm)";
+> = float2(36.0, 24.0);
+
+uniform float FocalLengthMM <
+    source = "hc_lens_focal";
+    ui_type = "drag"; ui_min = 8.0; ui_max = 600.0; ui_label = "Focal Length (mm)";
+> = 50.0;
+
+uniform float ApertureFStop <
+    source = "hc_lens_fstop";
+    ui_type = "drag"; ui_min = 0.7; ui_max = 32.0; ui_label = "Aperture (f/)";
+> = 2.0;
+
+uniform int ApertureBlades <
+    source = "hc_lens_blades";
+    ui_type = "slider"; ui_min = 3; ui_max = 16; ui_label = "Aperture Blades";
+> = 9;
+
+uniform float BladeCurvature <
+    source = "hc_lens_curvature";
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_label = "Blade Curvature";
+> = 0.25;
+
+uniform float CatsEyeVignette <
+    source = "hc_lens_catseye";
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_label = "Optical Vignetting";
+> = 0.2;
+
+uniform float SensorBaseISO <
+    source = "hc_body_iso";
+    ui_type = "drag"; ui_min = 50.0; ui_max = 12800.0; ui_label = "Base ISO";
+> = 800.0;
+
+uniform int BodyColorScience <
+    source = "hc_body_gamut";
+    ui_type = "combo"; ui_items = "sRGB\0ARRI LogC\0Sony S-Gamut\0RED IPP2\0";
+> = 0;
+
+// Hosted in HC_CameraLink.fx (which stays active at the top of the stack) so the
+// add-on can preview the exact procedural pupil in ImGui even if FFTBloom is off.
+// RGBA8 ensures ImGui::Image renders white-on-black instead of single-channel red.
+#if ADDON == 1
+texture TexHC_AperturePreview < semantic = "HC_APERTURE_PREVIEW"; >
+{
+    Width = 128; Height = 128; Format = RGBA8;
+};
+storage2D stHC_AperturePreview { Texture = TexHC_AperturePreview; };
+
+[shader("compute")]
+void BakeAperturePreview_CS(uint3 dtid : SV_DispatchThreadID)
+{
+    if (dtid.x >= 128 || dtid.y >= 128) return;
+    float2 uv = (float2(dtid.xy) + 0.5) / 128.0 * 2.0 - 1.0;
+
+    // Pseudo-code: evaluate your existing polygonal + curved-blade SDF + cat's-eye
+    float mask = EvaluateProceduralApertureMask(uv, ApertureBlades, BladeCurvature, CatsEyeVignette);
+    tex2Dstore(stHC_AperturePreview, int2(dtid.xy), float4(mask, mask, mask, 1.0));
+}
+#endif
+
+
+// ============================================================================
+//  3. HC_FFTBloom.fx  (External DDS kernel binding + PSF preview sharing)
+// ============================================================================
+// Add-on swaps this SRV via runtime->update_texture_bindings("HC_BLOOM_KERNEL", srv)
+// and reads its resource_view via get_texture_binding() to draw the PSF in ImGui.
+texture TexBloomKernel <
+    semantic = "HC_BLOOM_KERNEL";
+    source = "Textures/Kernels/default_psf.dds";
+> {
+    Width = 256; Height = 256; Format = RGBA16F;
+};
+sampler sBloomKernel { Texture = TexBloomKernel; };
+
+uniform bool UseDDSKernelLibrary <
+    source = "hc_bloom_uses_dds";
+    ui_label = "Use DDS Kernel Library";
+> = true;
+
+
+// ============================================================================
+//  4. HC_LensFlare.fx / HC_LensCoating.fx / HC_ChromaticAberration.fx Hooks
+// ============================================================================
+// Dust / Lens Dirt texture customizer hook (add-on uploads PNG/JPG via update_texture)
+texture TexLensDirt <
+    semantic = "HC_LENS_DIRT";
+    source = "Textures/hc_default_dirt.png";
+> {
+    Width = 1024; Height = 1024; Format = RGBA8;
+};
+sampler sLensDirt { Texture = TexLensDirt; };
+
+uniform float LensDirtAmount <
+    source = "hc_dirt_amount";
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_label = "Lens Dirt Amount";
+> = 0.0;
+
+// Lens Filter hook
+uniform int LensFilterType <
+    source = "hc_filter_type";
+    ui_type = "combo"; ui_items = "None\0Black Pro-Mist 1/4\0Black Pro-Mist 1/2\0Glimmerglass\0Streak Blue\0";
+> = 0;
+
+uniform float LensFilterStrength <
+    source = "hc_filter_strength";
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0;
+> = 0.0;
+
+// Downstream override switches inspected by the add-on to track preset compliance
+// and auto-disable inactive effects.
+uniform bool FollowLensPreset <
+    source = "hc_ca_follow_preset";
+    ui_label = "Follow Lens Preset";
+> = true;
+
+uniform int CoatingEra <
+    source = "hc_coating_era";
+    ui_type = "combo"; ui_items = "From Lens Preset\0Uncoated\0Single-Coated\0Multi-Coated\0";
+> = 0;
+
+
+// ============================================================================
+//  5. HC_Mastering.fx  (Add-on Movie LUT + Pre-balancing mode)
+// ============================================================================
+#if ADDON == 1
+    // 64^3 movie .cube LUT uploaded by the add-on as 8x8 tiles in 512x512 RGBA16F
+    texture TexMovieLut < semantic = "HC_MOVIE_LUT"; >
+    {
+        Width = 512; Height = 512; Format = RGBA16F;
+    };
+    sampler sMovieLut { Texture = TexMovieLut; AddressU = CLAMP; AddressV = CLAMP; MagFilter = POINT; MinFilter = POINT; };
+
+    uniform bool MovieLutLoaded < source = "hc_mastering_lut_active"; hidden = true; > = false;
+
+    uniform float PreBalanceTemp <
+        source = "hc_mastering_pre_temp";
+        ui_type = "drag"; ui_min = 2000.0; ui_max = 12000.0; ui_label = "Pre-Balancing Temp";
+    > = 6500.0;
+
+    uniform float PreBalanceTint <
+        source = "hc_mastering_pre_tint";
+        ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_label = "Pre-Balancing Tint";
+    > = 0.0;
+
+    uniform float PreBalanceExposure <
+        source = "hc_mastering_pre_exp";
+        ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_label = "Pre-Balancing Exposure";
+    > = 0.0;
+
+    uniform float MovieLutAmount <
+        source = "hc_mastering_amount";
+        ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_label = "Amount";
+    > = 1.0;
+#endif
+
+// Inside GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0):
+float3 ApplyMasteringAddonOrStandalone(float3 enc)
+{
+#if ADDON == 1
+    if (HC_IsAddonLive() && MovieLutLoaded)
+    {
+        // 1. Neutralize the game's base look before hitting the movie LUT
+        float3 lin = HCColor_SRGBToLinear(enc);
+        lin *= exp2(PreBalanceExposure);
+        lin *= GradeWhiteGain(PreBalanceTemp, PreBalanceTint);
+        float3 balancedEnc = HCColor_LinearToSRGB(saturate(lin));
+
+        // 2. Tetrahedral lookup into the uploaded .cube movie LUT
+        float3 lutGraded = GradeLutSampleFrom(sMovieLut, balancedEnc);
+        return lerp(enc, lutGraded, MovieLutAmount);
+    }
+#endif
+    // Fallback to standard baked parametric grade when ADDON == 0 or add-on missing
+    return GradeLutSample(enc);
+}
+
+
+// ============================================================================
+//  6. PhototoolsHelper.cpp  (C++ ReShade 6.8+ Add-on Pairing Pseudo-Code)
+// ============================================================================
+/*
+#include <reshade.hpp>
+#include <imgui.h>
+#include <unordered_map>
+#include <string>
+#include <vector>
+
+using namespace reshade::api;
+
+struct RuntimeCache {
+    std::unordered_map<std::string, effect_uniform_variable> uniforms;
+    std::unordered_map<std::string, effect_technique>        techniques;
+    effect_uniform_variable heartbeat_var = { 0 };
+    resource_view           aperture_srv  = { 0 };
+    resource_view           psf_srv       = { 0 };
+    bool                    addon_macro_enabled = false;
+};
+
+static std::unordered_map<effect_runtime*, RuntimeCache> s_caches;
+
+// 1. Scan "source" annotations & cache SRVs on load/reload (never cache across reloads)
+void RebuildCache(effect_runtime* runtime) {
+    auto& cache = s_caches[runtime];
+    cache.uniforms.clear();
+    cache.techniques.clear();
+
+    // Check if ADDON=1 is set in ReShade preprocessor definitions
+    char buf[32] = {}; size_t len = sizeof(buf);
+    if (runtime->get_preprocessor_definition("ADDON", buf, &len))
+        cache.addon_macro_enabled = (std::string(buf) == "1");
+
+    // Discover all annotated HC_* uniforms dynamically
+    runtime->enumerate_uniform_variables(nullptr, [&](effect_runtime* rt, effect_uniform_variable var) {
+        char name[128] = {}; rt->get_uniform_variable_name(var, name);
+        if (std::string(name) == "HC_AddonHeartbeat") {
+            cache.heartbeat_var = var;
+            rt->set_uniform_value_bool(var, true);
+        }
+        char src[128] = {};
+        if (rt->get_annotation_string_from_uniform_variable(var, "source", src))
+            cache.uniforms[src] = var;
+    });
+
+    // Cache techniques for ordering checks & auto-disabling inactive shaders
+    runtime->enumerate_techniques(nullptr, [&](effect_runtime* rt, effect_technique tech) {
+        char name[128] = {}; rt->get_technique_name(tech, name);
+        cache.techniques[name] = tech;
+    });
+
+    // Pull live GPU SRVs directly from the shaders for ImGui::Image previews
+    if (auto tex = runtime->find_texture_variable("HC_CameraLink.fx", "TexHC_AperturePreview"); tex != 0)
+        runtime->get_texture_binding(tex, &cache.aperture_srv);
+
+    if (auto tex = runtime->find_texture_variable("HC_FFTBloom.fx", "TexBloomKernel"); tex != 0)
+        runtime->get_texture_binding(tex, &cache.psf_srv);
+}
+
+// 2. Render Phototools Helper UI inside ReShade's overlay (do NOT call ImGui::Begin for root)
+void OnDrawOverlay(effect_runtime* runtime) {
+    auto& cache = s_caches[runtime];
+    if (cache.heartbeat_var != 0)
+        runtime->set_uniform_value_bool(cache.heartbeat_var, true);
+
+    // Master Camera Setup dropdown vs modular [☆] sections
+    // -> When preset != "Custom", push values to cache.uniforms["hc_sensor_size"], etc.
+    // -> Save user presets as standard ReShade .ini files in Presets/Phototools/
+    //    so they survive if the user removes the add-on.
+
+    // Lens & Aperture preview: auto-lock to PSF if HC_FFTBloom uses DDS kernel library
+    bool uses_dds = false;
+    if (auto it = cache.uniforms.find("hc_bloom_uses_dds"); it != cache.uniforms.end())
+        runtime->get_uniform_value_bool(it->second, &uses_dds);
+
+    resource_view active_preview = uses_dds ? cache.psf_srv : cache.aperture_srv;
+    if (active_preview.handle != 0)
+        ImGui::Image((ImTextureID)active_preview.handle, ImVec2(128, 128));
+
+    // Sensor Gate preview via ImDrawList (no external Photoshop textures needed)
+    float sensor_mm[2] = { 36.0f, 24.0f };
+    if (auto it = cache.uniforms.find("hc_sensor_size"); it != cache.uniforms.end())
+        runtime->get_uniform_value_float(it->second, sensor_mm, 2);
+    // Draw outer gate box + scaled inner sensor rectangle + "36mm x 24mm" label via ImGui::GetWindowDrawList()
+
+    // Mastering section: parse .cube file -> 512x512 RGBA16F -> update_texture_bindings("HC_MOVIE_LUT", lut_srv)
+    // Dust customizer: load .png via stb_image -> update_texture(dirt_tex_var, w, h, pixels)
+
+    // Auto-disable unused effects when active rig leaves them at zero influence
+    // e.g., if (auto_toggle && lens_distortion_k1 == 0.0f)
+    //     runtime->set_technique_state(cache.techniques["HC_LensDistortion"], false);
+
+    // Advanced Settings: toggle ADDON=1/0 only on explicit "Apply & Recompile" click
+    // via runtime->set_preprocessor_definition("ADDON", target_val ? "1" : "0");
+}
+*/

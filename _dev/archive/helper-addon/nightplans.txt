@@ -1,0 +1,6 @@
+work on addon to your best ability using deep research if needed
+
+1. /home/appabtw/Desktop/reshade-phototools/addon/Addon should be.txt impliment this entirely and bug check it
+2. move on to this, experimental not strictly needed features, skip some of they dont work /home/appabtw/Desktop/reshade-phototools/addon/Addon Extras.txt
+
+WHEN I WAKE UP I EXPECT A WORKING ADDON

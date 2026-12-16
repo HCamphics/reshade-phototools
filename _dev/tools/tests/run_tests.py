@@ -3514,9 +3514,9 @@ def test_addon_contract():
 
     table = REPO / 'addon' / 'src' / 'hc_controls.h'
     if not table.is_file():
-        # main ships the pack without the add-on, and the push gate runs this suite from both branches, so an
-        # absent add-on is a skip there and still a real check on dev, where the source lives.
-        print('  skip: no addon/ in this tree (main carries the pack only)')
+        # The helper add-on is archived under _dev/archive/helper-addon, so the active suite skips its
+        # control-table contract; it is intentionally not part of the shipped pack or the active build.
+        print('  skip: helper add-on archived under _dev/archive/helper-addon')
         return
     check('the add-on control table exists', table.is_file(), str(table))
 
