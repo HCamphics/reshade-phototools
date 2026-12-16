@@ -985,7 +985,7 @@ def test_psf_balance():
     check('bake samples the spectrum with dC centered on the DC texel',
           bool(re.search(r'\(float2\(o\)\s*-\s*\(float\)\(BAKE_SIZE\s*/\s*2\)\)', text)))
     check('procedural PSF is scaled so its core spans multiple FFT texels',
-          '#define APERTURE_PSF_SCALE 2.0' in text
+          '#define APERTURE_PSF_SCALE 3.0' in text
           and 'dC / (s * APERTURE_PSF_SCALE)' in text)
     check('aperture kernel sampling aligns the PSF center to half a bake texel',
           'float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE' in text
@@ -1062,8 +1062,16 @@ def test_psf_balance():
     check('the default veil is a multicoated lens, not a vintage one', 0.005 <= veil <= 0.02, str(veil))
 
     check('the diffraction rays follow the aperture',
-          '1.0 / ApertureRayGain()' in text and 'saturate((HCCam_FNumber() - 4.0) / 12.0)' in text,
-          'a flat slider puts a star on every f/2.8 shot')
+          '1.0 / ApertureRayGain()' in text
+          and 'lerp(0.35, 1.0, saturate((HCCam_FNumber() - 2.0) / 14.0))' in text
+          and 'max(ApertureBeamGain, 1.0)' in text,
+          'the gain must have a nonzero floor and still scale with the iris')
+    check('spectrum magnitude view shows the kernel-weighted centered product',
+          'float2 uv4 = frac(uv + 0.5);' in text
+          and 'ComplexMul(ia.xy, ka.xy)' in text
+          and 'ComplexMul(ia.zw, ka.zw)' in text
+          and 'ComplexMul(ib.xy, kb.xy)' in text
+          and 'log(1.0 + 30.0 * (m / m0)) / log(31.0)' in text)
     check('the bake refreshes when the aperture changes',
           'HashStep(s, HCCam_FNumber()' in text)
 

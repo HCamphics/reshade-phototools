@@ -135,7 +135,7 @@
 // widens the PSF so its core spans several FFT texels while keeping the blade spikes tight; KernelScale still
 // zooms it further.
 #ifndef APERTURE_PSF_SCALE
-    #define APERTURE_PSF_SCALE 2.0
+    #define APERTURE_PSF_SCALE 3.0
 #endif
 
 // 0.20 rather than 0.15: an FFT convolution is periodic, so a light near the left edge whose PSF reaches
@@ -361,7 +361,7 @@ uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Kernel";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. Scaled by how far the lens is stopped down: nothing at f/4, full by f/16, because they do not exist wide open.";
+    ui_tooltip = "Lifts the diffraction rays out of the black. Starts at a low floor wide open and reaches full by f/16; raise for more ray detail.";
 > = 2.0;
 
 #endif
@@ -441,6 +441,8 @@ texture TexKernelB  { Width = FFT_SIZE; Height = FFT_SIZE; Format = SPEC_FMT_B; 
 
 sampler sImageA  { Texture = TexImageA;  AddressU = CLAMP; AddressV = CLAMP; };
 sampler sImageB  { Texture = TexImageB;  AddressU = CLAMP; AddressV = CLAMP; };
+sampler sKernelA { Texture = TexKernelA; AddressU = CLAMP; AddressV = CLAMP; };
+sampler sKernelB { Texture = TexKernelB; AddressU = CLAMP; AddressV = CLAMP; };
 
 storage2D stImageA  { Texture = TexImageA;  };
 storage2D stImageB  { Texture = TexImageB;  };
@@ -715,12 +717,13 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil)
 ==============================================================================*/
 
 
-// Beam Emphasis, scaled by how far the lens is stopped down. The rays exist at every aperture but sit three to four
-// orders under the core at f/2.8, so a star wide open is something no camera does. 0 at f/4, full at f/16, where
-// the Airy disk has passed the 5.95 um pitch of a 24 MP sensor.
+// Beam Emphasis, scaled by how far the lens is stopped down. Wide open the rays sit far under the Airy core,
+// so the gain starts at a low but nonzero share and reaches full by f/16. Keeping a nonzero floor lets the
+// control and the blade aperture visibly shape the PSF at every f-number, including f/2.8 and without a
+// working camera link.
 float ApertureRayGain()
 {
-    float stopped = saturate((HCCam_FNumber() - 4.0) / 12.0);
+    float stopped = lerp(0.35, 1.0, saturate((HCCam_FNumber() - 2.0) / 14.0));
     return 1.0 + (max(ApertureBeamGain, 1.0) - 1.0) * stopped;
 }
 
@@ -736,7 +739,8 @@ float BakeSignature()
     // 3.4: the aperture PSF is scaled so the Airy core spans multiple FFT texels.
     // 3.5: the pupil is shifted to the FFT origin so the spectrum has no alternating sign for bilinear resampling.
     // 3.6: the separate FFT dust-scatter wing was removed; dust now only shapes the shared pupil field.
-    #define BAKE_SIGNATURE_VERSION 3.6
+    // 3.7: Beam Emphasis has a nonzero floor at every f-number and the aperture PSF is scaled 3x.
+    #define BAKE_SIGNATURE_VERSION 3.7
 
     // The link's field signature covers the pupil's shape and the dust, because it bakes those into
     // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the
@@ -1916,14 +1920,25 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     }
     else if (DebugView == 4)
     {
-        // Normalized to its own DC, so black means "the spectrum is empty" rather than "the numbers
-        // are small": an unnormalized view reads as a dead pipeline even when it is working.
-        float  m  = length(tex2D(sImageA, uv).xy) + length(tex2D(sImageA, uv).zw)
-                  + length(tex2D(sImageB, uv).xy);
-        float4 a0 = tex2Dlod(sImageA, float4(0.001, 0.001, 0.0, 0.0));
-        float4 b0 = tex2Dlod(sImageB, float4(0.001, 0.001, 0.0, 0.0));
-        float  m0 = max(length(a0.xy) + length(a0.zw) + length(b0.xy), 1e-20);
-        outc = saturate(log(1.0 + 200.0 * (m / m0)) / log(201.0)).xxx;
+        // Center DC and show the kernel-weighted product, not the raw forward image transform: the inverse
+        // passes stand down for this view, so multiplying image and kernel spectra here is the only place the
+        // kernel shape can show up. Normalized to the image DC so the view is resolution-independent.
+        float2 uv4 = frac(uv + 0.5);
+        float4 ia  = tex2D(sImageA, uv4);
+        float4 ka  = tex2D(sKernelA, uv4);
+        float4 ib  = tex2D(sImageB, uv4);
+        float4 kb  = tex2D(sKernelB, uv4);
+        float3 ke  = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+
+        float  m   = length(ComplexMul(ia.xy, ka.xy)) * ke.r
+                   + length(ComplexMul(ia.zw, ka.zw)) * ke.g
+                   + length(ComplexMul(ib.xy, kb.xy)) * ke.b;
+
+        float2 dcUv = 0.5 * RCP_FFT_SIZE;
+        float4 a0  = tex2Dlod(sImageA, float4(dcUv, 0.0, 0.0));
+        float4 b0  = tex2Dlod(sImageB, float4(dcUv, 0.0, 0.0));
+        float  m0  = max(length(a0.xy) + length(a0.zw) + length(b0.xy), 1e-20);
+        outc = saturate(log(1.0 + 30.0 * (m / m0)) / log(31.0)).xxx;
     }
 #if KERNEL_MODE == 1
     else if (DebugView == 6)
