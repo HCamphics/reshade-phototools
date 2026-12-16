@@ -71,7 +71,7 @@
 #define GOLDEN_ANGLE    2.39996323
 #define SIN_GA          0.67549029      // sin(GOLDEN_ANGLE)
 #define COS_GA         -0.73736888      // cos(GOLDEN_ANGLE)
-#define MAX_TAPS        96
+#define MAX_TAPS        384
 // The second colour level: a quarter-res hierarchy is selected per 8x8 tile once its bound reaches this radius
 // (gather texels). It is already an average of four, so the spiral can run a shorter budget there without the
 // shimmer growing. Engage where the tap reduction starts (12 gather px); below that the level only costs a fetch
@@ -144,7 +144,7 @@ uniform int Quality <
     ui_type = "drag"; ui_min = 8; ui_max = 96; ui_step = 8;
     ui_category = "Depth of Field";
     ui_label = "Taps";
-    ui_tooltip = "Base taps per pixel; blur radius and anamorphic stretch scale it from 8 to 96. Higher is smoother and slower; 48 suits detail, 64 clean bokeh.";
+    ui_tooltip = "Base taps per pixel; blur radius, anamorphic stretch and high-contrast wide blur scale it from 8 to 384. Higher is smoother and slower; 48 suits detail, 64 clean bokeh.";
 > = 48;
 
 uniform float Denoise <
@@ -922,7 +922,14 @@ void DoFGather_CS(uint3 tid : SV_DispatchThreadID)
                              && (bounds.a < 0.65)
                              && (bounds.b >= 8.0);
     const float farFade = saturate((cocCenter.y - 4.0) * 0.25);
-    const float tapScale = lowContrastFar ? lerp(1.0, 0.75, farFade) : 1.0;
+    // Wide blur needs more angular samples: above 12 gather px the base curve's tap spacing grows past
+    // the tap footprint and the gaps read as streaks along bright/dark edges. Raise density to 4x at
+    // wide radii (the user's chosen quality point); low-contrast far tiles still take their 0.75
+    // reduction, so their net boost is 3x. Default and small-radius presets keep the cheaper budget.
+    const float wideFade = saturate((radiusPx - 12.0) / 12.0);
+    const float highContrast = saturate((bounds.a - 0.65) / 1.35);
+    const float contrastBoost = 1.0 + 3.0 * wideFade;
+    const float tapScale = (lowContrastFar ? lerp(1.0, 0.75, farFade) : 1.0) * contrastBoost;
 
     // Seidel field terms share one field radius and the radial/tangential basis, both outside the loop.
     // Kept behind the uniform test so the default path pays no camera-link fetches.
