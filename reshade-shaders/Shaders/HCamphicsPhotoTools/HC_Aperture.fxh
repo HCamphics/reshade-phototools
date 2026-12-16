@@ -18,8 +18,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_APERTURE_INCLUDED
-#define HC_APERTURE_INCLUDED
+#ifndef _HC_APERTURE_INCLUDED
+#define _HC_APERTURE_INCLUDED
 
 #include "ReShade.fxh"
 #include "HC_Camera.fxh"
@@ -203,4 +203,4 @@ float PupilShapeGather(float2 d, float catEye, float catEyeAngle, float pixSoft,
     return max(PupilMaskCore(d, catEye, catEyeAngle, pixSoft, ap, dirt, true) * dirt, 0.0);
 }
 
-#endif // HC_APERTURE_INCLUDED
+#endif // _HC_APERTURE_INCLUDED

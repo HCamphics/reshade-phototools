@@ -65,15 +65,15 @@
 // own glass, because a body and the lens it is sold with are one object on a real camera. HC Digital Sensor
 // resolves its own body from this.
 //
-// Manual leaves everything to the sliders below. Neutral is the reference body (a modern full-frame hybrid)
-// bundled with the manual lens, so a fresh install renders exactly what it rendered before this existed.
+// Manual leaves everything to the controls below and is the default; its slider defaults reproduce the
+// reference body (a modern full-frame hybrid) with the manual lens.
 uniform int CameraModel <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
+    ui_items = "Manual\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Model";
-    ui_tooltip = "Emulates a whole camera: color, tone, sensor and the glass it is sold with. Manual leaves it to the controls; Neutral is the reference body.";
-> = 1;
+    ui_tooltip = "Emulates a whole camera: color, tone, sensor and the glass it is sold with. Manual leaves it to the controls and defaults to the reference look.";
+> = 0;
 
 uniform int LensPreset <
     ui_type = "combo";
@@ -228,7 +228,7 @@ uniform float LensDirtTiling <
 
 uniform int RecommendedOrder <
     ui_type = "list";
-    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Motion  (motion vectors for the shutter)\0 11  HC Shutter  (temporal exposure)\0 12  HC Auto Exposure\0 13  HC Digital Sensor\0 14  HC Mastering\0 15  HC Scopes  (monitoring)\0";
+    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Auto Exposure\0 11  HC Digital Sensor\0 12  HC Mastering\0 13  HC Scopes  (monitoring)\0";
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";
@@ -262,7 +262,7 @@ static const int HC_PROFILE_ROWS = 12;
 
 static const float4 HC_GATES[HC_GATE_COUNT] =
 {
-    float4(36.00, 24.00, 6.00, 0.0),   // Full Frame, the Neutral reference body's pitch
+    float4(36.00, 24.00, 6.00, 0.0),   // Full Frame, the Manual reference's pitch
     float4(24.89, 18.66, 6.40, 0.0),   // Super 35
     float4(23.50, 15.60, 3.76, 0.0),   // APS-C
     float4(17.30, 13.00, 3.30, 0.0),   // Micro Four Thirds
@@ -314,11 +314,9 @@ static const float4 HC_PROFILE_E[HC_PROFILE_ROWS] =
 // are interchangeable-mount bodies, so their row is *a likely pairing* - the glass such a camera is usually
 // reviewed on - and swapping it in Lens Preset is the expected thing to do.
 //
-// Neutral gets Manual on purpose, so a fresh install renders the sliders exactly as it did before this table
-// existed - the reference body should not smuggle in a lens.
+// Manual has no body and uses the manual lens row. Bodies follow the emulation table's order.
 static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
 {
-    0,    // Neutral      the manual sliders; the reference body must stay inert
     11,   // ARRI         Cine 32/1.9: PL mount, so this is a pairing - a cine body on a cine prime
     11,   // Canon C300   Cine 32/1.9
     3,    // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
@@ -423,9 +421,9 @@ int ResolvedLens()
 
     if (item == HC_LENS_FROM_CAMERA)
     {
-        // Camera Model 0 is Manual, which has no body: bundle row 0 is the manual lens.
-        const int body = clamp(CameraModel - 1, 0, HC_CAM_PROFILE_COUNT - 1);
-        row = clamp(HC_BODY_LENS[body], 0, HC_PROFILE_ROWS - 1);
+        // Camera Model 0 is Manual, which has no body: use the manual lens row 0.
+        const int body = CameraModel - 1;
+        row = (body < 0) ? 0 : clamp(HC_BODY_LENS[clamp(body, 0, HC_CAM_PROFILE_COUNT - 1)], 0, HC_PROFILE_ROWS - 1);
     }
 
     return row;
@@ -675,14 +673,12 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
             // pitch. What it is *not* is the sensor's photosite count: HC Digital Sensor takes that from its own
             // HC_CAM_MP row, so the lens geometry and the pixel grid are separate figures that cannot be derived
             // from each other and cannot disagree. With no sensor running, or one whose Camera Preset is Manual,
-            // the index reads -1 and this panel's own body is the next best answer; with Manual here too the clamp
-            // still lands on Neutral's full frame.
+            // the index reads -1 and this panel's own body is the next best answer. Manual here too has no body,
+            // so it falls back to the full-frame gate the reference body used.
             int body = (int)HC_SensorBodyIndex();
             if (body < 0)
                 body = CameraModel - 1;
-            body = clamp(body, 0, HC_CAM_PROFILE_COUNT - 1);
-
-            gate = HC_CAM_GATE[body];
+            gate = (body >= 0) ? HC_CAM_GATE[clamp(body, 0, HC_CAM_PROFILE_COUNT - 1)] : HC_GATES[0];
         }
         else
         {
@@ -711,8 +707,8 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     // knowing which control moved.
     if (i == HC_CAM_T_FIELD)
     {
-        // z is the body, as a table row: -1 for Manual, 0..13 for the bodies. HC Digital Sensor reads it when its
-        // Camera Preset is on "From Camera Link", which is how one combo owns the whole camera.
+        // z is the body, as a table row: -1 for Manual, 0..HC_CAM_PROFILE_COUNT-1 for the bodies. HC Digital Sensor
+        // reads it when its Camera Preset is on "From Camera Link", which is how one combo owns the whole camera.
         return float4(FieldSignature(), (float)HC_PUPIL_SIZE, bodyIndex, 0.0);
     }
 

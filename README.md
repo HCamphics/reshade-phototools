@@ -52,8 +52,6 @@ kindest of regards to them.
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
 | `HC_Mastering.fx` | white balance, exposure, tone, color (including a Color Mixer with eight hue swatches) and dither, baked to a table | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
-| `HC_Motion.fx` | optical-flow motion vectors for shutter blur, with confidence and debug views | compute shaders, game depth buffer |
-| `HC_Shutter.fx` | shutter blur, rolling-shutter skew and flicker from the motion field | compute shaders, game depth buffer |
 | `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
@@ -86,8 +84,8 @@ other effects no longer have those controls.
 - **Put `HC Camera Link` above the other HC effects.**
 - **`Camera Model` carries the whole camera.** Pick a body and it brings its colour, its tone, its sensor figures
   and the glass that body is sold with - one control, not a body combo in one shader and a lens combo in another.
-  Manual leaves everything to the sliders below it, and naming a body in HC Digital Sensor's own combo overrides it
-  for that shader.
+  Manual is the default and its slider defaults reproduce the reference full-frame body; naming a body in
+  HC Digital Sensor's own combo overrides it for that shader.
 - **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
   glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
   The twelve lenses include the fixed ones the bodies are bolted to: `Phone 7.1` for the Pixel (its real 7.1 mm

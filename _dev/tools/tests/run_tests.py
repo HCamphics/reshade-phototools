@@ -478,9 +478,9 @@ CAMERA_DEFAULTS = {
     'FOCAL': 50.0, 'FNUMBER': 2.8, 'MAX_APERTURE': 1.4, 'EXIT_PUPIL': 1.0,
     'CATEYE': 0.5, 'CATEYE_START': 0.35, 'SIDES': 6.0, 'CURVATURE': 0.0,
     'SOFTNESS': 0.03, 'RIM': 0.0, 'CENTER': 0.0, 'RING': 0.0, 'SIZE': 0.35,
-    # The body an unlinked suite renders as: Neutral, the reference row. -1 would mean no body, and a sensor
-    # with no body has no colour.
-    'BODY': 0.0,
+    # An unlinked suite renders as Manual (no body): HC Digital Sensor's manual sliders default to the
+    # reference look and tone.
+    'BODY': -1.0,
 }
 
 
@@ -521,7 +521,7 @@ def test_camera_link():
           bool(gate_m) and int(gate_m.group('def')) == len(gate_items) - 1,
           'default %s of %d items' % (gate_m.group('def') if gate_m else '?', len(gate_items)))
     check('the body gate is read from the published body',
-          'HC_SensorBodyIndex()' in link and 'HC_CAM_GATE[body]' in link
+          'HC_SensorBodyIndex()' in link and 'HC_CAM_GATE[clamp(body' in link and 'HC_GATES[0]' in link
           and '#include "HC_SensorProfiles.fxh"' in link,
           'the gate no longer follows the body')
 
@@ -570,7 +570,7 @@ def test_camera_link():
               name.lower() in expr, 'publisher has %r there' % pub[texel][comp])
 
     found = {k: float(v) for k, v in
-             re.findall(r'#define\s+HC_CAM_DEF_(\w+)\s+([\d.]+)', head)}
+             re.findall(r'#define\s+HC_CAM_DEF_(\w+)\s+(-?[\d.]+)', head)}
     check('fallback defaults pinned to the old slider defaults',
           found == CAMERA_DEFAULTS, str(found))
 
@@ -588,11 +588,13 @@ def test_camera_link():
     check('only the link writes the state', writers == ['HC_CameraLink.fx'], str(writers))
 
     # The newer shared contracts each have exactly one writer and one home header.
-    for tex, writer, home in (('HC_SceneTap', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
-                              ('HC_SceneTapStamp', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
-                              ('HC_MotionFlow', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
-                              ('HC_MotionStamp', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
-                              ('HC_DoFState', 'HC_DoF.fx', 'HC_Camera.fxh')):
+    shared_contracts = [('HC_SceneTap', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
+                        ('HC_SceneTapStamp', 'HC_AutoExposure.fx', 'HC_Camera.fxh'),
+                        ('HC_DoFState', 'HC_DoF.fx', 'HC_Camera.fxh')]
+    if find_shader('HC_Motion.fxh').is_file():
+        shared_contracts += [('HC_MotionFlow', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh'),
+                             ('HC_MotionStamp', 'HC_MotionEstimate.fxh', 'HC_Motion.fxh')]
+    for tex, writer, home in shared_contracts:
         declared = sorted(f.name for f in sources()
                           if re.search(r'texture\s+%s\b' % tex, f.read_text(encoding='utf-8')))
         check('%s is declared only in %s' % (tex, home), declared == [home], str(declared))
@@ -647,6 +649,12 @@ def test_camera_link():
 
     check('the link names every body', len(cam_combo) == bodies_n + 1 and cam_combo[0] == 'Manual',
           '%d items, %d bodies' % (len(cam_combo), bodies_n))
+    check('Neutral is not a selectable camera',
+          'Neutral' not in cam_combo and 'Neutral' not in sen_combo,
+          'camera combos still offer Neutral')
+    cam_def = re.search(r'uniform int CameraModel\s*<[^>]*>\s*=\s*(\d+);', link, re.S)
+    check('Camera Model defaults to Manual', bool(cam_def) and cam_def.group(1) == '0',
+          cam_def.group(1) if cam_def else 'missing')
     # Both lead with Manual, both put their follow item at 1, and the body items from 2 on have to match name for
     # name - the published index is a row index.
     check('both body combos name the same bodies in the same order',
@@ -666,8 +674,6 @@ def test_camera_link():
     bundled = [int(v) for v in re.findall(r'^\s*(\d+)', body_lens.group(1), re.M)] if body_lens else []
     check('every body bundles a lens that exists',
           len(bundled) == bodies_n and all(0 <= r < rows_lens for r in bundled), str(bundled))
-    check('Neutral bundles the manual lens, so a fresh install is inert',
-          bool(bundled) and bundled[0] == 0, str(bundled[:1]))
 
     # The emulation shader's camera table is generated; the combo must match it and the header must be current.
     emu = find_shader('HC_DigitalSensor.fx')
@@ -945,7 +951,7 @@ def test_camera_link():
     check('the sensor no longer duplicates the scope debug views',
           'DebugView == 5' not in emu_t and 'Fixed Pattern' in emu_t and 'DebugView == 4' in emu_t)
     check('the zebra lives in HC_Scopes on the peak display channel',
-          'peak >= ZebraThreshold' in _scopes and 'Show Zebra' in _scopes)
+          'ZebraMode != 0' in _scopes and 'peak >= threshold' in _scopes and 'Zebra Mode' in _scopes)
 
     # The kelvin slider is spaced in mireds, derived from the constants in the shader rather than written down
     # twice: equal kelvin steps at the two ends of the range must not move the gain equally. 3000 to 2000 K is
@@ -1265,8 +1271,6 @@ ORDER_KEYWORDS = {
     'HC_FFTBloom_Aperture.fx': 'FFT Bloom',
     'HC_LensFlare.fx': 'Lens Flare',
     'HC_LensDistortion.fx': 'Lens Distortion',
-    'HC_Motion.fx': 'HC Motion',
-    'HC_Shutter.fx': 'HC Shutter',
     'HC_DigitalSensor.fx': 'Digital Sensor',
     'HC_AutoExposure.fx': 'Auto Exposure',
     'HC_Mastering.fx': 'Mastering',
@@ -1289,7 +1293,7 @@ def test_ordering_list():
 
     items = annot(m.group(1), 'ui_items') or ''
     rows = [s for s in re.split(r'\\0', items) if s.strip()]
-    check('ordering list has fifteen stages', len(rows) == 15, '%d rows' % len(rows))
+    check('ordering list has thirteen stages', len(rows) == 13, '%d rows' % len(rows))
 
     for name, keyword in ORDER_KEYWORDS.items():
         check('%s appears in the ordering list' % name, keyword in items)
@@ -1317,12 +1321,18 @@ OKLAB_M2 = ((0.2104542553, 0.7936177850, -0.0040720468),
 # is what defines "inert", and it ignores them.
 INERT_DEFAULTS = {
     'Warmth': '0.0', 'Tint': '0.0', 'Exposure': '0.0', 'Contrast': '0.0',
-    'Highlights': '0.0', 'Shadows': '0.0', 'Vibrance': '0.0', 'Saturation': '0.0',
-    'ShadowHue': '30.0', 'ShadowSaturation': '0.0',
-    'HighlightHue': '210.0', 'HighlightSaturation': '0.0',
-    'HueShift': '0.0', 'WorkingSpace': '0', 'Rolloff': '0.0', 'BleachBypass': '0.0',
+    'Highlights': '0.0', 'Shadows': '0.0', 'Whites': '0.0', 'Blacks': '0.0',
+    'Vibrance': '0.0', 'Saturation': '0.0',
+    'ShadowTint': 'float3(0.5,0.5,0.5)',
+    'HighlightTint': 'float3(0.5,0.5,0.5)',
+    'MidtoneTint': 'float3(0.5,0.5,0.5)',
+    'Balance': '0.0', 'Blending': '0.0',
+    'RedPrimary': 'float3(1.0,0.0,0.0)', 'GreenPrimary': 'float3(0.0,1.0,0.0)',
+    'BluePrimary': 'float3(0.0,0.0,1.0)', 'CurveShadows': '0.0', 'CurveDarks': '0.0',
+    'CurveLights': '0.0', 'CurveHighlights': '0.0', 'BlackLift': '0.0',
+    'WorkingSpace': '0', 'Rolloff': '0.0', 'BleachBypass': '0.0',
     'GamutCompress': '0', 'ToneStage': '0',
-    'Amount': '1.0', 'Dither': '0', 'ShowBake': '0', 'CompareWipe': '0.0', 'ShowClipping': '0',
+    'Amount': '1.0', 'Dither': '1', 'ShowBake': '0', 'CompareWipe': '0.0', 'ShowClipping': 'false',
     'HueReds': 'float3(0.75,0.25,0.25)', 'HueOranges': 'float3(0.75,0.50,0.25)',
     'HueYellows': 'float3(0.75,0.75,0.25)', 'HueGreens': 'float3(0.25,0.75,0.25)',
     'HueAquas': 'float3(0.25,0.75,0.75)', 'HueBlues': 'float3(0.25,0.25,0.75)',
@@ -1692,13 +1702,16 @@ def test_mastering():
         return min(max((math.log2(max(lin, 1e-6)) - ev_min) / (ev_max - ev_min), 0.0), 1.0)
 
     def domain_decode(d):
-        return 2.0 ** (d * (ev_max - ev_min) + ev_min)
+        lin = 2.0 ** (d * (ev_max - ev_min) + ev_min)
+        cell = 1.0 / (64.0 - 1.0)
+        return lin * min(max(d / cell, 0.0), 1.0)
 
-    inside = (2.5e-4, 1e-3, 0.018, 1.0, 8.0, 100.0)
+    inside = (5.0e-4, 1e-3, 0.018, 1.0, 8.0, 100.0)
     worst_rt = max(abs(domain_decode(domain_encode(v)) - v) / v for v in inside)
     check('HDR domain shaper round-trips across 20 EV', worst_rt < 1e-6, '%.2e' % worst_rt)
     check('HDR domain shaper clamps outside its range, not wraps',
           domain_encode(1e-6) == 0.0 and domain_encode(1e6) == 1.0)
+    check('HDR black stays true zero', domain_decode(0.0) == 0.0)
 
     # Every buffer-space variant has to compile. An #if that adds a pass at one tier ships broken for half the
     # users, and the HDR path is the one nobody here can see.
@@ -1719,7 +1732,7 @@ def test_mastering():
     check('LUT is declared as a 3D texture', bool(decl) and 'Depth' in decl.group(1))
     check('LUT sampler is 3D and point-filtered', 'sampler3D sGradeLut' in fx and 'MagFilter = POINT' in fx)
     check('bake dispatch covers exactly the 3D grid',
-          '<4, 4, 4>' in fx and fx.count('DispatchSizeZ = HC_LUT_G / 4') == 1)
+          '<4, 4, 4>' in fx and 'DispatchSizeX = (HC_LUT_G + 3) / 4' in fx and 'DispatchSizeZ = (HC_LUT_G + 3) / 4' in fx)
     check('no 2D tile math left to get wrong', 'GradeCellToTexel' not in fx and 'HC_LUT_K' not in fx)
 
     # Tetrahedral has to reproduce an affine map exactly. A wrong case order still looks smooth, so an affine
@@ -2113,14 +2126,11 @@ def test_autoexposure():
     check('settling is frame-rate independent', max(settled) - min(settled) < 0.05,
           str(['%.3f' % v for v in settled]))
 
-    # The clamp. Both numbers are read from the shader: the manual default is what this replay exercises, and the
-    # Neutral row is what a fresh install actually uses, because the meter follows the body by default - so they
-    # have to agree or the replay is measuring a meter nobody sees.
+    # The clamp. Manual is the fallback for a fresh install and must keep the reference default's 3 EV limit.
     ev_limit = float(re.search(r'uniform float AeEVLimit\s*<[^>]*>\s*=\s*([\d.]+);', fx, re.S).group(1))
     settle = float(re.search(r'#define\s+AE_SETTLE_EV\s+([\d.]+)', fx).group(1))
     wake   = float(re.search(r'#define\s+AE_WAKE_EV\s+([\d.]+)', fx).group(1))
-    check('the manual EV limit matches the Neutral row', abs(ev_limit - b[0][1]) < 1e-9,
-          'manual %.2f, Neutral %.2f' % (ev_limit, b[0][1]))
+    check('the manual EV limit is 3.0', abs(ev_limit - 3.0) < 1e-9, 'manual %.2f' % ev_limit)
 
     # Saturates at the limit and stays there. A step *to* the limit no longer snaps, because AE_CUT_EV is the same
     # 3 EV - so the chase has to ramp the last stretch and stops inside the deadband. The tolerance is that
@@ -2254,10 +2264,10 @@ def test_autoexposure():
           'hunt ? AE_SETTLE_EV : AE_WAKE_EV' in fx and 'hunt ? 1.0 : 0.0' in fx
           and 'sane && s1.z > 0.5' in fx)
 
-    # Discarding the brightest 6% of a tone-mapped frame is what let a sky be metered as midtone and over-boosted.
+    # The manual default is the reference meter's 94% window; an aggressive 97.5 tail lets a sky drag the frame down.
     check('the metered window keeps most of the highlights',
-          float(re.search(r'uniform float AeHighPercent\s*<[^>]*>\s*=\s*([\d.]+);', fx, re.S).group(1)) >= 97.5,
-          'High Trim is back below 97.5')
+          abs(float(re.search(r'uniform float AeHighPercent\s*<[^>]*>\s*=\s*([\d.]+);', fx, re.S).group(1)) - 94.0) < 1e-9,
+          'High Trim is not the reference 94')
 
     # The percentile walk shares the bin-centre convention with the mean above it; a half-bin offset here would move
     # the cap by a fraction of a stop, which is the kind of error this file has already had once.
@@ -2431,13 +2441,13 @@ def test_baseline():
         ('HC_LensVignette.fx', 'OpticalVignetting'): '0.65',
         ('HC_ChromaticAberration.fx', 'LateralCA'): '0.25',
         ('HC_ChromaticAberration.fx', 'LoCA'): '0.20',
-        ('HC_DigitalSensor.fx', 'CameraPreset'): '1',        # the Neutral reference body
+        ('HC_DigitalSensor.fx', 'CameraPreset'): '1',        # from the camera link
         ('HC_DigitalSensor.fx', 'ISO'): '400',
         ('HC_FFTBloom_Common.fxh', 'Threshold'): '0.5',      # linear cutoff on the tonemapped frame; 0.85 left SDR scenes nearly inert
         ('HC_FFTBloom_Common.fxh', 'VeilingGlare'): '0.012', # modern multicoated: Imatest VG19 charts 0.39-0.45 %
-        ('HC_DigitalSensor.fx', 'ChromaNoise'): '1.80',      # R/B white-balance gain, plus the matrix
+        ('HC_DigitalSensor.fx', 'ChromaNoise'): '1.00',      # the reference body's colour noise
         ('HC_DigitalSensor.fx', 'OpticalLowPass'): '-0.35',   # a 24 MP split is 0.5-0.7 px = 29-57 % at Nyquist
-        ('HC_DigitalSensor.fx', 'Demosaic'): '0.35',
+        ('HC_DigitalSensor.fx', 'Demosaic'): '1.00',
         # The body comes from the link now, and on a bench with no link that resolves to Neutral - the same body
         # this effect shipped with. The macro is the baseline, not the number.
         ('HC_DigitalSensor.fx', 'CameraPreset'): 'HC_BODY_FROM_LINK',
@@ -2453,14 +2463,14 @@ def test_baseline():
         got = m.group(1).strip() if m else '(missing)'
         check('%s %s is the baseline' % (fname, uniform), got == want, 'expected %s, found %s' % (want, got))
 
-    # The suite is calibrated against a full-frame gate, so the reference row has to be 36 x 24 or every mm-derived
-    # quantity is computed for a different sensor than the one the defaults assume.
-    prof = find_shader('HC_SensorProfiles.fxh').read_text(encoding='utf-8')
-    gate = re.search(r'HC_CAM_GATE\[\d+\]\s*=\s*\{(.*?)\};', prof, re.S).group(1)
-    row0 = re.search(r'float4\(\s*([\d.]+),\s*([\d.]+),', gate)
-    check('the reference body is full frame',
+    # The suite is calibrated against a full-frame gate, so Manual (no body) uses the 36 x 24 full-frame entry when
+    # Sensor Gate follows the body, or every mm-derived quantity is computed for a different sensor.
+    link_text = find_shader('HC_CameraLink.fx').read_text(encoding='utf-8')
+    gates = re.search(r'HC_GATES\[HC_GATE_COUNT\]\s*=\s*\{(.*?)\};', link_text, re.S)
+    row0 = re.search(r'float4\(\s*([\d.]+),\s*([\d.]+),', gates.group(1)) if gates else None
+    check('the Manual gate is full frame',
           bool(row0) and (float(row0.group(1)), float(row0.group(2))) == (36.0, 24.0),
-          row0.groups() if row0 else '?')
+          str(row0.groups()) if row0 else '?')
 
 
 def _dof_coverage(v, a_near_c, far_side, near_side, far_w, near_w, gated):
@@ -3946,15 +3956,17 @@ def test_digital_sensor():
         check('a Manual body keeps its %s slider' % field,
               ('b.%s' % field) in text and tail in text)
     # The two tables are one row per body, and the guessed one says so.
+    _prof_count = int(re.search(r'#define\s+HC_CAM_PROFILE_COUNT\s+(\d+)',
+                                find_shader('HC_SensorProfiles.fxh').read_text(encoding='utf-8')).group(1))
     for tbl, cols in (('HC_CAM_PIPE', 4), ('HC_CAM_DARK', 4)):
         body = re.search(r'%s\[\d+\]\s*=\s*\{(.*?)\};' % tbl,
                          find_shader('HC_SensorProfiles.fxh').read_text(encoding='utf-8'), re.S)
         check('%s has one row per body' % tbl,
-              bool(body) and body.group(1).count('float4(') == 14)
+              bool(body) and body.group(1).count('float4(') == _prof_count)
     # Every row of the guessed table says so, in the row rather than only in the comment above it.
     est = [ln for ln in find_shader('HC_SensorProfiles.fxh').read_text(encoding='utf-8').split('\n')
            if 'float4(' in ln and '[ESTIMATE]' in ln]
-    check('every estimate is labelled as an estimate', len(est) == 14, '%d rows' % len(est))
+    check('every estimate is labelled as an estimate', len(est) == _prof_count, '%d rows' % len(est))
 
     # Push is in stops: dark current, amp glow and read noise all double per stop. The linear form saturated at nine
     # times base ISO, which is 3.17 stops.
@@ -4027,8 +4039,8 @@ def test_digital_sensor():
         m = re.search(r'uniform float %s\s*<[^>]*>\s*=\s*([-0-9.]+);' % name, text, re.S)
         return float(m.group(1)) if m else None
 
-    check('red and blue are noisier than green by the white-balance gain',
-          (num('ChromaNoise') or 0.0) >= 1.5, str(num('ChromaNoise')))
+    check('red and blue default to the reference body colour noise',
+          abs((num('ChromaNoise') or 0.0) - 1.0) < 1e-9, str(num('ChromaNoise')))
     # A 24 MP body's birefringent split is 0.5-0.7 px, i.e. 29-57 % of contrast gone at Nyquist.
     check('the anti-alias default is a real OLPF',
           abs(num('OpticalLowPass') or 0.0) >= 0.30, str(num('OpticalLowPass')))
@@ -4052,7 +4064,10 @@ def test_digital_sensor():
     # 0.4 MP is a 1995 camcorder and 102 MP is a medium-format back; both are correctly in the table.
     check('every body resolves to a plausible photosite count', all(0.3 <= m <= 120.0 for m in mps),
           str(['%.1f' % m for m in mps]))
-    check('the slider path is a 24 MP full frame', abs(mps[0] - 24.0) < 1.0, '%.1f MP' % mps[0])
+    emu_text = find_shader('HC_DigitalSensor.fx').read_text(encoding='utf-8')
+    check('the Manual fallback is a 24 MP full frame',
+          bool(re.search(r'HC_CAM_MP\[b\.profile\]\s*:\s*24\.0', emu_text)),
+          'the Manual fallback count moved')
     # A die cannot hold fewer photosites than the body delivers, and no body reads a tenth of one. The upper bound is
     # loose on purpose: the D16's published rectangle is the package rather than the readout - 12.85 x 9.64 mm at
     # 5.5 um is 4.1 M photosites and it delivers 2.36 M - so this catches a decimal slip, not a small window.
@@ -4493,8 +4508,8 @@ def test_digital_sensor():
           and re.search(r'sSensor\s*\{[^}]*MinFilter\s*=\s*LINEAR', text, re.S) is not None
           and re.search(r'sSensor\s*\{[^}]*(?:Min|Mag)Filter\s*=\s*POINT', text, re.S) is None
           and 'tex2Dfetch(sSensor, int2((int)col, (int)y))' in text)
-    check('photo-response is off by default',
-          re.search(r'uniform float PhotoResponse\s*<[^>]*>\s*=\s*0\.0;', text, re.S) is not None)
+    check('photo-response defaults to the reference body figure',
+          re.search(r'uniform float PhotoResponse\s*<[^>]*>\s*=\s*0\.30;', text, re.S) is not None)
 
     # The wells still clip at the body's own knee, not the Manual slider. The smear's charge threshold is a property
     # of the full well, not of the display-side clip; the knee only shapes the soft clip after the charge is measured.
@@ -4582,11 +4597,11 @@ def test_digital_sensor():
     # ARRI shipped with +0.1023 for the blue y instead of -0.1020 and gave 1.7475 / -0.3536 / -0.3939 where ARRI
     # publish 1.617523 / -0.537287 / -0.080237. Only a number from outside this repository catches that.
     PUBLISHED = {
-        1:  ('ARRI Wide Gamut 3 -> Rec.709',
+        0:  ('ARRI Wide Gamut 3 -> Rec.709',
              (( 1.617523, -0.537287, -0.080237),
               (-0.070573,  1.334613, -0.264040),
               (-0.021102, -0.226954,  1.248056))),
-        12: ('Display P3 -> Rec.709',
+        11: ('Display P3 -> Rec.709',
              (( 1.224940, -0.224940,  0.000000),
               (-0.042057,  1.042057,  0.000000),
               (-0.019638, -0.078636,  1.098274))),
@@ -4816,6 +4831,10 @@ def test_scopes():
 
 def test_shutter():
     print('[shutter] HC Motion estimator, HC Shutter composite and debug view')
+    if not all(find_shader(name).is_file() for name in
+               ('HC_Motion.fxh', 'HC_MotionEstimate.fxh', 'HC_Motion.fx', 'HC_Shutter.fx')):
+        print('  skipped: HC Motion and HC Shutter are archived under _dev/archive/motion-shutter/')
+        return
     import math
     import random
 

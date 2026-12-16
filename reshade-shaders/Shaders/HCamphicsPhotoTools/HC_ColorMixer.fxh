@@ -12,8 +12,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_COLORMIXER_INCLUDED
-#define HC_COLORMIXER_INCLUDED
+#ifndef _HC_COLORMIXER_INCLUDED
+#define _HC_COLORMIXER_INCLUDED
 
 #define HC_COLOR_MIXER_COUNT       8
 #define HC_COLOR_MIXER_STAMP_MASK  0xFFFFu
@@ -66,4 +66,4 @@ float3 HCMixerTarget(int index, uint frame)
     return tex2Dlod(sHC_ColorMixerState, float4(uv, 0.0, 0.0)).rgb;
 }
 
-#endif // HC_COLORMIXER_INCLUDED
+#endif // _HC_COLORMIXER_INCLUDED

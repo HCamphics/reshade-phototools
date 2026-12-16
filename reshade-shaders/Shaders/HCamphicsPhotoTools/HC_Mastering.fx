@@ -166,6 +166,20 @@ uniform float Shadows <
     ui_tooltip = "Opens or deepens the dark end. The lift eases toward white, so it cannot wash the frame out.";
 > = 0.0;
 
+uniform float Whites <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Grade";
+    ui_label = "Whites";
+    ui_tooltip = "Stretches or compresses the bright end from mid-gray upward; negative pulls whites down, positive pushes them up.";
+> = 0.0;
+
+uniform float Blacks <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Grade";
+    ui_label = "Blacks";
+    ui_tooltip = "Deepens or lifts the dark end from mid-gray downward; negative crushes blacks, positive lifts them.";
+> = 0.0;
+
 uniform float Vibrance <
     ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Grade";
@@ -187,41 +201,6 @@ uniform float Amount <
     ui_label = "Amount";
     ui_tooltip = "Blends the grade over the original frame. 1 is the full grade, 0 leaves it untouched.";
 > = 1.0;
-
-uniform float ShadowHue <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 360.0; ui_step = 1.0;
-    ui_category = "Color";
-    ui_label = "Shadow Hue";
-    ui_tooltip = "Artistic. Which color the dark end takes, as a hue angle. 30 is orange, 210 is blue.";
-> = 30.0;
-
-uniform float ShadowSaturation <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Shadow Saturation";
-    ui_tooltip = "Artistic. How much color goes into the dark end. 0 is off.";
-> = 0.0;
-
-uniform float HighlightHue <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 360.0; ui_step = 1.0;
-    ui_category = "Color";
-    ui_label = "Highlight Hue";
-    ui_tooltip = "Artistic. Which color the bright end takes, as a hue angle. 45 is gold, 210 is blue.";
-> = 210.0;
-
-uniform float HighlightSaturation <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Highlight Saturation";
-    ui_tooltip = "Artistic. How much color goes into the bright end. 0 is off.";
-> = 0.0;
-
-uniform float HueShift <
-    ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 0.1;
-    ui_category = "Color";
-    ui_label = "Hue Shift";
-    ui_tooltip = "Artistic. Rotates every color at once. Grays do not change.";
-> = 0.0;
 
 uniform float3 HueReds <
     ui_type = "color";
@@ -287,82 +266,173 @@ uniform float3 HueMagentas <
     ui_tooltip = "Target color for the magenta range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
 > = float3(0.75, 0.25, 0.75);
 
+uniform float3 ShadowTint <
+    ui_type = "color";
+    ui_category = "Highlights / Shadows";
+    ui_label = "Shadow Tint";
+    ui_tooltip = "Artistic. Swatch for the dark end: hue chooses the cast and chroma sets its strength. Neutral gray leaves shadows untouched.";
+> = float3(0.5, 0.5, 0.5);
+
+uniform float3 MidtoneTint <
+    ui_type = "color";
+    ui_category = "Highlights / Shadows";
+    ui_label = "Midtone Tint";
+    ui_tooltip = "Artistic. Swatch for the middle range: hue chooses the cast and chroma sets its strength. Neutral gray leaves midtones untouched.";
+> = float3(0.5, 0.5, 0.5);
+
+uniform float3 HighlightTint <
+    ui_type = "color";
+    ui_category = "Highlights / Shadows";
+    ui_label = "Highlight Tint";
+    ui_tooltip = "Artistic. Swatch for the bright end: hue chooses the cast and chroma sets its strength. Neutral gray leaves highlights untouched.";
+> = float3(0.5, 0.5, 0.5);
+
+uniform float Balance <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Highlights / Shadows";
+    ui_label = "Balance";
+    ui_tooltip = "Shifts the split-tone crossover between shadows and highlights; negative favors shadows, positive favors highlights.";
+> = 0.0;
+
+uniform float Blending <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Highlights / Shadows";
+    ui_label = "Blending";
+    ui_tooltip = "Widens or tightens the crossover between shadow, midtone and highlight tones; positive overlaps more.";
+> = 0.0;
+
+uniform float CurveShadows <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Curve Shadows";
+    ui_tooltip = "Parametric tone curve: raises or lowers the darkest tones around the toe.";
+> = 0.0;
+
+uniform float CurveDarks <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Curve Darks";
+    ui_tooltip = "Parametric tone curve: raises or lowers the dark quarter-tone range.";
+> = 0.0;
+
+uniform float CurveLights <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Curve Lights";
+    ui_tooltip = "Parametric tone curve: raises or lowers the light quarter-tone range.";
+> = 0.0;
+
+uniform float CurveHighlights <
+    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Curve Highlights";
+    ui_tooltip = "Parametric tone curve: raises or lowers the brightest tones around the shoulder.";
+> = 0.0;
+uniform float BlackLift <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Black Lift";
+    ui_tooltip = "Lifts the black floor for a matte film toe without moving the white point.";
+> = 0.0;
+uniform float Rolloff <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves";
+    ui_category_closed = true;
+    ui_label = "Highlight Rolloff";
+    ui_tooltip = "Compresses the top end before it clips. Cannot recover detail that is already gone.";
+> = 0.0;
+uniform float BleachBypass <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Curves"; ui_category_closed = true;
+    ui_label = "Bleach Bypass";
+    ui_tooltip = "Artistic. The silver-retention look: less color, more contrast.";
+> = 0.0;
+uniform float3 RedPrimary <
+    ui_type = "color";
+    ui_category = "Calibration";
+    ui_category_closed = true;
+    ui_label = "Red Primary";
+    ui_tooltip = "Camera calibration: target color for the red primary. Hue rotates it; chroma scales its purity.";
+> = float3(1.0, 0.0, 0.0);
+uniform float3 GreenPrimary <
+    ui_type = "color";
+    ui_category = "Calibration";
+    ui_category_closed = true;
+    ui_label = "Green Primary";
+    ui_tooltip = "Camera calibration: target color for the green primary. Hue rotates it; chroma scales its purity.";
+> = float3(0.0, 1.0, 0.0);
+
+uniform float3 BluePrimary <
+    ui_type = "color";
+    ui_category = "Calibration";
+    ui_category_closed = true;
+    ui_label = "Blue Primary";
+    ui_tooltip = "Camera calibration: target color for the blue primary. Hue rotates it; chroma scales its purity.";
+> = float3(0.0, 0.0, 1.0);
+
 uniform int WorkingSpace <
     ui_type = "combo";
     ui_items = "Oklab\0CIELAB\0ICtCp\0IPT\0";
-    ui_category = "Grade - Advanced";
+    ui_category = "Output";
     ui_category_closed = true;
     ui_label = "Working Space";
     ui_tooltip = "Color space the grade runs in. Oklab is the default; CIELAB is the older space, ICtCp suits HDR, and IPT is a perceptual alternative.";
 > = 0;
 
-uniform float Rolloff <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Grade - Advanced";
-    ui_category_closed = true;
-    ui_label = "Highlight Rolloff";
-    ui_tooltip = "Compresses the top end before it clips. Cannot recover detail that is already gone.";
-> = 0.0;
-
 uniform int GamutCompress <
     ui_type = "combo";
     ui_items = "Clip\0Compress\0";
-    ui_category = "Grade - Advanced";
+    ui_category = "Output";
     ui_category_closed = true;
     ui_label = "Gamut Compress";
     ui_tooltip = "What to do with color the display cannot show. Clip is what most grades do; Compress eases it toward the edge and keeps the hue.";
 > = 0;
 
-uniform float BleachBypass <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Grade - Advanced";
-    ui_category_closed = true;
-    ui_label = "Bleach Bypass";
-    ui_tooltip = "Artistic. The silver-retention look: less color, more contrast.";
-> = 0.0;
-
 uniform int Dither <
     ui_type = "combo";
     ui_items = "Off\0Auto\08 Bit\010 Bit\0";
-    ui_category = "Grade - Advanced";
+    ui_category = "Output";
     ui_category_closed = true;
     ui_label = "Dither";
     ui_tooltip = "Adds noise to hide the banding an 8-bit output shows after grading. Auto reads the buffer depth.";
-> = 0;
+> = 1;
 
 uniform int ToneStage <
-    ui_type = "combo";
-    ui_items = "None\0AgX\0OpenDRT\0";
-    ui_category = "Grade - Advanced";
+    ui_category = "Output";
     ui_category_closed = true;
+    ui_type = "combo";
     ui_label = "Tone Stage";
-    ui_tooltip = "Display transform after the grade: AgX or an approximate hue-preserving OpenDRT shoulder. Neither can undo the game's tone map.";
-> = 0;
-
-uniform int ShowBake <
-    ui_type = "combo";
-    ui_items = "Off\0On\0";
-    ui_category = "Grade - Advanced";
-    ui_category_closed = true;
-    ui_label = "Show Bake";
-    ui_tooltip = "Draws the middle-gray slice of the baked grade table across the frame, for judging a look without a scene.";
+    ui_tooltip = "SDR display transform after the grade: AgX or an approximate OpenDRT shoulder. Ignored on HDR/scRGB buffers; cannot undo the game tone map.";
+    ui_items = "None\0AgX\0OpenDRT\0";
+    hidden = true;
 > = 0;
 
 uniform float CompareWipe <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Grade - Advanced";
+    ui_category = "Output";
     ui_category_closed = true;
+    ui_type = "drag";
     ui_label = "Compare Wipe";
     ui_tooltip = "Splits the frame: ungraded on the left, graded on the right. 0 is off.";
+    ui_min = 0.0;
+    ui_max = 1.0;
+    ui_step = 0.01;
 > = 0.0;
 
-uniform int ShowClipping <
-    ui_type = "combo";
-    ui_items = "Off\0On\0";
-    ui_category = "Grade - Advanced";
+uniform bool ShowClipping <
+    ui_category = "Output";
     ui_category_closed = true;
+    ui_type = "checkbox";
     ui_label = "Show Clipping";
     ui_tooltip = "Paints crushed black blue and blown white red, so you can see which end the grade is eating.";
+> = false;
+
+uniform int ShowBake <
+    ui_category = "Debug";
+    ui_category_closed = true;
+    ui_type = "combo";
+    ui_label = "Debug View";
+    ui_tooltip = "Draws the middle-gray slice of the baked grade table across the frame, for judging a look without a scene.";
+    ui_items = "Final\0Bake\0";
 > = 0;
 
 // This effect draws no link banner and has no Debug control, so the opt-out: HC_Debug.fxh then declares nothing and
@@ -404,13 +474,23 @@ float4 GradeSignature()
         OP(Contrast,           Contrast * 0.5 + 0.5,      Contrast == 0.0) \
         OP(Highlights,         Highlights * 0.5 + 0.5,    Highlights == 0.0) \
         OP(Shadows,            Shadows * 0.5 + 0.5,       Shadows == 0.0) \
+        OP(Whites,             Whites * 0.5 + 0.5,        Whites == 0.0) \
+        OP(Blacks,             Blacks * 0.5 + 0.5,        Blacks == 0.0) \
+        OP(RedPrimary, dot(RedPrimary, float3(0.7331, 0.3771, 0.9173)), all(abs(RedPrimary - float3(1.0, 0.0, 0.0)) < 1e-4)) \
+        OP(GreenPrimary, dot(GreenPrimary, float3(0.7331, 0.3771, 0.9173)), all(abs(GreenPrimary - float3(0.0, 1.0, 0.0)) < 1e-4)) \
+        OP(BluePrimary, dot(BluePrimary, float3(0.7331, 0.3771, 0.9173)), all(abs(BluePrimary - float3(0.0, 0.0, 1.0)) < 1e-4)) \
+        OP(CurveShadows, CurveShadows * 0.5 + 0.5, CurveShadows == 0.0) \
+        OP(CurveDarks, CurveDarks * 0.5 + 0.5, CurveDarks == 0.0) \
+        OP(CurveLights, CurveLights * 0.5 + 0.5, CurveLights == 0.0) \
+        OP(CurveHighlights, CurveHighlights * 0.5 + 0.5, CurveHighlights == 0.0) \
+        OP(BlackLift, BlackLift, BlackLift == 0.0) \
         OP(Vibrance,           Vibrance * 0.5 + 0.5,      Vibrance == 0.0) \
         OP(Saturation,         Saturation * 0.5 + 0.5,    Saturation == 0.0) \
-        OP(ShadowHue,          ShadowHue / 360.0,         true) \
-        OP(ShadowSaturation,   ShadowSaturation,          ShadowSaturation == 0.0) \
-        OP(HighlightHue,       HighlightHue / 360.0,      true) \
-        OP(HighlightSaturation, HighlightSaturation,      HighlightSaturation == 0.0) \
-        OP(HueShift,           HueShift / 360.0 + 0.5,    HueShift == 0.0) \
+        OP(ShadowTint,         dot(ShadowTint, float3(0.7331, 0.3771, 0.9173)), all(abs(ShadowTint - float3(0.5, 0.5, 0.5)) < 1e-4)) \
+        OP(HighlightTint,      dot(HighlightTint, float3(0.7331, 0.3771, 0.9173)), all(abs(HighlightTint - float3(0.5, 0.5, 0.5)) < 1e-4)) \
+        OP(MidtoneTint,        dot(MidtoneTint, float3(0.7331, 0.3771, 0.9173)), all(abs(MidtoneTint - float3(0.5, 0.5, 0.5)) < 1e-4)) \
+        OP(Balance,            Balance * 0.5 + 0.5,       Balance == 0.0) \
+        OP(Blending,           Blending * 0.5 + 0.5,      Blending == 0.0) \
         OP(Rolloff,            Rolloff,                   Rolloff == 0.0) \
         OP(BleachBypass,       BleachBypass,              BleachBypass == 0.0) \
         OP(WorkingSpace,       WorkingSpace / 4.0,        true) \
@@ -579,7 +659,10 @@ float3 GradeDomainEncode(float3 lin)
 float3 GradeDomainDecode(float3 d)
 {
 #if HC_DOMAIN_LOG
-    return exp2(d * (HC_DOMAIN_EV_MAX - HC_DOMAIN_EV_MIN) + HC_DOMAIN_EV_MIN);
+    float3 lin = exp2(d * (HC_DOMAIN_EV_MAX - HC_DOMAIN_EV_MIN) + HC_DOMAIN_EV_MIN);
+    // Fade the first grid interval to true zero so pure black stays black on an HDR buffer.
+    float cell = 1.0 / (float)(HC_LUT_G - 1);
+    return lin * saturate(d / cell);
 #else
     return HCColor_SRGBToLinear(d);
 #endif
@@ -837,6 +920,13 @@ float3 GradeRgbToHsl(float3 c)
     return float3(h, s, l);
 }
 
+float2 GradeTintDir(float3 swatch)
+{
+    float3 hsl = GradeRgbToHsl(saturate(swatch));
+    float chroma = hsl.y * (1.0 - abs(2.0 * hsl.z - 1.0));
+    return GradeHueDir(hsl.x * 360.0) * saturate(chroma);
+}
+
 float3 GradeHslToRgb(float3 hsl)
 {
     float h = frac(hsl.x) * 6.0;
@@ -852,7 +942,7 @@ float3 GradeHslToRgb(float3 hsl)
     else if (sector == 4) rgb = float3(x, 0.0, c);
     else                  rgb = float3(c, 0.0, x);
     float m = hsl.z - c * 0.5;
-    return saturate(rgb + float3(m, m, m));
+    return max(rgb + float3(m, m, m), 0.0);
 }
 
 bool GradeHueActive()
@@ -922,14 +1012,13 @@ float3 GradeHueShift(float3 c)
     h1.x += (h1.x < h0.x) ? 1.0 : 0.0;              // the wrap across red
     float3 shift = frac(lerp(h0, h1, w));
 
-    // Lightness offset only where the colour can show it: the model floor keeps a small share even at zero
-    // saturation/weight so the swatch still does something on muted colours.
-    float wl = max(hsl.y, 0.0) * max(1.0 - hsl.z, 0.0);
-    shift.z = (shift.z - 0.5) * (wl * (1.0 - 0.05) + 0.05) * 2.0;
+    // Lightness offset only where the colour can show it; neutral grays stay neutral.
+    float wl = saturate(hsl.y * 4.0) * max(1.0 - hsl.z, 0.0);
+    shift.z = (shift.z - 0.5) * wl * 2.0;
 
-    return GradeHslToRgb(saturate(float3(shift.x,
-                                         hsl.y * (shift.y * 2.0),
-                                         hsl.z * (1.0 + shift.z))));
+    return GradeHslToRgb(float3(shift.x,
+                                hsl.y * (shift.y * 2.0),
+                                hsl.z * (1.0 + shift.z)));
 }
 
 // Working-space dispatch. HC_Color's ICtCp is BT.2100's absolute PQ (1.0 is 10,000 nits) while the pack's linear
@@ -954,6 +1043,26 @@ float3 GradeFromWorking(float3 w, int space)
     return HCColor_FromWorking(w, space);
 }
 
+float3 GradeCalibrate(float3 lin)
+{
+    if (all(abs(RedPrimary - float3(1.0, 0.0, 0.0)) < 1e-4)
+        && all(abs(GreenPrimary - float3(0.0, 1.0, 0.0)) < 1e-4)
+        && all(abs(BluePrimary - float3(0.0, 0.0, 1.0)) < 1e-4))
+        return lin;
+    float3 pR = HCColor_SRGBToLinear(saturate(RedPrimary));
+    float3 pG = HCColor_SRGBToLinear(saturate(GreenPrimary));
+    float3 pB = HCColor_SRGBToLinear(saturate(BluePrimary));
+    float3 luma = float3(0.2126, 0.7152, 0.0722);
+    pR *= 0.2126 / max(dot(pR, luma), 1e-4);
+    pG *= 0.7152 / max(dot(pG, luma), 1e-4);
+    pB *= 0.0722 / max(dot(pB, luma), 1e-4);
+    float3 drift = (pR + pG + pB - 1.0) / 3.0;
+    pR -= drift;
+    pG -= drift;
+    pB -= drift;
+    return lin.r * pR + lin.g * pG + lin.b * pB;
+}
+
 float3 GradeLinear(float3 lin, float3 whiteGain)
 {
     int space = WorkingSpace;
@@ -969,6 +1078,7 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     // and does not vary across the 262,144 cells - it is computed once per work group, in thread 0.
     lin *= exp2(Exposure);
     lin *= whiteGain;
+    lin = GradeCalibrate(lin);
 
     // 3: into the working space.
     float3 w = GradeToWorking(lin, space);
@@ -1012,6 +1122,24 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     L += dh * ((dh > 0.0) ? sqrt((1.0 - L) * (1.0 - L) + 0.04) : L);
     L += ds * ((ds > 0.0) ? (1.0 - L) : L);
 
+    if (Whites != 0.0)
+        L += (L - Lmid) * (Whites * 0.35) * smoothstep(Lmid, 1.0, L);
+    if (Blacks != 0.0)
+        L += (Lmid - L) * (Blacks * 0.35) * (1.0 - smoothstep(0.0, Lmid, L));
+
+    if (CurveShadows != 0.0 || CurveDarks != 0.0 || CurveLights != 0.0 || CurveHighlights != 0.0)
+    {
+        float Ln = saturate(L);
+        float pin = 4.0 * Ln * (1.0 - Ln);
+        float w0 = pin * smoothstep(0.0, 1.0, saturate(1.0 - abs(Ln - 0.0) / 0.5));
+        float w1 = pin * smoothstep(0.0, 1.0, saturate(1.0 - abs(Ln - 0.25) / 0.5));
+        float w3 = pin * smoothstep(0.0, 1.0, saturate(1.0 - abs(Ln - 0.75) / 0.5));
+        float w4 = pin * smoothstep(0.0, 1.0, saturate(1.0 - abs(Ln - 1.0) / 0.5));
+        L += 0.25 * (CurveShadows * w0 + CurveDarks * w1 + CurveLights * w3 + CurveHighlights * w4);
+    }
+    if (BlackLift != 0.0)
+        L += BlackLift * 0.15 * (1.0 - smoothstep(0.0, Lmid, L));
+
     // 6: contrast as a gain about mid gray. -1 is flat, 0 is inert, +1 doubles.
     L = Lmid + (L - Lmid) * (1.0 + Contrast);
     w = HCColor_SetLightness(w, L * Lwhite);
@@ -1021,22 +1149,40 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     float cn = saturate(c / cmax);
     w = HCColor_ScaleChroma(w, (1.0 + Saturation) * (1.0 + Vibrance * (1.0 - cn)));
 
-    // 8: hue.
-    w = HCColor_RotateHue(w, radians(HueShift));
+    // 8: global hue rotation is intentionally absent; the Color Mixer owns per-range hue.
 
     // 9: split toning as a chroma offset, not a per-channel gain. Adding to the two chroma axes cannot move
     // lightness, so a strong shadow tint tints without darkening. The two zones meet at mid gray instead of
     // summing to 1, so neutral middle gray no longer takes half of each tint.
     float Lh = saturate(HCColor_Lightness(w) / Lwhite);
-    float ws = 1.0 - smoothstep(0.15, Lmid, Lh);
-    float wh = smoothstep(Lmid, 0.85, Lh);
+    float pivot  = clamp(Lmid + Balance * 0.25, 0.05, 0.95);
+    float edgeLo = clamp(0.15 + Balance * 0.25 - Blending * 0.10, 0.0, pivot - 1e-3);
+    float edgeHi = clamp(0.85 + Balance * 0.25 + Blending * 0.10, pivot + 1e-3, 1.0);
+    float ws = 1.0 - smoothstep(edgeLo, pivot, Lh);
+    float wh = smoothstep(pivot, edgeHi, Lh);
+    float wm = smoothstep(edgeLo, pivot, Lh) * (1.0 - smoothstep(pivot, edgeHi, Lh));
 
-    float2 tintDir = GradeHueDir(ShadowHue) * (ShadowSaturation * ws)
-                   + GradeHueDir(HighlightHue) * (HighlightSaturation * wh);
+    float2 tintDir = GradeTintDir(ShadowTint) * ws
+                   + GradeTintDir(MidtoneTint) * wm
+                   + GradeTintDir(HighlightTint) * wh;
 
     w += float3(0.0, tintDir * (0.35 * cmax));
 
     lin = GradeFromWorking(w, space);
+
+    // 12: the hue swatches, on the display-encoded sRGB the vectorscope and histogram read. They
+    // run before the tone stage and the gamut check, so the display transform and the compression see the mixed
+    // colors and the shift cannot undo the compression.
+    if (GradeHueActive())
+    {
+        // Peak-normalized: values above 1 (HDR highlights, SDR overshoot) are shifted as one color instead of
+        // being clipped to 1 with the excess added back unshifted.
+        float3 enc  = HCColor_LinearToSRGB(max(lin, 0.0));
+        float  peak = max(enc.r, max(enc.g, enc.b));
+        float  norm = max(peak, 1.0);
+        enc = GradeHueShift(enc / norm);
+        lin = HCColor_SRGBToLinear(enc * norm);
+    }
 
     // 10: bleach bypass. First order on purpose: desaturate toward luminance, then give the contrast back.
     if (BleachBypass > 0.0)
@@ -1047,7 +1193,10 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
         // Silver retention is contrast, not a lift: a log-space S-curve about mid gray, as a luminance ratio so
         // hue survives. A flat gain raised the shadows along with the highlights.
         float l2 = max(dot(lin, float3(0.2126, 0.7152, 0.0722)), 1e-5);
-        lin *= (HC_AGX_MID * pow(l2 / HC_AGX_MID, 1.0 + 0.25 * BleachBypass)) / l2;
+        float exp = 1.0 + 0.25 * BleachBypass;
+        float gain = HC_AGX_MID * pow(l2 / HC_AGX_MID, exp);
+        float white = HC_AGX_MID * pow(1.0 / HC_AGX_MID, exp);
+        lin *= (gain / max(white, 1e-5)) / l2;
     }
 
     // 11: rolloff, applied as a luminance ratio so the hue survives it.
@@ -1057,26 +1206,15 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
         lin *= GradeRolloff(lum, Rolloff) / lum;
     }
 
-    // 12: the hue swatches, on the display-encoded sRGB the vectorscope and histogram read. They
-    // run before the tone stage and the gamut check, so the display transform and the compression see the mixed
-    // colors and the shift cannot undo the compression.
-    if (GradeHueActive())
-    {
-        // Peak-normalized: values above 1 (HDR highlights, SDR overshoot) are shifted as one color instead of
-        // being clipped to 1 with the excess added back unshifted.
-        float3 enc  = HCColor_LinearToSRGB(lin);
-        float  peak = max(enc.r, max(enc.g, enc.b));
-        float  norm = max(peak, 1.0);
-        enc = GradeHueShift(enc / norm);
-        lin = HCColor_SRGBToLinear(enc * norm);
-    }
-
     // 13: the tone stage, if asked for. It is a display transform, so it runs after the grade has decided what the
     // picture is, and before the gamut check decides what can actually be shown.
-    if (ToneStage == 1)
-        lin = GradeAgX(lin);
-    else if (ToneStage == 2)
-        lin = GradeOpenDRT(lin);
+    if (BUFFER_COLOR_SPACE < 2)
+    {
+        if (ToneStage == 1)
+            lin = GradeAgX(lin);
+        else if (ToneStage == 2)
+            lin = GradeOpenDRT(lin);
+    }
 
     // 14: gamut compression, last because its entire job is to decide what to do with colors the display cannot
     // show - and because everything above it is allowed to create them.
@@ -1241,14 +1379,16 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
     if (ShowBake != 0)
     {
         float zSlice = GradeDomainEncode(float3(HC_AGX_MID, HC_AGX_MID, HC_AGX_MID)).x;
-        return float4(tex3Dlod(sGradeLut, float4(uv, zSlice, 0.0)).rgb, 1.0);
+        float3 bake = tex3Dlod(sGradeLut, float4(uv, zSlice, 0.0)).rgb;
+#if BUFFER_COLOR_SPACE == 2
+        bake = bake / (1.0 + bake);
+#endif
+        return float4(bake, 1.0);
     }
 
     bool inert = GradeIsIdentity();
 
-    // The only true no-op: nothing to grade, nothing to dither, nothing to compare. Dither is deliberately not
-    // part of GradeIsIdentity(), because cleaning up banding an earlier effect left behind is a reason to run
-    // this shader with no grade at all.
+    // The only true no-op: nothing to grade, nothing to dither, nothing to compare.
     if (inert && Dither == 0 && CompareWipe <= 0.0 && ShowClipping == 0)
         return float4(src, 1.0);
 
@@ -1258,14 +1398,19 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
     {
         // The table is indexed in the domain its bake used - encoded SDR, or a log shaper on an HDR buffer.
         graded = GradeLutSample(GradeDomainFromBuffer(src));
-
-        if (Amount < 1.0)
-            graded = lerp(src, graded, Amount);
     }
 
-    // Straight A/B: everything left of the line is the frame as it arrived.
-    if (CompareWipe > 0.0 && uv.x < CompareWipe)
-        graded = src;
+    if (Amount < 1.0)
+        graded = GradeLinearToBuffer(lerp(GradeBufferToLinear(src), GradeBufferToLinear(graded), Amount));
+
+    // Straight A/B: everything left of the line is the frame as it arrived; the boundary gets a hairline.
+    if (CompareWipe > 0.0)
+    {
+        if (uv.x < CompareWipe)
+            graded = src;
+        if (abs(vpos.x - CompareWipe * BUFFER_WIDTH) < 1.0)
+            graded = HCColor_LinearToBuffer(float3(0.5, 0.5, 0.5));
+    }
 
     if (ShowClipping != 0)
     {
@@ -1278,10 +1423,10 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
         // scRGB is linear and unbounded: the floor is 0, where the store clips a negative, and the top is four
         // times SDR white, the peak the meter stops counting headroom at, less the 2 % it treats as already gone.
         float crushed = (brightest <= 0.0) ? 1.0 : 0.0;
-        float blown   = step(4.0 * 0.98, darkest);
+        float blown   = step(4.0 * 0.98, brightest);    // any channel at the ceiling
 #else
         float crushed = 1.0 - step(0.002, brightest);   // every channel at the floor
-        float blown   = step(0.998, darkest);           // every channel at the ceiling
+        float blown   = step(0.998, brightest);         // any channel at the ceiling
 #endif
 
         // The paint is a light level too: encoded, so a 100-nit marker on HDR10 rather than a 10,000-nit code.
@@ -1327,7 +1472,7 @@ technique HC_Mastering <
     ui_tooltip = "The grade: white balance, exposure, tone, color and dither. Works with or without HC Camera Link.";
 >
 {
-    pass GradeBake      { ComputeShader = GradeBake_CS<4, 4, 4>; DispatchSizeX = HC_LUT_G / 4; DispatchSizeY = HC_LUT_G / 4; DispatchSizeZ = HC_LUT_G / 4; }
+    pass GradeBake      { ComputeShader = GradeBake_CS<4, 4, 4>; DispatchSizeX = (HC_LUT_G + 3) / 4; DispatchSizeY = (HC_LUT_G + 3) / 4; DispatchSizeZ = (HC_LUT_G + 3) / 4; }
     pass GradeSigCommit { ComputeShader = GradeSigCommit_CS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
     pass GradeApply     { VertexShader = PostProcessVS; PixelShader = GradeApply_PS; }
 }

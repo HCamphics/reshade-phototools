@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-16 - HC Camera Link: Manual is the default, Neutral removed
+
+- **Removed Neutral.** `Camera Model` in HC Camera Link, `Camera Preset` in HC Digital Sensor and `Meter Preset` in HC Auto Exposure no longer list Neutral. Manual is now the HC Camera Link default and its slider defaults reproduce the reference full-frame body; HC Digital Sensor still defaults to From Camera Link and HC Auto Exposure still follows the sensor, so the fresh-install look is unchanged.
+- **Manual mapping.** Manual publishes no body (-1), uses the manual lens row and full-frame gate, and HC Digital Sensor's manual path uses identity colour matrices and the reference sensor figures (ISO 400/3200, 2 e- read noise, 45k full well, Chroma Noise 1.0, Demosaic 1.0, Black Pedestal 0.18, Photo Response 0.30, Toe 0.08). HC Auto Exposure's manual defaults use the reference 94% high trim and 3 EV limit.
+- **Include guards.** The shared `.fxh` include guards now start with an underscore so ReShade's used-macro list does not show them; the header generator emits the same convention.
+- **Check this first.** Saved presets that stored an explicit camera body index in any of the three combos shift by one because Neutral was an item in each list; re-pick the camera/meter preset. Defaults (Manual / From Camera Link / Follow Sensor) are unaffected.
+- **Verification.** rescheck clean for all 14 shipped effects; harness 5394 checks passed.
+
+## 2026-12-16 - HC Scopes: streamlined UI, combined scope mode, readout and telemetry polish
+
+- **UI.** Rebuilt the panel into five contiguous groups: `Scope`, `Exposure & Focus`, `Meters`, `Overlay`, and closed `Advanced`. `Show Scope` now defaults to Wave Parade so enabling the effect does something immediately. `Only When Menu Open` moved under `Show Scope`; `Desqueeze` moved to `Advanced`. `Target Space` gained `Auto` (Rec.2020 on HDR10/HLG, Rec.709 otherwise).
+- **Merged controls.** `Zebra Mode` replaces Show Zebra / Use HDR Zebra with Off, SDR Clip (98%), Skin (70%), HDR 1000 Nits and Custom; `Zebra Threshold` is read only in Custom. `Pixel Readout` replaces the checkbox and mode combo. `Show EBU Flags` moved to `Exposure & Focus`.
+- **HUD.** Added the `Parade + Vector` Show Scope mode (6) using a 750 px combined panel with a 540/210 split. Readout shows a 5 px crosshair at the pinned pixel; EL Zone readout tightens to 41 px; telemetry offsets below a Top Left scope, adds `PK` / `AV` / `AP` labels, and labels rows as per-frame peak, average and APL rather than running MaxCLL/MaxFALL.
+- **Verification.** `rescheck HC_Scopes.fx` clean (15 entry points); harness 5917 checks passed.
+
+## 2026-12-16 - HC Mastering: linear-light amount, HDR safety, and color-picker split toning
+
+- **Math fixes.** `GradeHslToRgb` no longer clips HDR/wide-gamut upper values; Color Mixer no longer shifts neutral grays (removed the 0.05 lightness floor); `GradeDomainDecode` fades the lowest LUT interval to true black; Bleach Bypass is normalized to keep SDR white at 1.0; `Amount` blends in linear light; Tone Stage is SDR-only; Show Bake compresses scRGB; Show Clipping flags single-channel ceiling clipping; LUT dispatch rounds the grid size up.
+- **Split toning and hue.** Replaced `ShadowHue` / `ShadowSaturation` / `HighlightHue` / `HighlightSaturation` with two color-picker swatches, `Shadow Tint`, `Midtone Tint` and `Highlight Tint`, under the `Highlights / Shadows` category; hue and chroma are extracted from the picked color and the three zones crossfade around mid-gray. Neutral gray is the default and leaves the image unchanged. The global `Hue Shift` control was removed; the Color Mixer owns per-range hue. Existing presets using the old controls will need their split-tone and global hue settings re-picked.
+- **ACR LUT tools.** Added `Whites` / `Blacks`, Camera Calibration color-picker swatches (`Red Primary`, `Green Primary`, `Blue Primary`), `Curve Shadows` / `Darks` / `Lights` / `Highlights`, and `Black Lift`. All bake into the 3D LUT at no per-pixel cost and remain inert at their defaults.
+- **Pipeline fixes.** Camera calibration primaries are decoded from sRGB, luminance-normalized and white-balanced; parametric curve weights are smooth and pin black/white; tint strength uses chroma; the Color Mixer runs before Bleach Bypass.
+- **UI grouping.** Split the oversized `Grade - Advanced` category into `Calibration`, `Curves`, `Output` and `Debug`; kept `Grade` to the basic tone controls plus Amount and moved `Bleach Bypass` into `Curves`. Every category is declared as one contiguous run so ReShade creates one group per category. The Presence experiment was removed.
+- **UI.** `Balance` / `Blending` steer the split-tone crossover and overlap; `Whites`/`Blacks` sit after Shadows in Grade; `Midtone Tint` sits between the shadow and highlight swatches. The category remains `Highlights / Shadows`. `Dither` defaults to Auto; Compare Wipe shows a 1 px mid-gray split hairline; Tone Stage tooltip states its SDR-only scope.
+- **Verification.** `rescheck HC_Mastering.fx` clean (1 technique, 4 entry points); harness 6086 checks passed; no GPU capture or commit.
+
 ## 2026-12-16 - HC Chromatic Aberration: channel-defocus LoCA, shared DoF state, linear-light Coma
 
 - **CA has its own autofocus fallback.** `HC_ChromaticAberration.fx` adds `CAAutoFocus` (16x16 window, depth/distance rejection, dioptre easing and Schmitt trigger matching `HC_AutoFocus.fxh`) with ping-pong `TexCAFocusA/B` R32F state. `Longitudinal Mode = Auto` follows live `HC_DoFState` focus when DoF is active and falls back to CA autofocus when DoF is off/stale; `Full Depth (Standalone)` always uses CA autofocus; `Focus Mode = Manual` uses `Focus Distance`. New advanced controls: `Focus Mode`, `Auto Focus Center`, `Auto Focus Radius`, `Auto Focus Speed`, `Auto Focus Near Limit`.

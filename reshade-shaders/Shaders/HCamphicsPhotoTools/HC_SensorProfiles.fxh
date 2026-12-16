@@ -12,17 +12,14 @@
 
 ==============================================================================*/
 
-#ifndef HC_SENSOR_PROFILES_INCLUDED
-#define HC_SENSOR_PROFILES_INCLUDED
+#ifndef _HC_SENSOR_PROFILES_INCLUDED
+#define _HC_SENSOR_PROFILES_INCLUDED
 
-#define HC_CAM_PROFILE_COUNT 14
+#define HC_CAM_PROFILE_COUNT 13
 
 // Per body, three rows of (r, g, b): HC_CAM_MAT[body * 3 + row]
-static const float3 HC_CAM_MAT[42] =
+static const float3 HC_CAM_MAT[39] =
 {
-    float3( 1.000000,  0.000000, -0.000000),   // Neutral      row 1
-    float3( 0.000000,  1.000000,  0.000000),   // Neutral      row 2
-    float3( 0.000000, -0.000000,  1.000000),   // Neutral      row 3
     float3( 1.617523, -0.537287, -0.080237),   // ARRI         row 1
     float3(-0.070573,  1.334613, -0.264040),   // ARRI         row 2
     float3(-0.021102, -0.226954,  1.248056),   // ARRI         row 3
@@ -66,11 +63,8 @@ static const float3 HC_CAM_MAT[42] =
 
 // The same bodies inverted: display-linear Rec.709 -> body-linear RGB. The sensor pass clips each
 // channel in the space the wells live in, which needs both directions.
-static const float3 HC_CAM_MAT_INV[42] =
+static const float3 HC_CAM_MAT_INV[39] =
 {
-    float3( 1.000000, -0.000000,  0.000000),   // Neutral      row 1
-    float3(-0.000000,  1.000000, -0.000000),   // Neutral      row 2
-    float3(-0.000000,  0.000000,  1.000000),   // Neutral      row 3
     float3( 0.631321,  0.270801,  0.097878),   // ARRI         row 1
     float3( 0.036820,  0.793037,  0.170143),   // ARRI         row 2
     float3( 0.017370,  0.148789,  0.833841),   // ARRI         row 3
@@ -114,11 +108,8 @@ static const float3 HC_CAM_MAT_INV[42] =
 
 // The same bodies measured rather than published (Adobe DNG ColorMatrix, via rawspeed); the rest repeat
 // HC_CAM_MAT, so blending toward this table does nothing at all on a body nobody has measured.
-static const float3 HC_CAM_MAT_CAL[42] =
+static const float3 HC_CAM_MAT_CAL[39] =
 {
-    float3( 1.000000,  0.000000, -0.000000),   // Neutral      row 1
-    float3( 0.000000,  1.000000,  0.000000),   // Neutral      row 2
-    float3( 0.000000, -0.000000,  1.000000),   // Neutral      row 3
     float3( 1.617523, -0.537287, -0.080237),   // ARRI         row 1
     float3(-0.070573,  1.334613, -0.264040),   // ARRI         row 2
     float3(-0.021102, -0.226954,  1.248056),   // ARRI         row 3
@@ -161,9 +152,8 @@ static const float3 HC_CAM_MAT_CAL[42] =
 };
 
 // contrast, toe, shoulder, saturation
-static const float4 HC_CAM_LOOK[14] =
+static const float4 HC_CAM_LOOK[13] =
 {
-    float4( 1.00,  0.08,  0.25,  1.00),   // Neutral
     float4( 0.95,  0.10,  0.35,  0.95),   // ARRI
     float4( 1.02,  0.08,  0.30,  1.00),   // Canon C300
     float4( 1.10,  0.20,  0.25,  1.05),   // Sony Venice
@@ -180,9 +170,8 @@ static const float4 HC_CAM_LOOK[14] =
 };
 
 // base ISO, dual-gain switch ISO (0 = none), read noise e-, full well e-
-static const float4 HC_CAM_SENSOR[14] =
+static const float4 HC_CAM_SENSOR[13] =
 {
-    float4( 400.0, 3200.0,  2.00, 45000.0),   // Neutral
     float4( 800.0,    0.0,  2.50, 40000.0),   // ARRI
     float4( 800.0, 3200.0,  1.50, 36000.0),   // Canon C300
     float4( 500.0, 2500.0,  1.80, 60000.0),   // Sony Venice
@@ -199,9 +188,8 @@ static const float4 HC_CAM_SENSOR[14] =
 };
 
 // CFA type, chroma scale, noise quantum px, edge enhancement
-static const float4 HC_CAM_CFA[14] =
+static const float4 HC_CAM_CFA[13] =
 {
-    float4( 0.00,  1.00,  2.00,  0.00),   // Neutral
     float4( 0.00,  1.05,  2.00,  0.00),   // ARRI
     float4( 0.00,  1.00,  2.00,  0.05),   // Canon C300
     float4( 0.00,  1.15,  2.00,  0.00),   // Sony Venice
@@ -218,9 +206,8 @@ static const float4 HC_CAM_CFA[14] =
 };
 
 // gate width mm, gate height mm, pixel pitch um, colour crosstalk
-static const float4 HC_CAM_GATE[14] =
+static const float4 HC_CAM_GATE[13] =
 {
-    float4( 36.00,  24.00,  6.00,  0.02),   // Neutral
     float4( 28.25,  18.17,  8.25,  0.02),   // ARRI
     float4( 26.20,  13.80,  6.40,  0.02),   // Canon C300
     float4( 36.00,  24.00,  6.00,  0.02),   // Sony Venice
@@ -237,9 +224,8 @@ static const float4 HC_CAM_GATE[14] =
 };
 
 // Delivered photosites, in megapixels
-static const float HC_CAM_MP[14] =
+static const float HC_CAM_MP[13] =
 {
-     24.00,   // Neutral
       7.50,   // ARRI
       8.80,   // Canon C300
      24.40,   // Sony Venice
@@ -256,9 +242,8 @@ static const float HC_CAM_MP[14] =
 };
 
 // chroma subsample factor (1 = colour at full resolution), codec transform block px, CCD readout
-static const float4 HC_CAM_DELIVER[14] =
+static const float4 HC_CAM_DELIVER[13] =
 {
-    float4(  1.0,  0, 0, 0),              // Neutral
     float4(  1.0,  0, 0, 0),              // ARRI
     float4(  2.0,  8, 0, 0),              // Canon C300
     float4(  1.0,  0, 0, 0),              // Sony Venice
@@ -275,9 +260,8 @@ static const float4 HC_CAM_DELIVER[14] =
 };
 
 // column fixed pattern, row fixed pattern, spare, spare
-static const float4 HC_CAM_FPN[14] =
+static const float4 HC_CAM_FPN[13] =
 {
-    float4( 0.01,  0.00, 0.0, 0.0),          // Neutral
     float4( 0.01,  0.00, 0.0, 0.0),          // ARRI
     float4( 0.02,  0.00, 0.0, 0.0),          // Canon C300
     float4( 0.01,  0.00, 0.0, 0.0),          // Sony Venice
@@ -294,9 +278,8 @@ static const float4 HC_CAM_FPN[14] =
 };
 
 // optical low-pass + known flag, delivered bit depth + known flag
-static const float4 HC_CAM_PIPE[14] =
+static const float4 HC_CAM_PIPE[13] =
 {
-    float4( 0.00,   0,  0,  0),              // Neutral
     float4( 0.00,   0, 12,  1),              // ARRI
     float4( 0.00,   0,  8,  1),              // Canon C300
     float4( 0.00,   0, 16,  1),              // Sony Venice
@@ -313,9 +296,8 @@ static const float4 HC_CAM_PIPE[14] =
 };
 
 // dark current, amp glow, clip knee, PRNU - ALL [ESTIMATE]
-static const float4 HC_CAM_DARK[14] =
+static const float4 HC_CAM_DARK[13] =
 {
-    float4( 0.18,  0.00,  0.35,  0.30),   // Neutral [ESTIMATE]
     float4( 0.53,  0.00,  0.55,  0.40),   // ARRI [ESTIMATE]
     float4( 0.35,  0.10,  0.28,  0.40),   // Canon C300 [ESTIMATE]
     float4( 0.07,  0.00,  0.35,  0.20),   // Sony Venice [ESTIMATE]
@@ -339,4 +321,4 @@ static const float4 HC_CAM_DARK[14] =
 #define HC_CFA_3CCD     4
 #define HC_CFA_QUADBAYER 5
 
-#endif // HC_SENSOR_PROFILES_INCLUDED
+#endif // _HC_SENSOR_PROFILES_INCLUDED

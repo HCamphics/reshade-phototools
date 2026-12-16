@@ -18,8 +18,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_LENS_INCLUDED
-#define HC_LENS_INCLUDED
+#ifndef _HC_LENS_INCLUDED
+#define _HC_LENS_INCLUDED
 
 #include "ReShade.fxh"
 // The gate lives in HC_CameraState, so a Super35 or Micro Four Thirds body crops and falls off like one instead
@@ -94,4 +94,4 @@ float LensLoCAAperture()
     return pow(saturate(HC_LENS_LOCA_REF_FNUMBER / max(HCCam_FNumber(), 1.0)), 2.0);
 }
 
-#endif // HC_LENS_INCLUDED
+#endif // _HC_LENS_INCLUDED

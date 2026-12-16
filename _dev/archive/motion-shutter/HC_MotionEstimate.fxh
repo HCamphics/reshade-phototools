@@ -24,8 +24,8 @@
     Debug views are compiled out unless HC_MOTION_DEBUG=1 is defined (see HC_Motion.fx).
 ==============================================================================*/
 
-#ifndef HC_MOTION_ESTIMATE_INCLUDED
-#define HC_MOTION_ESTIMATE_INCLUDED
+#ifndef _HC_MOTION_ESTIMATE_INCLUDED
+#define _HC_MOTION_ESTIMATE_INCLUDED
 
 #include "HC_Motion.fxh"
 
@@ -2510,4 +2510,4 @@ float3 HCMotionDebugView(float2 uv, float3 sceneSrgb, float fullLuma, int view)
 }
 #endif // HC_MOTION_DEBUG
 
-#endif // HC_MOTION_ESTIMATE_INCLUDED
+#endif // _HC_MOTION_ESTIMATE_INCLUDED

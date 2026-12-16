@@ -97,8 +97,8 @@ def render(db):
         '',
         '==============================================================================*/',
         '',
-        '#ifndef HC_SENSOR_PROFILES_INCLUDED',
-        '#define HC_SENSOR_PROFILES_INCLUDED',
+        '#ifndef _HC_SENSOR_PROFILES_INCLUDED',
+        '#define _HC_SENSOR_PROFILES_INCLUDED',
         '',
         '#define HC_CAM_PROFILE_COUNT %d' % n,
         '',
@@ -198,7 +198,7 @@ def render(db):
         '#define HC_CFA_3CCD     4',
         '#define HC_CFA_QUADBAYER 5',
         '',
-        '#endif // HC_SENSOR_PROFILES_INCLUDED',
+        '#endif // _HC_SENSOR_PROFILES_INCLUDED',
         '',
     ]
     return '\n'.join(lines)

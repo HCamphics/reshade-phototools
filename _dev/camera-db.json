@@ -3,88 +3,6 @@
   "note": "The camera and lens database. gen_camera_profiles.py renders HC_SensorProfiles.fxh from the bodies here; HC_CameraLink.fx keeps its lens tables by hand and camera_db.py --check-lenses warns when they drift. See _dev/Sensor-Parameters-To-Research.md for what is measured and what is guessed.",
   "bodies": [
     {
-      "name": "Neutral",
-      "readout": "CMOS",
-      "primaries": [
-        [
-          0.64,
-          0.33
-        ],
-        [
-          0.3,
-          0.6
-        ],
-        [
-          0.15,
-          0.06
-        ]
-      ],
-      "look": {
-        "contrast": 1.0,
-        "toe": 0.08,
-        "shoulder": 0.25,
-        "saturation": 1.0
-      },
-      "sensor": {
-        "isoBase": 400.0,
-        "switchIso": 3200.0,
-        "readE": 2.0,
-        "fullWell": 45000.0
-      },
-      "cfa": {
-        "type": "BAYER",
-        "chroma": 1.0,
-        "quantum": 2.0,
-        "sharpen": 0.0
-      },
-      "gate": {
-        "w": 36.0,
-        "h": 24.0,
-        "pitchUm": 6.0,
-        "mp": 24.0,
-        "crosstalk": 0.02
-      },
-      "fpn": {
-        "column": 0.01,
-        "row": 0.0
-      },
-      "pipe": {
-        "olpf": 0.0,
-        "olpfKnown": false,
-        "bits": 0,
-        "bitsKnown": false
-      },
-      "deliver": {
-        "chromaSub": 1,
-        "dctBlock": 0
-      },
-      "dark": {
-        "blackLevel": 0.18,
-        "ampGlow": 0.0,
-        "clipKnee": 0.35,
-        "prnu": 0.3,
-        "headroomStops": 4.0
-      },
-      "provenance": {
-        "primaries": {
-          "status": "derived",
-          "note": "Rec.709 by definition: the row with no colour twist at all."
-        },
-        "sensor.isoBase": {
-          "status": "class",
-          "note": "A stand-in: the Manual path has no camera, so 400 is the pack's own default."
-        },
-        "gate.mp": {
-          "status": "class",
-          "note": "A 24 MP full frame stand-in, not a measurement of anything."
-        },
-        "pipe.bits": {
-          "status": "unmodelled",
-          "note": "The Manual path has no delivered format, so 0 means no bit-depth model at all."
-        }
-      }
-    },
-    {
       "name": "ARRI",
       "readout": "CMOS",
       "primaries": [
@@ -1290,7 +1208,6 @@
     }
   ],
   "bundle": [
-    0,
     11,
     11,
     3,

@@ -11,8 +11,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_AUTOFOCUS_INCLUDED
-#define HC_AUTOFOCUS_INCLUDED
+#ifndef _HC_AUTOFOCUS_INCLUDED
+#define _HC_AUTOFOCUS_INCLUDED
 
 #include "ReShade.fxh"
 #include "HC_Lens.fxh"
@@ -256,4 +256,4 @@ void DoFFocus_CS(uint3 gtid : SV_GroupThreadID)
 }
 
 
-#endif // HC_AUTOFOCUS_INCLUDED
+#endif // _HC_AUTOFOCUS_INCLUDED

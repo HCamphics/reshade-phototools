@@ -53,8 +53,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_CAMERA_INCLUDED
-#define HC_CAMERA_INCLUDED
+#ifndef _HC_CAMERA_INCLUDED
+#define _HC_CAMERA_INCLUDED
 
 #include "ReShade.fxh"
 
@@ -232,9 +232,9 @@ float HCFilterVeil()
 // The body HC Digital Sensor is rendering, or -1 when it is not rendering one.
 //
 // The published value is the body row plus one, so an unwritten texel - (0, 0, 0, 0) - means "no sensor", not "body
-// row 0". Both matter: row 0 is Neutral, which a suite can genuinely choose, and -1 is Manual. With a plain row in .x
-// a technique that had never run was indistinguishable from a Neutral one, and a reader metered with Neutral's
-// headroom or took Neutral's gate without saying so.
+// row 0". Both matter: row 0 is ARRI, which a suite can genuinely choose, and -1 is Manual. With a plain row in .x a
+// technique that had never run was indistinguishable from ARRI, and a reader metered with ARRI's headroom or took
+// ARRI's gate without saying so.
 //
 // The stamp window is one frame rather than none because this effect and HC Auto Exposure run *before* HC Digital
 // Sensor: on frame N they read what it wrote on N - 1. One frame of slack is the normal case; a technique that has
@@ -285,9 +285,9 @@ float HC_SensorBodyIndex()
 #define HC_CAM_DEF_CENTER        0.0
 #define HC_CAM_DEF_RING          0.0
 #define HC_CAM_DEF_SIZE          0.35
-// The body an unlinked suite renders as: Neutral, the reference row, which is what HC Digital Sensor's own
-// default preset resolves to as well. -1 would mean "no body", and a sensor with no body has no color.
-#define HC_CAM_DEF_BODY          0.0
+// The body an unlinked suite renders as: Manual, no body. HC Digital Sensor's own default follows the link, so it
+// lands on the manual sliders too, whose defaults reproduce the reference look.
+#define HC_CAM_DEF_BODY          -1.0
 
 // One texel, by index. The +0.5 is the texel center: sampling exactly on a boundary with POINT
 // filtering rounds in whichever direction the driver feels like.
@@ -445,7 +445,7 @@ float HCCam_Anamorphic()
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).w : 1.0;
 }
 
-// Which body HC Camera Link is emulating, as a *table row*: -1 for Manual, 0..13 for the bodies in
+// Which body HC Camera Link is emulating, as a *table row*: -1 for Manual, 0..12 for the bodies in
 // HC_SensorProfiles.fxh. HC Digital Sensor resolves its own body from this when its Camera Preset is on
 // "From Camera Link", which is what makes one selector own the whole camera rather than two combos that
 // have to be kept in step by hand.
@@ -580,4 +580,4 @@ sampler sWarning
 // They are declared in HC_Debug.fxh instead, which every effect includes after its own uniforms.
 #endif // HC_NO_LINK_WARNING
 
-#endif // HC_CAMERA_INCLUDED
+#endif // _HC_CAMERA_INCLUDED

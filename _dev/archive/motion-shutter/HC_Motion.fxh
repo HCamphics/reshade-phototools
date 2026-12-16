@@ -27,8 +27,8 @@
     quarter-resolution field with a 2x2 joint-bilateral upsample.
 ==============================================================================*/
 
-#ifndef HC_MOTION_INCLUDED
-#define HC_MOTION_INCLUDED
+#ifndef _HC_MOTION_INCLUDED
+#define _HC_MOTION_INCLUDED
 
 #ifndef HC_MOTION_DEBUG
     #define HC_MOTION_DEBUG 0
@@ -148,4 +148,4 @@ float2 HCMotionSampleFlow(float2 uv, float fullLuma)
     return tex2Dfetch(sHC_MotionFlowFull, c).xy;
 }
 
-#endif // HC_MOTION_INCLUDED
+#endif // _HC_MOTION_INCLUDED
