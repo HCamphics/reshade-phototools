@@ -38,8 +38,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_COLOR_INCLUDED
-#define HC_COLOR_INCLUDED
+#ifndef _HC_COLOR_INCLUDED
+#define _HC_COLOR_INCLUDED
 
 #include "ReShade.fxh"
 
@@ -518,4 +518,4 @@ float3 HCColor_RotateHue(float3 w, float rad)
     return float3(w.x, w.y * cs - w.z * sn, w.y * sn + w.z * cs);
 }
 
-#endif // HC_COLOR_INCLUDED
+#endif // _HC_COLOR_INCLUDED

@@ -15,8 +15,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_DEBUG_INCLUDED
-#define HC_DEBUG_INCLUDED
+#ifndef _HC_DEBUG_INCLUDED
+#define _HC_DEBUG_INCLUDED
 
 // sWarning, HCCam_Linked() and HC_WARN_OPACITY. The guard makes a repeated include free.
 #include "HC_Camera.fxh"
@@ -65,4 +65,4 @@ float4 HCWarn(float4 color, float2 uv, bool bloomTwice = false)
 
 #endif // HC_NO_LINK_WARNING
 
-#endif // HC_DEBUG_INCLUDED
+#endif // _HC_DEBUG_INCLUDED

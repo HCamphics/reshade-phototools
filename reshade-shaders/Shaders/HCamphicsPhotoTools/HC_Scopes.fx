@@ -63,112 +63,41 @@ uniform int ShowScope <
     ui_category = "Scope";
     ui_type = "combo";
     ui_label = "Show Scope";
-    ui_items = "Off\0Wave Parade\0Vectorscope\0Histogram\0Luma Waveform\0RGB Overlay\0";
-    ui_tooltip = "Display-referred scope read from the final backbuffer; skipped while ReShade saves a screenshot.";
+    ui_tooltip = "Scope drawn from the final backbuffer; Parade + Vector shows both side by side.";
+    ui_items = "Off\0Vectorscope\0Wave Parade\0Histogram\0Luma Waveform\0RGB Overlay\0Parade + Vector\0";
 > = 0;
 
 uniform int TargetSpace <
     ui_category = "Scope";
     ui_type = "combo";
     ui_label = "Target Space";
-    ui_items = "Rec.709\0Rec.2020\0";
-    ui_tooltip = "Luma and chroma matrix used for vectorscope projection and color-bar target boxes.";
+    ui_items = "Auto\0Rec.709\0Rec.2020\0";
+    ui_tooltip = "Luma and chroma matrix for scopes and targets. Auto uses Rec.2020 on HDR10/HLG buffers and Rec.709 otherwise.";
 > = 0;
 
 uniform float ScopeGain <
     ui_category = "Scope";
     ui_type = "slider";
+    ui_label = "Trace Intensity";
+    ui_tooltip = "Brightness multiplier for accumulated scope traces.";
     ui_min = 0.25;
     ui_max = 4.00;
     ui_step = 0.05;
-    ui_label = "Trace Intensity";
-    ui_tooltip = "Brightness multiplier for accumulated scope traces in normalized units.";
 > = 1.25;
 
-uniform int FalseColor <
-    ui_category = "Assist";
-    ui_type = "combo";
-    ui_label = "False Color";
-    ui_items = "Off\0ARRI IRE\0EL Zone\0V-Log IRE\0HDR Nits\0";
-    ui_tooltip = "Exposure map: ARRI IRE is the display-luma monitor palette, not LogC; EL Zone and V-Log IRE read the scene tap, falling back to ARRI IRE; HDR Nits uses BT.2408 26, 203, 1000 nits.";
-> = 0;
-
-uniform bool ShowZebra <
-    ui_category = "Assist";
+uniform bool HideWhenMenuClosed <
+    ui_category = "Scope";
     ui_type = "checkbox";
-    ui_label = "Show Zebra";
-    ui_tooltip = "Paints diagonal magenta stripes over display-encoded pixels whose peak channel reaches the threshold; Use HDR Zebra switches to nits instead.";
+    ui_label = "Only When Menu Open";
+    ui_tooltip = "Hides scopes and assists while the ReShade overlay is closed.";
 > = false;
 
-uniform float ZebraThreshold <
-    ui_category = "Assist";
-    ui_type = "slider";
-    ui_min = 0.5;
-    ui_max = 1.0;
-    ui_step = 0.01;
-    ui_label = "Zebra Threshold";
-    ui_tooltip = "Display peak-channel level from 0.5 to 1.0 that triggers zebra stripes; 0.98 is below clipping.";
-> = 0.98;
-
-uniform bool UseHdrZebra <
-    ui_category = "Assist";
+uniform bool ShowGraticule <
+    ui_category = "Scope";
     ui_type = "checkbox";
-    ui_label = "Use HDR Zebra";
-    ui_tooltip = "Draws zebra where HDR display luminance reaches the BT.2408 1000 nit highlight target instead of the display-code threshold.";
-> = false;
-
-uniform bool FocusPeaking <
-    ui_category = "Assist";
-    ui_type = "checkbox";
-    ui_label = "Show Peaking";
-    ui_tooltip = "Highlights high-contrast edges using a 3x3 Scharr filter on display-encoded luma.";
-> = false;
-
-uniform float PeakingThreshold <
-    ui_category = "Assist";
-    ui_type = "slider";
-    ui_min = 0.02;
-    ui_max = 1.00;
-    ui_step = 0.01;
-    ui_label = "Peaking Threshold";
-    ui_tooltip = "Minimum Scharr gradient magnitude (0.02 to 1.00) required to draw focus peaking.";
-> = 0.25;
-
-uniform float3 PeakingColor <
-    ui_category = "Assist";
-    ui_type = "color";
-    ui_label = "Peaking Color";
-    ui_tooltip = "Overlay color in sRGB used for in-focus edges.";
-> = float3(1.0, 0.22, 0.28);
-
-uniform bool ShowEbuFlags <
-    ui_category = "Assist";
-    ui_type = "checkbox";
-    ui_label = "Show EBU Flags";
-    ui_tooltip = "Flags pixels outside the EBU R103 -5% to 105% RGB excursion range with diagonal stripes.";
-> = false;
-
-uniform bool ShowPixelReadout <
-    ui_category = "Assist";
-    ui_type = "checkbox";
-    ui_label = "Show Pixel Readout";
-    ui_tooltip = "Middle-click a pixel to pin a seven-segment readout of its codes, luminance nits or EL Zone stop.";
-> = false;
-
-uniform int ReadoutMode <
-    ui_category = "Assist";
-    ui_type = "combo";
-    ui_label = "Readout Mode";
-    ui_items = "RGB Codes\0Linear Nits\0EL Zone Stop\0";
-    ui_tooltip = "Value shown beside the pinned pixel: display RGB codes, linear nits or EL Zone stop from the scene tap.";
-> = 0;
-
-uniform bool ShowTelemetry <
-    ui_category = "Assist";
-    ui_type = "checkbox";
-    ui_label = "Show Telemetry";
-    ui_tooltip = "Draws MaxCLL, MaxFALL and APL as three rows of seven-segment digits.";
-> = false;
+    ui_label = "Show Graticule";
+    ui_tooltip = "Draws IRE/code grid lines, the 123-degree skin-tone line, color-bar targets, and HC Mastering's Color Mixer targets.";
+> = true;
 
 uniform int ScopeCorner <
     ui_category = "Overlay";
@@ -188,35 +117,92 @@ uniform float ScopeScale <
     ui_tooltip = "Display scale multiplier for the scope overlay window.";
 > = 1.00;
 
-uniform float Desqueeze <
-    ui_category = "Overlay";
-    ui_type = "slider";
-    ui_min = 1.0;
-    ui_max = 2.0;
-    ui_step = 0.01;
-    ui_label = "Desqueeze";
-    ui_tooltip = "Widens the scope HUD horizontally for an anamorphically squeezed source; the picture itself is not desqueezed.";
-> = 1.0;
-
 uniform float OverlayOpacity <
     ui_category = "Overlay";
     ui_type = "slider";
     ui_min = 0.15;
     ui_max = 1.00;
-    ui_step = 0.05;
+    ui_step = 0.01;
     ui_label = "Background Opacity";
     ui_tooltip = "Opacity of the dark backing panel behind the scope graticule and traces.";
 > = 0.82;
 
-uniform bool HideWhenMenuClosed <
-    ui_category = "Overlay";
+uniform int FalseColor <
+    ui_category = "Exposure & Focus";
+    ui_category_closed = true;
+    ui_type = "combo";
+    ui_label = "False Color";
+    ui_tooltip = "Exposure map: ARRI IRE is the display-luma monitor palette, not LogC; EL Zone and V-Log IRE read the scene tap, falling back to ARRI IRE; HDR Nits uses BT.2408 26, 203, 1000 nits.";
+    ui_items = "Off\0ARRI IRE\0EL Zone\0V-Log IRE\0HDR Nits\0";
+> = 0;
+
+uniform int ZebraMode <
+    ui_category = "Exposure & Focus";
+    ui_type = "combo";
+    ui_label = "Zebra Mode";
+    ui_items = "Off\0SDR Clip (98%)\0Skin (70%)\0HDR 1000 Nits\0Custom\0";
+    ui_tooltip = "Paints diagonal stripes where exposure clips or skin peaks; Custom reads Zebra Threshold.";
+> = 0;
+
+uniform float ZebraThreshold <
+    ui_category = "Exposure & Focus";
+    ui_type = "slider";
+    ui_min = 0.5;
+    ui_max = 1.0;
+    ui_step = 0.01;
+    ui_label = "Zebra Threshold";
+    ui_tooltip = "Peak display level for Custom zebra mode from 0.5 to 1.0; read only when Zebra Mode is Custom.";
+> = 0.98;
+
+uniform bool FocusPeaking <
+    ui_category = "Exposure & Focus";
     ui_type = "checkbox";
-    ui_label = "Hide When Menu Closed";
-    ui_tooltip = "Hides the scopes and assists while the ReShade overlay is closed, so the effect can stay enabled during play.";
+    ui_label = "Show Peaking";
+    ui_tooltip = "Highlights high-contrast edges using a 3x3 Scharr filter on display-encoded luma.";
+> = false;
+
+uniform float PeakingThreshold <
+    ui_category = "Exposure & Focus";
+    ui_type = "slider";
+    ui_min = 0.02;
+    ui_max = 1.00;
+    ui_step = 0.01;
+    ui_label = "Peaking Threshold";
+    ui_tooltip = "Minimum Scharr gradient magnitude (0.02 to 1.00) required to draw focus peaking.";
+> = 0.25;
+
+uniform float3 PeakingColor <
+    ui_category = "Exposure & Focus";
+    ui_type = "color";
+    ui_label = "Peaking Color";
+    ui_tooltip = "Overlay color in sRGB used for in-focus edges.";
+> = float3(1.0, 0.22, 0.28);
+
+uniform bool ShowEbuFlags <
+    ui_category = "Exposure & Focus";
+    ui_type = "checkbox";
+    ui_label = "Show EBU Flags";
+    ui_tooltip = "Flags pixels outside the EBU R103 -5% to 105% RGB excursion range with diagonal stripes.";
+> = false;
+
+uniform int PixelReadout <
+    ui_category = "Meters";
+    ui_category_closed = true;
+    ui_type = "combo";
+    ui_label = "Pixel Readout";
+    ui_tooltip = "Middle-click a pixel to pin its readout; Off hides it. RGB Codes, Linear Nits or EL Zone Stop picks the value shown.";
+    ui_items = "Off\0RGB Codes\0Linear Nits\0EL Zone Stop\0";
+> = 0;
+
+uniform bool ShowTelemetry <
+    ui_category = "Meters";
+    ui_type = "checkbox";
+    ui_label = "Show Telemetry";
+    ui_tooltip = "Draws this frame's peak nits, average nits and APL as three rows of seven-segment digits.";
 > = false;
 
 uniform int SampleStep <
-    ui_category = "Scope - Advanced";
+    ui_category = "Advanced";
     ui_category_closed = true;
     ui_type = "combo";
     ui_label = "Sample Quality";
@@ -224,21 +210,24 @@ uniform int SampleStep <
     ui_tooltip = "Samples 1 in N^2 pixels per frame; lower stride improves accuracy at higher atomic cost.";
 > = 1;
 
-uniform bool ShowGraticule <
-    ui_category = "Scope - Advanced";
-    ui_category_closed = true;
-    ui_type = "checkbox";
-    ui_label = "Show Graticule";
-    ui_tooltip = "Draws IRE/code grid lines, 123-degree skin-tone line, 75%/100% color-bar targets, and HC Mastering's Color Mixer targets.";
-> = true;
-
 uniform bool WaveformLowPass <
-    ui_category = "Scope - Advanced";
+    ui_category = "Advanced";
     ui_category_closed = true;
     ui_type = "checkbox";
     ui_label = "Waveform Low Pass";
     ui_tooltip = "Applies a 3-tap horizontal 1-2-1 filter to waveform rows to suppress subpixel dither noise.";
 > = false;
+
+uniform float Desqueeze <
+    ui_category = "Advanced";
+    ui_category_closed = true;
+    ui_type = "slider";
+    ui_min = 1.0;
+    ui_max = 2.0;
+    ui_step = 0.01;
+    ui_label = "Desqueeze";
+    ui_tooltip = "Widens the scope HUD horizontally for an anamorphically squeezed source; the picture itself is not desqueezed.";
+> = 1.0;
 
 bool ScopeHidden()
 {
@@ -289,6 +278,13 @@ float3 GetLumaWeights(int space)
 }
 
 // Projects display-encoded R'G'B' in [0, 1] onto normalized Cb/Cr in [-0.5, +0.5].
+int ScopeTargetSpace()
+{
+    if (TargetSpace == 1) return 0;
+    if (TargetSpace == 2) return 1;
+    return (BUFFER_COLOR_SPACE >= 3) ? 1 : 0;
+}
+
 float2 RgbToCbCr(float3 rgb, int space)
 {
     float3 w = GetLumaWeights(space);
@@ -478,7 +474,7 @@ void ClearCS(uint3 tid : SV_DispatchThreadID)
 
 void WaveformCS(uint3 tid : SV_DispatchThreadID)
 {
-    if (ScopeHidden() || (ShowScope != 1 && ShowScope != 4 && ShowScope != 5))
+    if (ScopeHidden() || (ShowScope != 1 && ShowScope != 4 && ShowScope != 5 && ShowScope != 6))
         return;
 
     if (tid.y < 256)
@@ -506,7 +502,7 @@ void WaveformCS(uint3 tid : SV_DispatchThreadID)
         for (int x = xFirst; x < xEnd; x += stride)
         {
             float3 rgb = ScopeDisplayRGB(tex2Dfetch(ReShade::BackBuffer, int2(x, y)).rgb);
-            float luma = dot(rgb, GetLumaWeights(TargetSpace));
+            float luma = dot(rgb, GetLumaWeights(ScopeTargetSpace()));
             if (ShowScope == 4)
             {
                 float s = luma * 255.0;
@@ -579,10 +575,10 @@ void AccumCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     {
         float3 rgb = ScopeDisplayRGB(tex2Dfetch(ReShade::BackBuffer, px).rgb);
 
-        if (ShowScope == 2)
+        if (ShowScope == 2 || ShowScope == 6)
         {
             // Vectorscope: Cb right (+x), Cr up (-y in screen coordinates), +/-0.6 over the panel.
-            float2 cbcr = RgbToCbCr(rgb, TargetSpace);
+            float2 cbcr = RgbToCbCr(rgb, ScopeTargetSpace());
             float2 uv = float2(0.5 + cbcr.x * (1.0 / 1.2), 0.5 - cbcr.y * (1.0 / 1.2));
             int2 vc = clamp(int2(uv * 255.0 + 0.5), 0, 255);
             atomicAdd(stVec, vc, 1u);
@@ -633,8 +629,8 @@ void HistPeakCS(uint3 tid : SV_DispatchThreadID)
 }
 
 // ---------------------------------------------------------------------------
-// Telemetry reduction: fixed 256x144 sample grid -> peak nits (MaxCLL), mean nits (MaxFALL) and average
-// display luma (APL). Groups reduce 16x16 samples in groupshared memory before three global atomics per group.
+// Telemetry reduction: fixed 256x144 sample grid -> peak nits, mean nits and average display luma (APL)
+// for the current frame. Groups reduce 16x16 samples in groupshared memory before three global atomics per group.
 // ---------------------------------------------------------------------------
 
 void TelemetryCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
@@ -862,6 +858,21 @@ float3 RenderScopePanel(float2 uv, int showScope, float totalSamples)
     float3 scopeSrgb = float3(0.035, 0.035, 0.04);
     float2 fw = fwidth(uv) * 0.75;
 
+    if (showScope == 6)
+    {
+        float split = 540.0 / 750.0;
+        if (uv.x < split)
+        {
+            uv.x /= split;
+            showScope = 1;
+        }
+        else
+        {
+            uv.x = (uv.x - split) / (1.0 - split);
+            showScope = 2;
+        }
+    }
+
     if (showScope == 1)
     {
         // Wave parade.
@@ -930,7 +941,7 @@ float3 RenderScopePanel(float2 uv, int showScope, float totalSamples)
     {
         // Vectorscope.
         if (ShowGraticule)
-            scopeSrgb += RenderVectorscopeGraticule(uv, TargetSpace);
+            scopeSrgb += RenderVectorscopeGraticule(uv, ScopeTargetSpace());
 
         float cnt = VecBilinear(uv);
         float normDenom = max(totalSamples / 256.0, 1.0);
@@ -938,7 +949,7 @@ float3 RenderScopePanel(float2 uv, int showScope, float totalSamples)
 
         // Tint the trace by its own Cb/Cr position, reconstructed at the 50% luma point.
         float2 cbcr = float2((uv.x - 0.5) * 1.2, (0.5 - uv.y) * 1.2);
-        float3 w = GetLumaWeights(TargetSpace);
+        float3 w = GetLumaWeights(ScopeTargetSpace());
         float rOff = cbcr.y * 2.0 * (1.0 - w.r);
         float bOff = cbcr.x * 2.0 * (1.0 - w.b);
         float gOff = -(w.r * rOff + w.b * bOff) / w.g;
@@ -984,6 +995,13 @@ struct VSOUT
     float2 uv : TEXCOORD0;
 };
 
+float2 PinnedPixel()
+{
+    float2 stored = tex2Dfetch(sMousePoint, int2(0, 0)).xy;
+    float2 pt = (stored.x > 0.5 || stored.y > 0.5) ? stored : MOUSE_POINT;
+    return clamp(pt, float2(0.0, 0.0), float2(BUFFER_WIDTH - 1.0, BUFFER_HEIGHT - 1.0));
+}
+
 float4 CompositePS(VSOUT i) : SV_Target
 {
     float4 vpos = i.vpos;
@@ -1027,10 +1045,11 @@ float4 CompositePS(VSOUT i) : SV_Target
     }
 
     // 2. Optional display-referred zebra, over the frame or the false-color output.
-    if (ShowZebra)
+    if (ZebraMode != 0)
     {
         float peak = max(disp.r, max(disp.g, disp.b));
-        bool zebraHit = UseHdrZebra ? (LuminanceNits(orig.rgb) >= HC_SCOPE_PEAK_NITS) : (peak >= ZebraThreshold);
+        float threshold = (ZebraMode == 1) ? 0.98 : ((ZebraMode == 2) ? 0.70 : ZebraThreshold);
+        bool zebraHit = (ZebraMode == 3) ? (LuminanceNits(orig.rgb) >= HC_SCOPE_PEAK_NITS) : (peak >= threshold);
         // The diagonal scrolls once a second (timer is milliseconds), so clipped highlights catch the eye.
         float stripe = frac((vpos.x + vpos.y) / 16.0 - ScopeTimerMs * 0.001);
         if (zebraHit && stripe < 0.5)
@@ -1054,7 +1073,7 @@ float4 CompositePS(VSOUT i) : SV_Target
     // 3. Optional Scharr focus peaking.
     if (FocusPeaking)
     {
-        float3 weights = GetLumaWeights(TargetSpace);
+        float3 weights = GetLumaWeights(ScopeTargetSpace());
         float edge = ComputeScharrMagnitude(px, weights);
         if (edge > PeakingThreshold)
         {
@@ -1062,6 +1081,15 @@ float4 CompositePS(VSOUT i) : SV_Target
             float3 peakBuf = EncodeOverlaySrgb(PeakingColor);
             outColor = lerp(outColor, peakBuf, lerp(0.55, 1.0, strength));
         }
+    }
+
+    // 4. Crosshair at the pinned readout pixel.
+    if (PixelReadout != 0 && !ScopeHidden())
+    {
+        float2 d = abs(vpos.xy - PinnedPixel());
+        bool cross = (d.x <= 2.5 && d.y <= 0.5) || (d.y <= 2.5 && d.x <= 0.5);
+        if (cross && !(d.x < 1.0 && d.y < 1.0))
+            outColor = EncodeOverlaySrgb(float3(1.0, 1.0, 1.0));
     }
 
     return float4(outColor, orig.a);
@@ -1073,7 +1101,7 @@ float4 CompositePS(VSOUT i) : SV_Target
 
 float2 ScopeBoxSize()
 {
-    float2 baseSize = (ShowScope == 2) ? float2(280.0, 280.0) : float2(540.0, 210.0);
+    float2 baseSize = (ShowScope == 2) ? float2(280.0, 280.0) : ((ShowScope == 6) ? float2(750.0, 210.0) : float2(540.0, 210.0));
     float2 screen = float2(BUFFER_WIDTH, BUFFER_HEIGHT);
     float2 boxSize = floor(baseSize * ScopeScale * float2(clamp(Desqueeze, 1.0, 2.0), 1.0));
     return min(boxSize, max(screen - 40.0, 1.0));
@@ -1090,16 +1118,10 @@ float2 ScopeTopLeft(float2 boxSize)
     return screen - boxSize - margin;
 }
 
-float2 PinnedPixel()
-{
-    float2 stored = tex2Dfetch(sMousePoint, int2(0, 0)).xy;
-    float2 pt = (stored.x > 0.5 || stored.y > 0.5) ? stored : MOUSE_POINT;
-    return clamp(pt, float2(0.0, 0.0), float2(BUFFER_WIDTH - 1.0, BUFFER_HEIGHT - 1.0));
-}
-
 float2 ReadoutSize()
 {
-    if (ReadoutMode == 0) return float2(41.0, 59.0);
+    if (PixelReadout == 1) return float2(41.0, 59.0);
+    if (PixelReadout == 3) return float2(41.0, 25.0);
     return float2(63.0, 25.0);
 }
 
@@ -1147,7 +1169,7 @@ VSOUT FrameVS(uint id : SV_VertexID)
     o.uv = uv;
     o.vpos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     bool active = !ScopeHidden()
-        && (FalseColor != 0 || ShowZebra || ShowEbuFlags || FocusPeaking);
+        && (FalseColor != 0 || ZebraMode != 0 || ShowEbuFlags || FocusPeaking || PixelReadout != 0);
     if (!active)
         o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
     return o;
@@ -1200,7 +1222,7 @@ float4 ScopePS(ScopeVSOUT i) : SV_Target
 
 float4 SaveMouseVS(uint id : SV_VertexID) : SV_Position
 {
-    float off = (MMB_CLICK && ShowPixelReadout && !ScopeHidden()) ? 0.0 : 2.0;
+    float off = (MMB_CLICK && PixelReadout != 0 && !ScopeHidden()) ? 0.0 : 2.0;
     return float4(off, off, 0.0, 1.0);
 }
 
@@ -1231,7 +1253,7 @@ ReadoutVSOUT ReadoutVS(uint id : SV_VertexID)
     float2 px = topLeft + corner * size;
     float2 clip = float2(px.x / BUFFER_WIDTH * 2.0 - 1.0, 1.0 - px.y / BUFFER_HEIGHT * 2.0);
     o.vpos = float4(clip, 0.0, 1.0);
-    if (!ShowPixelReadout || ScopeHidden())
+    if (PixelReadout == 0 || ScopeHidden())
         o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
     return o;
 }
@@ -1256,7 +1278,7 @@ float4 ReadoutPS(ReadoutVSOUT i) : SV_Target
     {
         int col = (int)floor(q.x / (cell.x + gap.x));
         int row = (int)floor(q.y / (cell.y + gap.y));
-        if (ReadoutMode == 0)
+        if (PixelReadout == 1)
         {
             if (col >= 0 && col < 3 && row >= 0 && row < 3)
             {
@@ -1274,13 +1296,13 @@ float4 ReadoutPS(ReadoutVSOUT i) : SV_Target
                 }
             }
         }
-        else if (col >= 0 && col < 5 && row == 0)
+        else if (PixelReadout >= 2 && col >= 0 && col < 5 && row == 0)
         {
             float2 dp = q - float2((float)col * (cell.x + gap.x), 0.0);
             if (dp.x < cell.x && dp.y < cell.y)
             {
                 float2 duv = dp / cell;
-                if (ReadoutMode == 1)
+                if (PixelReadout == 2)
                 {
                     float nits = LuminanceNits(raw);
                     int value = clamp((int)floor(nits + 0.5), 0, 99999);
@@ -1340,14 +1362,32 @@ TelemetryVSOUT TelemetryVS(uint id : SV_VertexID)
         float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
     };
     float2 corner = corners[clamp((int)id, 0, 5)];
-    float2 size = float2(63.0, 59.0);
+    float2 size = float2(75.0, 59.0);
     o.uv = corner;
-    float2 px = float2(20.0, 20.0) + corner * size;
+    float2 pos = float2(20.0, (ShowScope != 0 && ScopeCorner == 3) ? 20.0 + ScopeBoxSize().y + 8.0 : 20.0);
+    float2 px = pos + corner * size;
     float2 clip = float2(px.x / BUFFER_WIDTH * 2.0 - 1.0, 1.0 - px.y / BUFFER_HEIGHT * 2.0);
     o.vpos = float4(clip, 0.0, 1.0);
     if (!ShowTelemetry || ScopeHidden())
         o.vpos = float4(1000000.0, 1000000.0, 0.0, 1.0);
     return o;
+}
+
+float Glyph3x5(int g, int x, int y)
+{
+    if (x < 0 || x > 2 || y < 0 || y > 4)
+        return 0.0;
+    uint m = 0u;
+    if (g == 0) { // P
+        m = (y == 0) ? 7u : ((y == 1) ? 5u : ((y == 2) ? 7u : 4u));
+    } else if (g == 1) { // K
+        m = (y == 0) ? 5u : ((y == 1) ? 5u : ((y == 2) ? 6u : 5u));
+    } else if (g == 2) { // A
+        m = (y == 0) ? 2u : ((y == 1) ? 5u : ((y == 2) ? 7u : 5u));
+    } else { // V
+        m = (y == 0) ? 5u : ((y == 1) ? 5u : ((y == 2) ? 5u : ((y == 3) ? 5u : 2u)));
+    }
+    return ((m >> (2 - x)) & 1u) != 0u ? 1.0 : 0.0;
 }
 
 float4 TelemetryPS(TelemetryVSOUT i) : SV_Target
@@ -1357,32 +1397,51 @@ float4 TelemetryPS(TelemetryVSOUT i) : SV_Target
     float2 cell = float2(9.0, 15.0);
     float2 gap = float2(2.0, 2.0);
     float2 pad = float2(5.0, 5.0);
-    float2 q = uv * float2(63.0, 59.0) - pad;
+    float2 q = uv * float2(75.0, 59.0) - pad;
     float3 tel = float3(0.015, 0.015, 0.02);
 
     uint peakFixed = tex2Dfetch(sTelemetry, int2(0, 0)).r;
     uint sumNitsFixed = tex2Dfetch(sTelemetry, int2(1, 0)).r;
     uint sumAplFixed = tex2Dfetch(sTelemetry, int2(2, 0)).r;
-    float maxcll = (float)peakFixed / 16.0;
-    float maxfall = ((float)sumNitsFixed / 4.0) / 36864.0;
+    float peakNits = (float)peakFixed / 16.0;
+    float avgNits = ((float)sumNitsFixed / 4.0) / 36864.0;
     float apl = ((float)sumAplFixed / 4095.0) / 36864.0 * 100.0;
 
     if (q.x >= 0.0 && q.y >= 0.0)
     {
-        int col = (int)floor(q.x / (cell.x + gap.x));
         int row = (int)floor(q.y / (cell.y + gap.y));
-        if (col >= 0 && col < 5 && row >= 0 && row < 3)
+        if (row >= 0 && row < 3)
         {
-            float2 dp = q - float2((float)col * (cell.x + gap.x), (float)row * (cell.y + gap.y));
-            if (dp.x < cell.x && dp.y < cell.y)
+            float3 tint = (row == 0) ? float3(1.0, 0.90, 0.80)
+                        : (row == 1) ? float3(0.95, 0.85, 0.20)
+                                     : float3(0.30, 0.90, 0.45);
+            float ly = q.y - (float)row * (cell.y + gap.y) - 5.0;
+            if (ly >= 0.0 && ly < 5.0)
             {
-                float value = (row == 0) ? maxcll : ((row == 1) ? maxfall : apl);
-                int digit = DigitAt(clamp((int)floor(value + 0.5), 0, 99999), 4 - col);
-                float on = DigitOn(dp / cell, DigitMask(digit));
-                float3 tint = (row == 0) ? float3(1.0, 0.90, 0.80)
-                            : (row == 1) ? float3(0.95, 0.85, 0.20)
-                                         : float3(0.30, 0.90, 0.45);
-                tel = lerp(tel, tint, on);
+                int g0 = (row == 0) ? 0 : ((row == 1) ? 2 : 2);
+                int g1 = (row == 0) ? 1 : ((row == 1) ? 3 : 0);
+                float on = 0.0;
+                if (q.x >= 0.0 && q.x < 3.0)
+                    on = Glyph3x5(g0, (int)floor(q.x), (int)floor(ly));
+                else if (q.x >= 4.0 && q.x < 7.0)
+                    on = Glyph3x5(g1, (int)floor(q.x - 4.0), (int)floor(ly));
+                tel = lerp(tel, tint, on * 0.9);
+            }
+            float2 qd = q - float2(10.0, 0.0);
+            if (qd.x >= 0.0)
+            {
+                int col = (int)floor(qd.x / (cell.x + gap.x));
+                if (col >= 0 && col < 5 && row < 3)
+                {
+                    float2 dp = qd - float2((float)col * (cell.x + gap.x), (float)row * (cell.y + gap.y));
+                    if (dp.x < cell.x && dp.y < cell.y)
+                    {
+                        float value = (row == 0) ? peakNits : ((row == 1) ? avgNits : apl);
+                        int digit = DigitAt(clamp((int)floor(value + 0.5), 0, 99999), 4 - col);
+                        float on = DigitOn(dp / cell, DigitMask(digit));
+                        tel = lerp(tel, tint, on);
+                    }
+                }
             }
         }
     }
@@ -1401,7 +1460,7 @@ technique HC_Scopes <
     enabled = false;
     enabled_in_screenshot = 0;
     ui_label = "HC Scopes";
-    ui_tooltip = "Display-referred RGB wave parade, vectorscope, histogram, and Scharr focus peaking. Place it last; skipped during screenshots.";
+    ui_tooltip = "Display-referred wave parade, vectorscope, histogram, luma waveform, RGB overlay, and Scharr focus peaking. Place it last; skipped during screenshots.";
 >
 {
     pass SaveMouse

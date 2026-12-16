@@ -84,8 +84,8 @@ other effects no longer have those controls.
 - **Put `HC Camera Link` above the other HC effects.**
 - **`Camera Model` carries the whole camera.** Pick a body and it brings its colour, its tone, its sensor figures
   and the glass that body is sold with - one control, not a body combo in one shader and a lens combo in another.
-  Manual leaves everything to the sliders below it, and naming a body in HC Digital Sensor's own combo overrides it
-  for that shader.
+  Manual is the default and its slider defaults reproduce the reference full-frame body; naming a body in
+  HC Digital Sensor's own combo overrides it for that shader.
 - **`Lens Preset` overrides the glass.** *From Camera* is the bundled lens; pick one of the named lenses and that
   glass goes on this body, which is what an interchangeable-lens camera is. Manual gives you the lens sliders.
   The twelve lenses include the fixed ones the bodies are bolted to: `Phone 7.1` for the Pixel (its real 7.1 mm

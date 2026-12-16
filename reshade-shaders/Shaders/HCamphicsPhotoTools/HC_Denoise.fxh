@@ -65,8 +65,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_DENOISE_INCLUDED
-#define HC_DENOISE_INCLUDED
+#ifndef _HC_DENOISE_INCLUDED
+#define _HC_DENOISE_INCLUDED
 
 static const float3 HC_LUMA = float3(0.2126, 0.7152, 0.0722);
 
@@ -183,4 +183,4 @@ float4 DenoiseResolve(DenoiseAccum a, bool clampToRange)
     return result;
 }
 
-#endif // HC_DENOISE_INCLUDED
+#endif // _HC_DENOISE_INCLUDED

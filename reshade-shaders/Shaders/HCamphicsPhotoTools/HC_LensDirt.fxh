@@ -19,8 +19,8 @@
 
 ==============================================================================*/
 
-#ifndef HC_LENS_DIRT_INCLUDED
-#define HC_LENS_DIRT_INCLUDED
+#ifndef _HC_LENS_DIRT_INCLUDED
+#define _HC_LENS_DIRT_INCLUDED
 
 uniform float LensDirtDensity <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;

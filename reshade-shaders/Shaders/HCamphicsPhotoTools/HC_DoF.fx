@@ -189,11 +189,11 @@ uniform float Anamorphic <
     ui_type = "drag"; ui_min = 0.25; ui_max = 4.0; ui_step = 0.01;
     ui_category = "Bokeh";
     ui_label = "Anamorphic Stretch";
-    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off. Ignored with a named HC Camera Link lens; active on its manual row, including Neutral.";
+    ui_tooltip = "Stretches the blur vertically, like an anamorphic lens. 1 is off. Ignored with a named HC Camera Link lens; active on the manual lens row.";
 > = 1.0;
 
 // Anamorphic is a property of the glass, so with a lens selected HC Camera Link publishes it and the slider
-// above is what a Manual lens uses instead. Neutral bundles the manual lens, so a fresh install keeps the slider:
+// above is what a Manual lens uses instead. Manual bundles the manual lens, so a fresh install keeps the slider:
 // this is a follow, not a takeover. Longitudinal CA is owned entirely by HC_ChromaticAberration.
 #define HCLensAnamorphic() ((HCCam_Mode() == HC_CAM_MODE_PRESET) ? HCCam_Anamorphic() : Anamorphic)
 

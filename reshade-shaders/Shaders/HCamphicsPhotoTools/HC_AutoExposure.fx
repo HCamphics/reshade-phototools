@@ -135,26 +135,25 @@ uniform float AeAdaptation <
     ui_category = "Metering";
     ui_label = "Adaptation";
     ui_tooltip = "How fast the exposure follows a change in the scene. Low is slow and smooth, high is nearly instant for judging a still. AE Lock freezes it.";
-> = 0.35;
+> = 0.80;
 
-uniform int AeLock <
-    ui_type = "combo";
-    ui_items = "Off\0On\0";
+uniform bool AeLock <
     ui_category = "Metering";
+    ui_type = "checkbox";
     ui_label = "AE Lock";
     ui_tooltip = "Freezes the exposure, so panning past a bright window no longer changes the frame.";
-> = 0;
+> = false;
 
-uniform int AeFollowBody <
-    ui_type = "checkbox";
+uniform bool AeFollowBody <
     ui_category = "Metering";
+    ui_type = "checkbox";
     ui_label = "Follow Sensor";
-    ui_tooltip = "Meters the way the camera body chosen in HC Digital Sensor meters. Falls back to Meter Preset when that effect is off or set to Manual.";
-> = 1;
+    ui_tooltip = "Meters the way the camera body published by HC Digital Sensor meters. Falls back to Meter Preset when that effect is off or set to Manual.";
+> = true;
 
 uniform int AePreset <
     ui_type = "combo";
-    ui_items = "Manual\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
+    ui_items = "Manual\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Metering - Advanced";
     ui_category_closed = true;
     ui_label = "Meter Preset";
@@ -175,7 +174,7 @@ uniform float AeHighPercent <
     ui_category_closed = true;
     ui_label = "High Trim";
     ui_tooltip = "Upper cutoff as a percentile: pixels above it are ignored, so a sun cannot drag the frame down. Lower it to ignore more of the top.";
-> = 97.5;
+> = 94.0;
 
 uniform float AeEVLimit <
     ui_type = "drag"; ui_min = 0.0; ui_max = 8.0; ui_step = 0.1;
@@ -258,7 +257,7 @@ uniform int AeShowMeter <
     which is a cinema iris.
 ==============================================================================*/
 
-#define AE_PRESET_COUNT 14
+#define AE_PRESET_COUNT 13
 
 // ISO 2720: EV100 = log2(L * 100 / K). Going from a camera's K 12.5 to a meter's K 14 makes the meter read a lower
 // EV for the same scene, and a lower EV means more exposure: log2(14/12.5) = +0.163 stops *brighter*. Both the table
@@ -267,7 +266,6 @@ uniform int AeShowMeter <
 
 static const float4 AE_PRESET_A[AE_PRESET_COUNT] =
 {
-    float4(1.0, 12.0, 94.0, 0.35),   // Neutral      center weighted, the pack's own default
     float4(0.0, 10.0, 90.0, 1.25),   // ARRI         average, slow and damped: a cinema iris
     float4(1.0, 15.0, 94.0, 0.45),   // Canon C300   evaluative center, camera K
     float4(3.0, 75.0, 98.0, 0.35),   // Sony Venice  highlight-weighted: protect the window
@@ -285,7 +283,6 @@ static const float4 AE_PRESET_A[AE_PRESET_COUNT] =
 
 static const float4 AE_PRESET_B[AE_PRESET_COUNT] =
 {
-    float4(0.33, 3.0,  0.0,               0.0),   // Neutral
     float4(1.25, 2.0,  AE_K_METER_OFFSET, 0.0),   // ARRI: cinema meter K
     float4(0.33, 3.0,  0.0,               0.0),   // Canon C300: camera K
     float4(0.30, 3.0,  AE_K_METER_OFFSET, 0.0),   // Sony Venice: cinema meter K
@@ -351,7 +348,7 @@ AeParams ResolveAe()
     if (AeFollowBody)
     {
         // The sensor publishes its body row (-1 for no body), and the table below is one row per body, so the two
-        // are the same number. Its -1 is exact, so do not round: ftoi truncates (int)(-1.0 + 0.5) to 0 = Neutral.
+        // are the same number. Its -1 is exact, so do not round: ftoi truncates (int)(-1.0 + 0.5) to 0 (ARRI).
         int body = (int)HC_SensorBodyIndex();
         i = (body < 0) ? -1 : min(body, AE_PRESET_COUNT - 1);
     }

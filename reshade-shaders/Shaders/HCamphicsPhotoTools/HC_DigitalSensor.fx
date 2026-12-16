@@ -64,15 +64,15 @@
 // Item 1, right after Manual: it is the control a user reaches for most. The bodies follow it, so their item is two
 // more than their row.
 #define HC_BODY_FROM_LINK   1
-// Body row for a combo item: 0 is Manual (no body), 1 is the link, 2..15 are rows 0..13.
+// Body row for a combo item: 0 is Manual (no body), 1 is the link, 2..14 are rows 0..12.
 #define HC_BODY_ROW_FROM_ITEM(i) ((i) - 2)
 
 uniform int CameraPreset <
     ui_type = "combo";
-    ui_items = "Manual\0From Camera Link\0Neutral\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
+    ui_items = "Manual\0From Camera Link\0ARRI\0Canon C300\0Sony Venice\0Panasonic\0RED\0BMD 12K\0Hasselblad\0Fuji X-H2S\0Sigma Foveon\0Bolex D16\0Sony VX1000\0Google Pixel 9\0Sony FX3\0";
     ui_category = "Camera";
     ui_label = "Camera Preset";
-    ui_tooltip = "From Camera Link follows HC Camera Link, or Neutral if it is off; another body overrides it, and Manual uses the sliders. A body replaces Contrast, Toe, Shoulder and Saturation with its own look.";
+    ui_tooltip = "From Camera Link follows HC Camera Link, or uses the manual sliders when the link is off or Manual; another body overrides it. A body replaces Contrast, Toe, Shoulder and Saturation with its own look.";
 > = HC_BODY_FROM_LINK;
 
 uniform float Exposure <
@@ -123,7 +123,7 @@ uniform float Toe <
     ui_category = "Color";
     ui_label = "Toe";
     ui_tooltip = "Lifts the shadows while leaving black and white fixed. 0 is a clean black.";
-> = 0.0;
+> = 0.08;
 
 uniform float Shoulder <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
@@ -166,14 +166,14 @@ uniform float PhotoResponse <
     ui_category = "Sensor";
     ui_label = "Photo-Response";
     ui_tooltip = "Uneven per-pixel sensitivity, in percent; real sensors sit near 0.5 to 1. A camera preset carries its own figure, so this is the Manual body's. The pattern is fixed, not moving noise.";
-> = 0.0;
+> = 0.30;
 
 uniform float ColumnFpn <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Sensor";
     ui_label = "Column FPN";
     ui_tooltip = "Vertical streaks from the column readout, usually very faint. A camera preset carries its own; this is the Manual body's. 0 clears them.";
-> = 0.2;
+> = 0.01;
 
 uniform bool SpatialCfa <
     ui_category = "Sensor";
@@ -199,21 +199,21 @@ uniform float ReadNoise <
     ui_category = "Noise";
     ui_label = "Read Noise";
     ui_tooltip = "Base noise the sensor adds in the shadows, in electrons. Around 2 is a modern sensor, 8 an old one.";
-> = 2.5;
+> = 2.0;
 
 uniform float FullWell <
     ui_type = "drag"; ui_min = 2.0; ui_max = 200.0; ui_step = 0.5;
     ui_category = "Noise";
     ui_label = "Full Well";
     ui_tooltip = "How many electrons one pixel holds, in thousands. Higher is cleaner and clips more softly.";
-> = 40.0;
+> = 45.0;
 
 uniform float ChromaNoise <
     ui_type = "drag"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Chroma Noise";
     ui_tooltip = "How much noisier red and blue are than green. They catch a third of green's light and are brightened to match, so a raw file carries twice the color noise; 1 is a smoothed JPEG.";
-> = 1.80;
+> = 1.00;
 
 // Frames averaged by a multi-frame mode. Noise falls as the square root of the count, and averaging N draws of a
 // static scene is one multiplication rather than N draws. 1 is a single exposure.
@@ -228,8 +228,8 @@ uniform float Demosaic <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Demosaic Blotch";
-    ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel; 0.35 is what an ISO 400 frame shows, 0.7 is a 3200-and-up frame.";
-> = 0.35;
+    ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel; 0.35 is a soft ISO 400 blotch, 1 is the reference body's two-pixel quantum.";
+> = 1.00;
 
 uniform float Banding <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -264,14 +264,14 @@ uniform float BlackLevel <
     ui_category = "Noise";
     ui_label = "Black Pedestal";
     ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. A camera preset carries its own; this is the Manual body's. Inert at the camera's base ISO.";
-> = 0.35;
+> = 0.18;
 
 uniform float AmpGlow <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Amp Glow";
     ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. A camera preset carries its own; this is the Manual body's. Grows with the ISO, like every other thermal term.";
-> = 0.2;
+> = 0.0;
 
 uniform float CcdSmear <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -511,8 +511,8 @@ float2 ValueGauss2(int2 p, float block, uint seed)
 // CameraPreset 0 is Manual (-1, the sliders); 1 follows the link; 2.. map to rows 0..HC_CAM_PROFILE_COUNT-1.
 int ProfileIndex()
 {
-    // -1 for the link's Manual, 0..13 for a body, 0 (Neutral) with no link. floor, not a bare cast: HLSL truncates
-    // toward zero, so (int)(-1.0 + 0.5) is 0 - Neutral - and the Manual sliders would never be read.
+    // -1 for the link's Manual, 0..12 for a body. floor, not a bare cast: HLSL truncates toward zero, so
+    // (int)(-1.0 + 0.5) is 0 and the Manual sliders would never be read.
     const int fromLink = min((int)floor(HCCam_BodyIndex() + 0.5), HC_CAM_PROFILE_COUNT - 1);
 
     // Manual means no body: no matrix, no sensor curve, the Color controls alone.
@@ -523,7 +523,7 @@ int ProfileIndex()
     // so a suite that never touches this combo still has one control owning the whole camera - and an explicit choice
     // on this shader wins, which is the only reading that makes the other thirteen items do anything at all.
     //
-    // From Camera Link with no link resolves to Neutral (HC_CAM_DEF_BODY), not to the last body in the table.
+    // From Camera Link with no link resolves to Manual (HC_CAM_DEF_BODY is -1).
     if (CameraPreset == HC_BODY_FROM_LINK)
         return fromLink;
 
@@ -598,8 +598,8 @@ SensorBody GetSensorBody()
     // the debug view has to drop both together or it would show a clip in a space the picture is not in.
     b.matMix  = (DebugView == 3) ? 0.0 : MatrixStrength;
 
-    float isoBase   = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].x : 100.0;
-    float switchIso = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].y : 0.0;
+    float isoBase   = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].x : 400.0;
+    float switchIso = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].y : 3200.0;
     float readE     = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].z : ReadNoise;
     float fullE     = (b.profile >= 0) ? HC_CAM_SENSOR[b.profile].w : FullWell * 1000.0;
 
@@ -697,32 +697,45 @@ SensorBody GetSensorBody()
     // The colour matrix pair. At calibration 0 these are the generated tables, exact inverses. Off zero the forward
     // matrix is blended toward Adobe's measured response and the inverse is recomputed from the *blended* matrix,
     // the only way the pair stays a pair - and it sits behind a uniform branch, so the default never pays for it.
-    const int mp3 = max(b.profile, 0) * 3;
-
-    b.fwd0 = HC_CAM_MAT[mp3 + 0];
-    b.fwd1 = HC_CAM_MAT[mp3 + 1];
-    b.fwd2 = HC_CAM_MAT[mp3 + 2];
-
-    if (MatrixCalibration > 0.0)
+    // Manual has no body, so it uses identity for both directions.
+    if (b.profile >= 0)
     {
-        b.fwd0 = lerp(b.fwd0, HC_CAM_MAT_CAL[mp3 + 0], MatrixCalibration);
-        b.fwd1 = lerp(b.fwd1, HC_CAM_MAT_CAL[mp3 + 1], MatrixCalibration);
-        b.fwd2 = lerp(b.fwd2, HC_CAM_MAT_CAL[mp3 + 2], MatrixCalibration);
+        const int mp3 = b.profile * 3;
 
-        float3 c0  = float3(b.fwd0.x, b.fwd1.x, b.fwd2.x);
-        float3 c1  = float3(b.fwd0.y, b.fwd1.y, b.fwd2.y);
-        float3 c2  = float3(b.fwd0.z, b.fwd1.z, b.fwd2.z);
-        float  det = dot(c0, cross(c1, c2));
+        b.fwd0 = HC_CAM_MAT[mp3 + 0];
+        b.fwd1 = HC_CAM_MAT[mp3 + 1];
+        b.fwd2 = HC_CAM_MAT[mp3 + 2];
 
-        b.inv0 = cross(c1, c2) / det;
-        b.inv1 = cross(c2, c0) / det;
-        b.inv2 = cross(c0, c1) / det;
+        if (MatrixCalibration > 0.0)
+        {
+            b.fwd0 = lerp(b.fwd0, HC_CAM_MAT_CAL[mp3 + 0], MatrixCalibration);
+            b.fwd1 = lerp(b.fwd1, HC_CAM_MAT_CAL[mp3 + 1], MatrixCalibration);
+            b.fwd2 = lerp(b.fwd2, HC_CAM_MAT_CAL[mp3 + 2], MatrixCalibration);
+
+            float3 c0  = float3(b.fwd0.x, b.fwd1.x, b.fwd2.x);
+            float3 c1  = float3(b.fwd0.y, b.fwd1.y, b.fwd2.y);
+            float3 c2  = float3(b.fwd0.z, b.fwd1.z, b.fwd2.z);
+            float  det = dot(c0, cross(c1, c2));
+
+            b.inv0 = cross(c1, c2) / det;
+            b.inv1 = cross(c2, c0) / det;
+            b.inv2 = cross(c0, c1) / det;
+        }
+        else
+        {
+            b.inv0 = HC_CAM_MAT_INV[mp3 + 0];
+            b.inv1 = HC_CAM_MAT_INV[mp3 + 1];
+            b.inv2 = HC_CAM_MAT_INV[mp3 + 2];
+        }
     }
     else
     {
-        b.inv0 = HC_CAM_MAT_INV[mp3 + 0];
-        b.inv1 = HC_CAM_MAT_INV[mp3 + 1];
-        b.inv2 = HC_CAM_MAT_INV[mp3 + 2];
+        b.fwd0 = float3(1.0, 0.0, 0.0);
+        b.fwd1 = float3(0.0, 1.0, 0.0);
+        b.fwd2 = float3(0.0, 0.0, 1.0);
+        b.inv0 = b.fwd0;
+        b.inv1 = b.fwd1;
+        b.inv2 = b.fwd2;
     }
 
     return b;
