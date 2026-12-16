@@ -115,17 +115,10 @@ float PupilRnAnalytic(float2 d, ApertureState ap)
     return radius / max(edge, 1e-4);
 }
 
-// The dust multiplier on its own. The bloom's veiling wing needs dirt separately from the mask, because the
-// light the dust blocks comes back as glare rather than disappearing.
-float PupilDirt(float2 d)
-{
-    return HCCam_Linked() ? HCCam_PupilFetch(d).y : 1.0;
-}
-
-// The pupil as a bare geometric mask, with the dust handed back separately. The bloom's veiling
-// wing has to know how much of the pupil the dirt blocks, and the attenuated mask cannot answer
-// that: a fully opaque speck and the outside of the pupil both read zero. PupilShape below is this
-// with the dust applied, so the maths stays in one place.
+// The pupil as a bare geometric mask, with the dust handed back separately. The shared pupil field
+// already stores dirt; callers that attenuate the mask (and the bloom's debug view) multiply it in,
+// because a fully opaque speck and the outside of the pupil both read zero in the attenuated mask.
+// PupilShape below is this with the dust applied, so the maths stays in one place.
 float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap,
                     out float dirtOut, bool coarse = false)
 {

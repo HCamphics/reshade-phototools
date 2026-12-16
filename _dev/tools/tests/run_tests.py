@@ -1019,14 +1019,12 @@ def test_psf_balance():
                 bad.append('%g/%g->%d %.2g' % (rotation, scale, idx, err))
     check('kernel peak stays at FFT_SIZE/2 under rotation and scale', not bad, str(bad))
     check('pupil is shifted to the FFT origin for bilinear spectrum sampling',
-          'pShift' in text and 'stPupil, pShift' in text
-          and 'stBakeA, p' in text)
+          'pShift' in text and 'stBakeA, p' in text and 'stPupil' not in text)
     check('quadrant spectrum tile only reads the surviving blue spectrum',
           'float m = length(b.xy);' in text
           and 'length(a.xy) + length(a.zw) + length(b.xy);' not in text)
     check('compute entry points carry shader attributes',
-          '[shader("compute")]\nvoid BakeWingCS' in text
-          and '[shader("compute")]\nvoid ImageFFTXCS' in text)
+          '[shader("compute")]\nvoid ImageFFTXCS' in text)
     check('image FFT prefilter samples four quarter-cell taps',
           'float2 cell = RCP_FFT_SIZE / ContentSize();' in text
           and 'float2 quarter = cell * 0.25;' in text
@@ -1140,70 +1138,25 @@ def test_psf_balance():
           bool(re.search(r'#if\s+BAKE_DISP_STEPS\s*<\s*3', text)))
 
 
-# ---------------------------------------------------------------- 9a. dust scatter wing
+# ---------------------------------------------------------------- 9a. dust handling
 
 def test_dust_wing():
-    print('[9a] dust scatter wing')
+    print('[9a] FFT bloom dust handling')
     text = COMMON.read_text(encoding='utf-8')
-
     code = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     code = re.sub(r'//[^\n]*', '', code)
 
-    # An opaque speck and the outside of the pupil both appear as zero in mask * dirt, so the dust
-    # figure cannot be recovered by dividing. The bake publishes the geometric mask instead.
-    check('the bake stores the geometric mask beside the dust',
-          bool(re.search(r'tex2Dstore\(stPupil, pShift, float4\(geom, dirt, 0\.0, 0\.0\)\)', code)),
-          'channels x/y must hold the geometric mask and the dust separately, not mask * dirt')
-
-    body = re.search(r'void DustSumCS\(.*?\n\}', code, re.S)
-    check('DustSumCS reads the mask instead of dividing it back out',
-          body is not None and 'pup.x' in body.group(0) and 'pup.y' in body.group(0) and 'md /' not in body.group(0),
-          'the division is undefined exactly where the dust is opaque')
-
-    # One reduction, two callers: a second copy of the tree is how two statistics drift apart.
-    check('both bake statistics share one reduction',
-          code.count('groupshared float4 g_bake_stats') == 1
-          and code.count('BakeStatsSum(') == 3,
-          'expected one helper and two calls')
-
-    # The wing is a share of the mean of the finished PSF, so that mean has to be measured after
-    # BakePSF and spent before the kernel is transformed.
-    order = [code.find(tok) for tok in ('pass BakePSF', 'pass WingSum', 'pass BakeWing', 'pass BakeCommit')]
-    check('WingSum and BakeWing sit between the bake and the commit',
-          -1 not in order and order == sorted(order), str(order))
-
-    for pass_name in ('WingSumCS', 'BakeWingCS'):
-        pbody = re.search(r'void %s\(.*?\n\}' % pass_name, code, re.S)
-        check('%s runs on a bake only' % pass_name,
-              pbody is not None and 'BakeNeeded()' in pbody.group(0),
-              'without the gate the wing is added again every frame')
-
-    # The wing is a diffraction lobe with an exact normalisation: half the blocked light (Q_ext = 2), spread over
-    # sigma = 0.53 r1 where r1 is the lobe's first zero in frame units. Two research passes agree on the 37-49 %
-    # inside the frame; a tuned constant cannot express that and drifted with the aperture.
-    check('the dust wing is a Fraunhofer lobe',
-          '1.22 * 0.00055 / (max(DustSize' in code and 'HCCam_FocalMm() * theta1 / HCCam_GateW()' in code,
-          'the halo scale has to come from lambda/D and the gate, not a power law')
-    check('the wing carries half the blocked light',
-          '0.5 * blocked * meanPsf / (6.2831853 * sigma * sigma)' in code,
-          'Q_ext = 2 puts half the extinguished flux into the forward lobe')
-    check('the wing follows the dust size',
-          'HashStep(s, DustSize / 100.0)' in code,
-          'the bake has to refresh when the particle size changes')
-
-    psfbody = re.search(r'void BakePSFCS\(.*?\n\}', code, re.S)
-    check('BakePSFCS no longer adds the wing itself',
-          psfbody is not None and 'LensDirtScatter' not in psfbody.group(0))
-
-    # The bake maths changed, so a kernel cached by the previous version must not be reused.
-    check('the bake signature was bumped for this change',
+    # The procedural aperture already gets dust from the shared Camera Link pupil field. The old separate
+    # FFT dust-scatter wing and its 1x1 reduction textures are gone, along with its two controls.
+    for token in ('DustSum', 'WingSum', 'BakeWing', 'LensDirtScatter', 'DustSize',
+                  'TexDustMean', 'stDustMean', 'TexPupil', 'stPupil', 'sPupil'):
+        check('FFT bloom dust wing removed: %s' % token, token not in code)
+    check('aperture mask still folds shared Camera Link dust into the pupil',
+          'max(maskGeom * dirt, 0.0)' in code and 'HCCam_FieldSignature()' in code)
+    check('pupil debug view reads the shared aperture field directly',
+          'PupilMaskCore(k - 0.5' in code)
+    check('the bake signature was bumped for the dust-wing removal',
           bool(re.search(r'BAKE_SIGNATURE_VERSION 3\.[0-9]', code)))
-
-    # The measurement the constant came from has to be re-runnable.
-    model = REPO / '_dev' / 'tools' / 'bake_model.py'
-    check('the wing measurement ships with the pack',
-          model.exists() and 'WING_RATIO' in model.read_text(encoding='utf-8'),
-          'bake_model.py names the reference mean the level was tuned against')
 
 
 # ---------------------------------------------------------------- 9. SDR-reachable thresholds
@@ -2434,8 +2387,6 @@ def test_baseline():
         ('HC_DigitalSensor.fx', 'ISO'): '400',
         ('HC_FFTBloom_Common.fxh', 'Threshold'): '0.85',     # -1 blooms everything, which is not a clean lens
         ('HC_FFTBloom_Common.fxh', 'VeilingGlare'): '0.012', # modern multicoated: Imatest VG19 charts 0.39-0.45 %
-        ('HC_FFTBloom_Common.fxh', 'LensDirtScatter'): '0.0',
-        ('HC_FFTBloom_Common.fxh', 'DustSize'): '30.0',
         ('HC_DigitalSensor.fx', 'ChromaNoise'): '1.80',      # R/B white-balance gain, plus the matrix
         ('HC_DigitalSensor.fx', 'OpticalLowPass'): '-0.35',   # a 24 MP split is 0.5-0.7 px = 29-57 % at Nyquist
         ('HC_DigitalSensor.fx', 'Demosaic'): '0.35',

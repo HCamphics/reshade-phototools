@@ -194,7 +194,7 @@ uniform float LensDirtStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Amount";
-    ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks. Raise Dust Scatter to turn the blocked light into glare.";
+    ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks.";
 > = 0.10;
 
 uniform float LensDirtGain <

@@ -56,9 +56,9 @@ sensor's shader header; nothing about a body is typed into a shader by hand. Tha
 run on it are on the **`dev` branch**, so this branch is only what you install. It records which figures are measured,
 which are derived from published data and which are class priors.
 
-Two controls are worth knowing about because they are off until you ask: `Dust Scatter` in the bloom turns the
-light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dust is), and `Stack Frames` in
-the sensor averages exposures the way a phone's night mode does.
+One control is worth knowing about because it is off until you ask: `Stack Frames` in the sensor averages
+exposures the way a phone's night mode does. Lens dirt still lives in the shared Camera Link pupil field,
+so the same specks shape the bloom's PSF, the depth of field's bokeh and the flare's ghosts.
 
 The sensor also renders at its own resolution rather than the frame's. Each body carries its photosite count, so
 1080p behind a VX1000 holds 854 x 480 of detail rebuilt to the frame - coarse grain and edge halos one photosite
