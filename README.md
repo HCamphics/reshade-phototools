@@ -50,9 +50,9 @@ kindest of regards to them.
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
-| `HC_Mastering.fx` | white balance, exposure, tone, color (including a Color Mixer with eight hue swatches) and dither, baked to a table | compute shaders |
+| `HC_Mastering.fx` | white balance, exposure, tone, color | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
-| `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
+| `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram and more | compute shaders |
 
 Everything is driven by `HC_CameraLink.fx`.
 
