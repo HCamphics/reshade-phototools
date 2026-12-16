@@ -194,7 +194,7 @@ uniform float LensDirtStrength <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Lens Dirt";
     ui_label = "Amount";
-    ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks. Raise Dust Scatter to turn the blocked light into glare.";
+    ui_tooltip = "How much dirt dims the pupil. Full strength is a filthy lens at 5 percent blocked; 0.1 is clean glass with visible specks.";
 > = 0.10;
 
 uniform float LensDirtGain <
@@ -228,7 +228,7 @@ uniform float LensDirtTiling <
 
 uniform int RecommendedOrder <
     ui_type = "list";
-    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Auto Exposure\0 11  HC Digital Sensor\0 12  HC Mastering\0 13  HC Scopes  (monitoring)\0";
+    ui_items = " 1  HC Camera Link\0 2  HC Lens Filters\0 3  HC Depth of Field\0 4  HC Chromatic Aberration\0 5  HC Lens Vignette\0 6  HC Lens Coating\0 7  HC FFT Bloom  (one mode only)\0 8  HC Lens Flare\0 9  HC Lens Distortion\0 10  HC Motion  (motion vectors for the shutter)\0 11  HC Shutter  (temporal exposure)\0 12  HC Auto Exposure\0 13  HC Digital Sensor\0 14  HC Mastering\0 15  HC Scopes  (monitoring)\0";
     ui_category = "Ordering";
     ui_category_closed = true;
     ui_label = "Recommended Order";
@@ -324,10 +324,10 @@ static const int HC_BODY_LENS[HC_CAM_PROFILE_COUNT] =
     3,    // Sony Venice  Noct 58/1.2: fast prime, heavy wide-open character
     4,    // Panasonic    Planar 50/1.4: the double-Gauss the L-mount primes descend from
     11,   // RED          Cine 32/1.9
-    7,    // BMD 12K      Triplet 40/3.5: a cheap body on old glass, which is the pairing it is known for
+    11,   // BMD 12K      Cine 32/1.9: a cinema body on a cine prime
     4,    // Hasselblad   Planar 50/1.4: Hasselblad *is* Zeiss Planar
-    6,    // Fuji X-H2S   RF 85/1.2: modern multicoat
-    7,    // Sigma Foveon Triplet 40/3.5: uncoated character for the look, a pairing rather than a fact
+    4,    // Fuji X-H2S   Planar 50/1.4: the standard double-Gauss on a modern body
+    4,    // Sigma Foveon Planar 50/1.4: a neutral standard prime; the Foveon look is not tied to an old lens
     7,    // Bolex D16    Triplet 40/3.5: the D16 is C-mount standard (PL and EF are separate mounts), so its
           //              glass is C-mount-era 16 mm, which is exactly the Cooke-Triplet era
     10,   // Sony VX1000  Camcorder 5.9/1.6: the zoom it is bolted to, not a full-frame wide

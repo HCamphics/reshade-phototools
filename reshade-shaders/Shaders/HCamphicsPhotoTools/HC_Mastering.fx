@@ -33,10 +33,9 @@
         rather than a replacement for that transform.
       - An HDR10 or HLG buffer is Rec.2020, while the working spaces, the white balance and the 709 luma
         weights are sRGB maths, so the grade crosses the primaries at its edges and works in sRGB.
-      - Gamut compression tests the sRGB cube, which is narrower than an HDR10 display, so "Compress" pulls
-        legal wide-gamut color in.
-      - ICtCp treats 1.0 as 10,000 nits, so its axes are a pseudo-space rather than BT.2100's: 18% gray lands
-        at I = 0.82 instead of about 0.35 on an HDR10 frame.
+      - Gamut compression eases Oklab chroma toward the display's own edge - the sRGB cube on SDR and scRGB,
+        Rec.2020 on HDR10 and HLG - holding hue and lightness; it is not ACES RGC's ratio compression.
+      - ICtCp is absolute BT.2100 PQ in 100-nit units, so SDR white is I = 0.508 and 18% gray is I = 0.348.
       - Show Clipping flags the ends of the buffer's own range: on HDR10 that is 10,000 nits, not the display's.
 
     Order inside the chain follows Adobe's own documentation, which states that Exposure, Highlights, Shadows
@@ -51,6 +50,7 @@
 #include "ReShade.fxh"
 #include "ReShadeUI.fxh"
 #include "HC_Color.fxh"
+#include "HC_ColorMixer.fxh"
 
 /*==============================================================================
     The lookup table
@@ -74,15 +74,18 @@
 // Where the rolloff starts. Below this the curve is the identity; above it eases into a shoulder.
 #define HC_ROLLOFF_KNEE 0.75
 
+// Tint's full scale is +/-0.021 duv in CIE 1960 UCS, the green/magenta axis perpendicular to the Planckian locus.
+#define HC_DUV_SPAN 0.021
+
 /*------------------------------------------------------------------------------
     The LUT domain
 
     An 8-bit SDR buffer is already perceptually distributed, so the table is indexed by the encoded value
     directly rather than by linear light. An HDR buffer is not: it puts half its range above 0.5 and almost
     nothing in the shadows, so indexing it directly would spend the grid where a frame never goes and crush the
-    darks. HDR therefore gets a log2 shaper over -12..+8 EV, and the same shaper runs in the apply pass - a bake
-    and an apply pass that disagree about the domain is a grade that is subtly wrong everywhere with no artifact
-    to point at.
+    darks. HDR therefore gets a log2 shaper over -12.473931..+7.526069 EV, placing 18% gray at the 0.5 grid
+    midpoint, and the same shaper runs in the apply pass - a bake and an apply pass that disagree about the
+    domain is a grade that is subtly wrong everywhere with no artifact to point at.
 ------------------------------------------------------------------------------*/
 
 #if BUFFER_COLOR_SPACE >= 2
@@ -91,8 +94,8 @@
     #define HC_DOMAIN_LOG 0
 #endif
 
-#define HC_DOMAIN_EV_MIN (-12.0)
-#define HC_DOMAIN_EV_MAX (  8.0)
+#define HC_DOMAIN_EV_MIN (-12.473931)
+#define HC_DOMAIN_EV_MAX (  7.526069)
 
 // A real 3D texture, not a flattened 2D atlas: the cell index *is* the texel address, so there is no
 // slice arithmetic to get wrong and no way for a filtered tap to read across a slice boundary.
@@ -106,6 +109,10 @@ storage3D stGradeLut   { Texture = TexGradeLut; };
 texture TexGradeSig  { Width = 1; Height = 1; Format = RGBA32F; };
 sampler sGradeSig    { Texture = TexGradeSig; };
 storage2D stGradeSig { Texture = TexGradeSig; };
+
+// Color Mixer targets published for HC Scopes' vectorscope overlay.
+storage2D stHC_ColorMixerState { Texture = HC_ColorMixerState; };
+storage2D stHC_ColorMixerStamp { Texture = HC_ColorMixerStamp; };
 
 uniform int GradeFrame < source = "framecount"; >;
 
@@ -216,6 +223,70 @@ uniform float HueShift <
     ui_tooltip = "Artistic. Rotates every color at once. Grays do not change.";
 > = 0.0;
 
+uniform float3 HueReds <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Reds";
+    ui_tooltip = "Target color for the red range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.75, 0.25, 0.25);
+
+uniform float3 HueOranges <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Oranges";
+    ui_tooltip = "Target color for the orange range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.75, 0.50, 0.25);
+
+uniform float3 HueYellows <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Yellows";
+    ui_tooltip = "Target color for the yellow range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.75, 0.75, 0.25);
+
+uniform float3 HueGreens <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Greens";
+    ui_tooltip = "Target color for the green range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.25, 0.75, 0.25);
+
+uniform float3 HueAquas <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Aquas";
+    ui_tooltip = "Target color for the aqua range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.25, 0.75, 0.75);
+
+uniform float3 HueBlues <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Blues";
+    ui_tooltip = "Target color for the blue range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.25, 0.25, 0.75);
+
+uniform float3 HuePurples <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Purples";
+    ui_tooltip = "Target color for the purple range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.50, 0.25, 0.75);
+
+uniform float3 HueMagentas <
+    ui_type = "color";
+    ui_category = "Color Mixer";
+    ui_category_closed = true;
+    ui_label = "Magentas";
+    ui_tooltip = "Target color for the magenta range: its hue moves the range, saturation scales it and lightness shifts it. Keep swatches in hue order.";
+> = float3(0.75, 0.25, 0.75);
+
 uniform int WorkingSpace <
     ui_type = "combo";
     ui_items = "Oklab\0CIELAB\0ICtCp\0IPT\0";
@@ -261,11 +332,11 @@ uniform int Dither <
 
 uniform int ToneStage <
     ui_type = "combo";
-    ui_items = "None\0AgX\0";
+    ui_items = "None\0AgX\0OpenDRT\0";
     ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Tone Stage";
-    ui_tooltip = "AgX display transform applied after the grade. It cannot undo the game's own tone map.";
+    ui_tooltip = "Display transform after the grade: AgX or an approximate hue-preserving OpenDRT shoulder. Neither can undo the game's tone map.";
 > = 0;
 
 uniform int ShowBake <
@@ -274,7 +345,7 @@ uniform int ShowBake <
     ui_category = "Grade - Advanced";
     ui_category_closed = true;
     ui_label = "Show Bake";
-    ui_tooltip = "Draws the middle slice of the baked grade table across the frame, for judging a look without a scene.";
+    ui_tooltip = "Draws the middle-gray slice of the baked grade table across the frame, for judging a look without a scene.";
 > = 0;
 
 uniform float CompareWipe <
@@ -296,13 +367,15 @@ uniform int ShowClipping <
 
 // This effect draws no link banner and has no Debug control, so the opt-out: HC_Debug.fxh then declares nothing and
 // HC_Camera.fxh does not instantiate the 3.7 MB warning texture. Included last, where the pack puts it.
+#ifndef HC_NO_LINK_WARNING
 #define HC_NO_LINK_WARNING
+#endif
 #include "HC_Debug.fxh"
 
 /*==============================================================================
     Signature
 
-    Four chains, not one. A single float compared at 1e-5 is roughly 100,000 buckets for eighteen controls,
+    Four chains, not one. A single float compared at 1e-5 is roughly 100,000 buckets for twenty-six controls,
     which is close enough to a birthday problem that two sliders moving at once can land on the same value -
     and that failure is silent, because the table simply keeps the old grade. Four independent hashes cost
     three extra frac() calls and make the collision astronomically unlikely.
@@ -342,6 +415,14 @@ float4 GradeSignature()
         OP(BleachBypass,       BleachBypass,              BleachBypass == 0.0) \
         OP(WorkingSpace,       WorkingSpace / 4.0,        true) \
         OP(GamutCompress,      GamutCompress,             GamutCompress == 0) \
+        OP(HueReds, dot(HueReds, float3(0.7331, 0.3771, 0.9173)), all(abs(HueReds - float3(0.75, 0.25, 0.25)) < 1e-4)) \
+        OP(HueOranges, dot(HueOranges, float3(0.7331, 0.3771, 0.9173)), all(abs(HueOranges - float3(0.75, 0.50, 0.25)) < 1e-4)) \
+        OP(HueYellows, dot(HueYellows, float3(0.7331, 0.3771, 0.9173)), all(abs(HueYellows - float3(0.75, 0.75, 0.25)) < 1e-4)) \
+        OP(HueGreens, dot(HueGreens, float3(0.7331, 0.3771, 0.9173)), all(abs(HueGreens - float3(0.25, 0.75, 0.25)) < 1e-4)) \
+        OP(HueAquas, dot(HueAquas, float3(0.7331, 0.3771, 0.9173)), all(abs(HueAquas - float3(0.25, 0.75, 0.75)) < 1e-4)) \
+        OP(HueBlues, dot(HueBlues, float3(0.7331, 0.3771, 0.9173)), all(abs(HueBlues - float3(0.25, 0.25, 0.75)) < 1e-4)) \
+        OP(HuePurples, dot(HuePurples, float3(0.7331, 0.3771, 0.9173)), all(abs(HuePurples - float3(0.50, 0.25, 0.75)) < 1e-4)) \
+        OP(HueMagentas, dot(HueMagentas, float3(0.7331, 0.3771, 0.9173)), all(abs(HueMagentas - float3(0.75, 0.25, 0.75)) < 1e-4)) \
         OP(ToneStage,          ToneStage,                 ToneStage == 0)
 
     #define HC_SIG_STEP(name, hash, inert) s = GradeHashStep(s, hash);
@@ -400,6 +481,19 @@ float2 GradePlanckianXY(float kelvin)
     return float2(x, y);
 }
 
+// CIE 1960 UCS (u, v), the space duv is measured in. The pair is the exact inverse of the 1931 xy conversion.
+float2 GradeXyToUv(float2 xy)
+{
+    float d = max(-2.0 * xy.x + 12.0 * xy.y + 3.0, 1e-6);
+    return float2(4.0 * xy.x / d, 6.0 * xy.y / d);
+}
+
+float2 GradeUvToXy(float2 uv)
+{
+    float d = max(2.0 * uv.x - 8.0 * uv.y + 4.0, 1e-6);
+    return float2(3.0 * uv.x / d, 2.0 * uv.y / d);
+}
+
 float3 GradeWhiteGain(float warmth, float tint)
 {
     // Mired-linear, because kelvin is not: 2500 -> 3000 K moves the white point far more than 11000 -> 11500 K,
@@ -415,6 +509,21 @@ float3 GradeWhiteGain(float warmth, float tint)
     float2 xy  = GradePlanckianXY(kelvin);
     float2 ref = GradePlanckianXY(6500.0);
 
+    // Tint is the green/magenta axis, perpendicular to the locus in CIE 1960 UCS (duv), the way a camera's tint
+    // axis is: the tangent is the locus's own finite difference and the normal is oriented so positive tint moves
+    // the white point below the locus, whose correction is greener. The guard keeps Tint = 0 exactly the identity.
+    if (tint != 0.0)
+    {
+        float2 uv  = GradeXyToUv(xy);
+        float2 uv2 = GradeXyToUv(GradePlanckianXY(kelvin + max(kelvin * 0.002, 1.0)));
+        float2 tan = uv2 - uv;
+        float  tl  = length(tan);
+        tan = (tl > 1e-9) ? tan / tl : float2(1.0, 0.0);
+        float2 nor = float2(-tan.y, tan.x);
+        nor = (nor.y > 0.0) ? -nor : nor;
+        xy = GradeUvToXy(uv + nor * (HC_DUV_SPAN * tint));
+    }
+
     float3 target = HCColor_XYZToLinear(float3(xy.x / xy.y, 1.0, (1.0 - xy.x - xy.y) / xy.y));
     float3 base   = HCColor_XYZToLinear(float3(ref.x / ref.y, 1.0, (1.0 - ref.x - ref.y) / ref.y));
 
@@ -422,16 +531,6 @@ float3 GradeWhiteGain(float warmth, float tint)
 
     // A white balance changes color, not exposure.
     gain /= max(dot(gain, float3(0.2126, 0.7152, 0.0722)), 1e-4);
-
-    // Tint is the perpendicular axis: green one way, magenta the other. It is the other half of a white balance, so
-    // it keeps the luminance too: at 6500 K a Tint of +1 is (0.875, 1.25, 0.875), which is +0.19 EV of light, and
-    // -1 is -0.22 EV. The guard keeps Tint = 0 exactly the identity rather than the identity within rounding.
-    gain.y *= 1.0 + 0.25 * tint;
-    gain.x *= 1.0 - 0.125 * tint;
-    gain.z *= 1.0 - 0.125 * tint;
-
-    if (tint != 0.0)
-        gain /= max(dot(gain, float3(0.2126, 0.7152, 0.0722)), 1e-4);
 
     return gain;
 }
@@ -443,8 +542,9 @@ float3 GradeWhiteGain(float warmth, float tint)
     the perceptual space, which is the only reason the space is a control.
 
     Highlights and shadows run before contrast - Adobe's own stated ordering - and each is weighted by
-    lightness so the two ends cannot fight over the midtones. Both are written to approach white or black but
-    never pass it, which is what stops a recovery from posterizing.
+    lightness so the two ends cannot fight over the midtones. In SDR both approach white or black without passing
+    it, which is what stops a recovery from posterizing; above white an HDR highlight keeps lifting instead of
+    folding back.
 
     Cost: this whole function runs 262,144 times per bake, once, and never again until a slider moves.
 ==============================================================================*/
@@ -515,11 +615,12 @@ float GradeRolloff(float lum, float amount)
 /*==============================================================================
     Gamut compression
 
-    A grade pushes color outside sRGB all the time - saturation, contrast, a split tint - and every other ReShade
-    grade then clips it, which is why a saturated highlight goes white instead of staying at the edge of the gamut.
-    This eases chroma toward the boundary instead, holding hue and lightness.
+    A grade pushes color outside the display's gamut all the time - saturation, contrast, a split tint - and the
+    store's clamp then clips it, which is why a saturated highlight goes white instead of staying at the edge of
+    the gamut. This eases chroma toward that boundary instead, holding hue and lightness. The boundary is the
+    display's own gamut: sRGB on SDR and scRGB, Rec.2020 on HDR10 and HLG.
 
-    Done in the bake, where it is affordable: finding the boundary is an eight-step bisection on chroma, which at
+    Done in the bake, where it is affordable: finding the boundary is a ten-step bisection on chroma, which at
     one pixel would be indefensible and at 262,144 cells once per slider drag is free.
 
     Deliberately not the full two-clip method from the literature. That one also solves for the nearest lightness at
@@ -530,8 +631,19 @@ float GradeRolloff(float lum, float amount)
 ==============================================================================*/
 
 #define HC_GAMUT_EPS    1e-4
-#define HC_GAMUT_STEPS  8
+#define HC_GAMUT_STEPS  10
 #define HC_GAMUT_CHROMA 0.62     // bisection ceiling: pure sRGB red is ~0.26 in Oklab, so this cannot bind
+
+// The display's gamut. HDR10 and HLG are Rec.2020, and after the crossing to sRGB primaries a legal Rec.2020 color
+// can have negative sRGB components - testing the sRGB cube there would compress color the display can show.
+bool GradeInGamut(float3 lin, float eps)
+{
+#if BUFFER_COLOR_SPACE >= 3
+    return HCColor_InGamut(HCColor_SRGBToRec2020(lin), eps);
+#else
+    return HCColor_InGamut(lin, eps);
+#endif
+}
 
 float GradeMaxChroma(float L, float2 dir)
 {
@@ -542,7 +654,7 @@ float GradeMaxChroma(float L, float2 dir)
     {
         float mid = 0.5 * (lo + hi);
 
-        if (HCColor_InGamut(HCColor_OklabToLinear(float3(L, dir * mid)), HC_GAMUT_EPS))
+        if (GradeInGamut(HCColor_OklabToLinear(float3(L, dir * mid)), HC_GAMUT_EPS))
             lo = mid;
         else
             hi = mid;
@@ -566,7 +678,7 @@ float3 GradeContractToGrey(float3 w)
     {
         float mid = 0.5 * (lo + hi);
 
-        if (HCColor_InGamut(HCColor_OklabToLinear(lerp(w, grey, mid)), HC_GAMUT_EPS))
+        if (GradeInGamut(HCColor_OklabToLinear(lerp(w, grey, mid)), HC_GAMUT_EPS))
             hi = mid;
         else
             lo = mid;
@@ -577,7 +689,7 @@ float3 GradeContractToGrey(float3 w)
 
 float3 GradeCompress(float3 lin)
 {
-    if (HCColor_InGamut(lin, HC_GAMUT_EPS))
+    if (GradeInGamut(lin, HC_GAMUT_EPS))
         return lin;
 
     float3 w = HCColor_LinearToOklab(lin);
@@ -603,18 +715,18 @@ float3 GradeCompress(float3 lin)
         mapped = HCColor_OklabToLinear(float3(w.x, dir * outC));
 
         // The knee lands inside the boundary by construction; if it did not, the lightness goes too.
-        if (!HCColor_InGamut(mapped, 2.0 * HC_GAMUT_EPS))
+        if (!GradeInGamut(mapped, 2.0 * HC_GAMUT_EPS))
             mapped = GradeContractToGrey(w);
     }
 
-    // Eight bisection steps land just inside, not on, the boundary; anything still outside is numerical residue.
-    return HCColor_InGamut(mapped, 2.0 * HC_GAMUT_EPS) ? mapped : saturate(mapped);
+    // Ten bisection steps land just inside, not on, the boundary; anything still outside is numerical residue.
+    return GradeInGamut(mapped, 2.0 * HC_GAMUT_EPS) ? mapped : saturate(mapped);
 }
 
 /*==============================================================================
     AgX (M6)
 
-    Troy Sobotka's display transform, from the tonescale parameters in his own config: -10..+6.5 EV around an 0.18
+    The AgX display transform, with its tonescale parameters: -10..+6.5 EV around an 0.18
     middle grey, power 1.5, slope 2.4. Structure is the reference one - inset the gamut, encode to log, run the
     sigmoid per channel, outset - and the sigmoid is the exact curve rather than a fit:
 
@@ -622,8 +734,7 @@ float3 GradeCompress(float3 lin)
         sigmoid(x)     = s(x) * exponential((slope * (x - xp)) / s(x)) + yp
 
     with xp = -minEV / (maxEV - minEV) and yp = midGrey^(1/slope), and s the scale that makes the curve pass through
-    both pivots. The tonescale is Sobotka's; the *inset* is Blender's, which is a different matrix - see the note on
-    the constants below.
+    both pivots. The tonescale and the *inset* use two different matrices - see the note on the constants below.
 
     One honest caveat, and it is in the tooltip as well: the input is display-referred. The game already tone-mapped,
     so this is a look on top of another transform, not a replacement for one.
@@ -645,8 +756,8 @@ float3 GradeCompress(float3 lin)
 #define HC_AGX_SCALE_HI  0.715198286279
 #define HC_AGX_SCALE_LO (-0.565675606654)
 
-// Blender AgX's inset, isolated from AgX/README.md as the AgX Log XYZ-to-RGB matrix composed with Rec.2020's
-// RGB-to-XYZ matrix, with its true matrix inverse as the outset. Its input is therefore linear Rec.2020. It is
+// The AgX inset: the AgX Log XYZ-to-RGB matrix composed with Rec.2020's RGB-to-XYZ matrix, with its true
+// matrix inverse as the outset. Its input is therefore linear Rec.2020. It is
 // *not* a plain 20 % compression toward D65: the blue column weights green (0.10144) above red (0.04825), which
 // is what takes a saturated blue toward cyan-white instead of letting the Abney shift pull it to magenta. Both
 // row sums are 1, so white is untouched.
@@ -673,8 +784,8 @@ float GradeAgXSigmoid(float x)
 
 float3 GradeAgX(float3 lin)
 {
-    // The inset above is Blender's, so its input is linear Rec.2020 while the grade hands it linear sRGB: without
-    // the crossing sRGB green comes out (0.59, 0.95, 0.57) instead of Blender's (0.76, 0.92, 0.66) - a 0.16 error
+    // The inset above expects linear Rec.2020 while the grade hands it linear sRGB: without
+    // the crossing sRGB green comes out (0.59, 0.95, 0.57) instead of the reference's (0.76, 0.92, 0.66) - a 0.16 error
     // in red and 0.10 in blue on a neon or a sky, while neutrals (the rows sum to 1) stay put.
     lin = HCColor_SRGBToRec2020(max(lin, 0.0));
     lin = float3(dot(lin, HC_AGX_INSET_0), dot(lin, HC_AGX_INSET_1), dot(lin, HC_AGX_INSET_2));
@@ -688,6 +799,159 @@ float3 GradeAgX(float3 lin)
     // The outset undoes the inset and gives Rec.2020 back, so the chain after it - gamut compression, the store's
     // encode - gets the sRGB primaries it expects.
     return HCColor_Rec2020ToSRGB(o);
+}
+
+// Approximate OpenDRT: a hue-preserving shoulder in Oklab lightness that keeps the midtones linear and rolls
+// the top end smoothly toward white without AgX's inset desaturation. Not a full OpenDRT implementation.
+float3 GradeOpenDRT(float3 lin)
+{
+    lin = max(lin, 0.0);
+    float3 w = HCColor_LinearToOklab(lin);
+    float L = max(HCColor_Lightness(w), 0.0);
+    float mapped = (L > 0.5) ? (0.5 + 0.5 * tanh((L - 0.5) / 0.55)) : L;
+    w = HCColor_SetLightness(w, mapped);
+    return HCColor_OklabToLinear(w);
+}
+
+// Hue swatches: click one color box per hue band. The picked
+// color's hue is the target hue for that band, its saturation scales the band's saturation (2x at the neutral 0.5)
+// and its lightness shifts the band's lightness (so 0.5 is neutral). The target is interpolated between the two
+// neighboring swatches by the pixel's hue position, so colors between bands blend instead of stepping; gray keeps
+// its saturation and only picks up the small lightness floor the model has (0.05).
+float3 GradeRgbToHsl(float3 c)
+{
+    float mx = max(max(c.r, c.g), c.b);
+    float mn = min(min(c.r, c.g), c.b);
+    float l  = (mx + mn) * 0.5;
+    float d  = mx - mn;
+    float s  = (d > 1e-9) ? d / max(1.0 - abs(2.0 * l - 1.0), 1e-9) : 0.0;
+    float h  = 0.0;
+    if (d > 1e-9)
+    {
+        if (mx == c.r)      h = (c.g - c.b) / d;
+        else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+        else                h = (c.r - c.g) / d + 4.0;
+    }
+    h = (h / 6.0);
+    h -= floor(h);
+    return float3(h, s, l);
+}
+
+float3 GradeHslToRgb(float3 hsl)
+{
+    float h = frac(hsl.x) * 6.0;
+    float c = (1.0 - abs(2.0 * hsl.z - 1.0)) * hsl.y;
+    float h2 = h - 2.0 * floor(h * 0.5);
+    float x = c * (1.0 - abs(h2 - 1.0));
+    int sector = (int)floor(h);
+    float3 rgb;
+    if (sector == 0)      rgb = float3(c, x, 0.0);
+    else if (sector == 1) rgb = float3(x, c, 0.0);
+    else if (sector == 2) rgb = float3(0.0, c, x);
+    else if (sector == 3) rgb = float3(0.0, x, c);
+    else if (sector == 4) rgb = float3(x, 0.0, c);
+    else                  rgb = float3(c, 0.0, x);
+    float m = hsl.z - c * 0.5;
+    return saturate(rgb + float3(m, m, m));
+}
+
+bool GradeHueActive()
+{
+    return any(abs(HueReds     - float3(0.75, 0.25, 0.25)) > 1e-4)
+        || any(abs(HueOranges  - float3(0.75, 0.50, 0.25)) > 1e-4)
+        || any(abs(HueYellows  - float3(0.75, 0.75, 0.25)) > 1e-4)
+        || any(abs(HueGreens   - float3(0.25, 0.75, 0.25)) > 1e-4)
+        || any(abs(HueAquas    - float3(0.25, 0.75, 0.75)) > 1e-4)
+        || any(abs(HueBlues    - float3(0.25, 0.25, 0.75)) > 1e-4)
+        || any(abs(HuePurples  - float3(0.50, 0.25, 0.75)) > 1e-4)
+        || any(abs(HueMagentas - float3(0.75, 0.25, 0.75)) > 1e-4);
+}
+
+float3 GradeHueShift(float3 c)
+{
+    float3 hsl     = GradeRgbToHsl(c);
+    float  hueDeg  = hsl.x * 360.0;
+
+    // Segment between the two neighboring band centers.
+    float  c0;
+    float  c1;
+    float3 h0;
+    float3 h1;
+    if (hueDeg < 30.0)
+    {
+        c0 = 0.0;   c1 = 30.0;
+        h0 = GradeRgbToHsl(HueReds);     h1 = GradeRgbToHsl(HueOranges);
+    }
+    else if (hueDeg < 60.0)
+    {
+        c0 = 30.0;  c1 = 60.0;
+        h0 = GradeRgbToHsl(HueOranges);  h1 = GradeRgbToHsl(HueYellows);
+    }
+    else if (hueDeg < 120.0)
+    {
+        c0 = 60.0;  c1 = 120.0;
+        h0 = GradeRgbToHsl(HueYellows);  h1 = GradeRgbToHsl(HueGreens);
+    }
+    else if (hueDeg < 180.0)
+    {
+        c0 = 120.0; c1 = 180.0;
+        h0 = GradeRgbToHsl(HueGreens);   h1 = GradeRgbToHsl(HueAquas);
+    }
+    else if (hueDeg < 240.0)
+    {
+        c0 = 180.0; c1 = 240.0;
+        h0 = GradeRgbToHsl(HueAquas);    h1 = GradeRgbToHsl(HueBlues);
+    }
+    else if (hueDeg < 270.0)
+    {
+        c0 = 240.0; c1 = 270.0;
+        h0 = GradeRgbToHsl(HueBlues);    h1 = GradeRgbToHsl(HuePurples);
+    }
+    else if (hueDeg < 300.0)
+    {
+        c0 = 270.0; c1 = 300.0;
+        h0 = GradeRgbToHsl(HuePurples);  h1 = GradeRgbToHsl(HueMagentas);
+    }
+    else
+    {
+        c0 = 300.0; c1 = 360.0;
+        h0 = GradeRgbToHsl(HueMagentas); h1 = GradeRgbToHsl(HueReds);
+    }
+
+    float  w = saturate((hueDeg - c0) / (c1 - c0));
+    h1.x += (h1.x < h0.x) ? 1.0 : 0.0;              // the wrap across red
+    float3 shift = frac(lerp(h0, h1, w));
+
+    // Lightness offset only where the colour can show it: the model floor keeps a small share even at zero
+    // saturation/weight so the swatch still does something on muted colours.
+    float wl = max(hsl.y, 0.0) * max(1.0 - hsl.z, 0.0);
+    shift.z = (shift.z - 0.5) * (wl * (1.0 - 0.05) + 0.05) * 2.0;
+
+    return GradeHslToRgb(saturate(float3(shift.x,
+                                         hsl.y * (shift.y * 2.0),
+                                         hsl.z * (1.0 + shift.z))));
+}
+
+// Working-space dispatch. HC_Color's ICtCp is BT.2100's absolute PQ (1.0 is 10,000 nits) while the pack's linear
+// unit is SDR white (100 nits), so the linear light is scaled by 100 / 10000 before the transform and back after
+// it. The two anchors are the absolute space's: 18% gray at I = 0.347967, white at I = 0.508078, red chroma
+// 0.277863. Every other space goes through HC_Color's dispatch and its own HC_Color anchors unchanged.
+#define HC_ICTCP_LMID  0.347967
+#define HC_ICTCP_WHITE 0.508078
+#define HC_ICTCP_CMAX  0.277863
+
+float3 GradeToWorking(float3 lin, int space)
+{
+    if (space == HC_SPACE_ICTCP)
+        return HCColor_LinearToICtCp(HCColor_SRGBToRec2020(lin) * (HC_PQ_WHITE_NITS / HC_PQ_PEAK_NITS));
+    return HCColor_ToWorking(lin, space);
+}
+
+float3 GradeFromWorking(float3 w, int space)
+{
+    if (space == HC_SPACE_ICTCP)
+        return HCColor_Rec2020ToSRGB(HCColor_ICtCpToLinear(w) * (HC_PQ_PEAK_NITS / HC_PQ_WHITE_NITS));
+    return HCColor_FromWorking(w, space);
 }
 
 float3 GradeLinear(float3 lin, float3 whiteGain)
@@ -707,7 +971,7 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     lin *= whiteGain;
 
     // 3: into the working space.
-    float3 w = HCColor_ToWorking(lin, space);
+    float3 w = GradeToWorking(lin, space);
 
     // Per-space anchors are constants, not derived here. Deriving them cost four extra transforms per cell - six
     // cube roots and two PQ round trips among them - which was about two thirds of the bake's transform work, and
@@ -715,21 +979,42 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     float Lmid = HC_SPACE_LMID[space];
     float cmax = HC_SPACE_CMAX[space];
 
+    // The masks and the contrast pivot measure in a lightness where white is 1 and black is 0, as every other
+    // space is scaled. ICtCp is absolute (SDR white 0.508, 18% gray 0.348), so both anchors and the lightness are
+    // divided by its white level; the rest keeps HC_Color's anchors.
+    float Lwhite = 1.0;
+    if (space == HC_SPACE_ICTCP)
+    {
+        Lmid   = HC_ICTCP_LMID;
+        cmax   = HC_ICTCP_CMAX;
+        Lwhite = HC_ICTCP_WHITE;
+    }
+    Lmid /= Lwhite;
+
     // 4, 5: highlights, then shadows, both weighted from mid gray *of this space*. Anchoring at Lmid instead of a
-    // literal 0.5 is what keeps these masks meaningful in ICtCp: PQ puts 18% gray at I = 0.82, so a 0.5 split
-    // there would file every midtone under "highlights" and squeeze "shadows" into the bottom 1% of linear light.
-    float L  = HCColor_Lightness(w);
+    // literal 0.5 is what keeps these masks meaningful in ICtCp, where 18% gray is 0.68 of white.
+    float L  = HCColor_Lightness(w) / Lwhite;
     float Ln = saturate(L);
 
-    float dh = Highlights * 0.5 * smoothstep(Lmid, 1.0, Ln);
-    float ds = Shadows    * 0.5 * (1.0 - smoothstep(0.0, Lmid, Ln));
+    // Overlapping Resolve-style stop zones: the smooth base mask is widened by a small shoulder term in EV
+    // around mid gray so the light/highlight and shadow/dark transitions overlap instead of stepping.
+    float ev = log2(max(dot(max(lin, 0.0), float3(0.2126, 0.7152, 0.0722)), 1e-6) / 0.18);
+    float dhBase = smoothstep(Lmid, 1.0, Ln);
+    float dsBase = 1.0 - smoothstep(0.0, Lmid, Ln);
+    float zoneHi = smoothstep(-0.5, 1.5, ev);
+    float zoneLo = 1.0 - smoothstep(-1.5, 0.5, ev);
+    float dh = Highlights * 0.5 * max(dhBase, 0.35 * zoneHi);
+    float ds = Shadows    * 0.5 * max(dsBase, 0.35 * zoneLo);
 
-    L += dh * ((dh > 0.0) ? (1.0 - L) : L);
+    // Above white (1 - L) is negative, so a plain (1 - L) lift darkened HDR speculars; abs() fixed the sign but
+    // pinned L = 1.0 (SDR white) to zero delta, pinching a gradient that crosses 100 nits. The smooth headroom
+    // curve stays non-zero across white so positive Highlights lifts monotonically through it.
+    L += dh * ((dh > 0.0) ? sqrt((1.0 - L) * (1.0 - L) + 0.04) : L);
     L += ds * ((ds > 0.0) ? (1.0 - L) : L);
 
     // 6: contrast as a gain about mid gray. -1 is flat, 0 is inert, +1 doubles.
     L = Lmid + (L - Lmid) * (1.0 + Contrast);
-    w = HCColor_SetLightness(w, L);
+    w = HCColor_SetLightness(w, L * Lwhite);
 
     // 7: chroma. Saturation is the even scale; vibrance weighs by existing chroma, so saturated color moves least.
     float c  = HCColor_Chroma(w);
@@ -740,23 +1025,29 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
     w = HCColor_RotateHue(w, radians(HueShift));
 
     // 9: split toning as a chroma offset, not a per-channel gain. Adding to the two chroma axes cannot move
-    // lightness, so a strong shadow tint tints without darkening.
-    float Lh = saturate(HCColor_Lightness(w));
-    float ws = 1.0 - smoothstep(0.15, 0.85, Lh);
-    float wh = smoothstep(0.15, 0.85, Lh);
+    // lightness, so a strong shadow tint tints without darkening. The two zones meet at mid gray instead of
+    // summing to 1, so neutral middle gray no longer takes half of each tint.
+    float Lh = saturate(HCColor_Lightness(w) / Lwhite);
+    float ws = 1.0 - smoothstep(0.15, Lmid, Lh);
+    float wh = smoothstep(Lmid, 0.85, Lh);
 
     float2 tintDir = GradeHueDir(ShadowHue) * (ShadowSaturation * ws)
                    + GradeHueDir(HighlightHue) * (HighlightSaturation * wh);
 
     w += float3(0.0, tintDir * (0.35 * cmax));
 
-    lin = HCColor_FromWorking(w, space);
+    lin = GradeFromWorking(w, space);
 
     // 10: bleach bypass. First order on purpose: desaturate toward luminance, then give the contrast back.
     if (BleachBypass > 0.0)
     {
         float lum = dot(lin, float3(0.2126, 0.7152, 0.0722));
-        lin = lerp(lin, float3(lum, lum, lum), 0.7 * BleachBypass) * (1.0 + 0.25 * BleachBypass);
+        lin = lerp(lin, float3(lum, lum, lum), 0.7 * BleachBypass);
+
+        // Silver retention is contrast, not a lift: a log-space S-curve about mid gray, as a luminance ratio so
+        // hue survives. A flat gain raised the shadows along with the highlights.
+        float l2 = max(dot(lin, float3(0.2126, 0.7152, 0.0722)), 1e-5);
+        lin *= (HC_AGX_MID * pow(l2 / HC_AGX_MID, 1.0 + 0.25 * BleachBypass)) / l2;
     }
 
     // 11: rolloff, applied as a luminance ratio so the hue survives it.
@@ -766,12 +1057,28 @@ float3 GradeLinear(float3 lin, float3 whiteGain)
         lin *= GradeRolloff(lum, Rolloff) / lum;
     }
 
-    // 12: the tone stage, if asked for. It is a display transform, so it runs after the grade has decided what the
-    // picture is, and before the gamut check decides what can actually be shown.
-    if (ToneStage != 0)
-        lin = GradeAgX(lin);
+    // 12: the hue swatches, on the display-encoded sRGB the vectorscope and histogram read. They
+    // run before the tone stage and the gamut check, so the display transform and the compression see the mixed
+    // colors and the shift cannot undo the compression.
+    if (GradeHueActive())
+    {
+        // Peak-normalized: values above 1 (HDR highlights, SDR overshoot) are shifted as one color instead of
+        // being clipped to 1 with the excess added back unshifted.
+        float3 enc  = HCColor_LinearToSRGB(lin);
+        float  peak = max(enc.r, max(enc.g, enc.b));
+        float  norm = max(peak, 1.0);
+        enc = GradeHueShift(enc / norm);
+        lin = HCColor_SRGBToLinear(enc * norm);
+    }
 
-    // 13: gamut compression, last because its entire job is to decide what to do with colors the display cannot
+    // 13: the tone stage, if asked for. It is a display transform, so it runs after the grade has decided what the
+    // picture is, and before the gamut check decides what can actually be shown.
+    if (ToneStage == 1)
+        lin = GradeAgX(lin);
+    else if (ToneStage == 2)
+        lin = GradeOpenDRT(lin);
+
+    // 14: gamut compression, last because its entire job is to decide what to do with colors the display cannot
     // show - and because everything above it is allowed to create them.
     if (GamutCompress != 0)
         lin = GradeCompress(lin);
@@ -887,15 +1194,34 @@ void GradeBake_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     tex3Dstore(stGradeLut, cell, float4(GradeLinearToBuffer(graded), 1.0));
 }
 
+// Publish the eight Color Mixer swatches for HC Scopes. This is one 1x1 thread writing nine texels; it does
+// not depend on the grade bake being needed, so the vectorscope targets stay live when the grade is inert.
+void PublishMixerTargets()
+{
+    tex2Dstore(stHC_ColorMixerState, int2(0, 0), float4(HueReds,     1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(1, 0), float4(HueOranges,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(2, 0), float4(HueYellows,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(3, 0), float4(HueGreens,   1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(4, 0), float4(HueAquas,    1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(5, 0), float4(HueBlues,    1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(6, 0), float4(HuePurples,  1.0));
+    tex2Dstore(stHC_ColorMixerState, int2(7, 0), float4(HueMagentas, 1.0));
+    tex2Dstore(stHC_ColorMixerStamp, int2(0, 0),
+               float4((float)((uint)GradeFrame & HC_COLOR_MIXER_STAMP_MASK), 0.0, 0.0, 0.0));
+}
+
 // Its own pass: the bake must not read the texel it is about to write. The guard also stops the 1x1 UAV write on
-// idle frames.
+// idle frames; the mixer-target publish below still runs every frame.
 [shader("compute")]
 void GradeSigCommit_CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0 || tid.y != 0 || !GradeNeeded())
+    if (tid.x != 0 || tid.y != 0)
         return;
 
-    tex2Dstore(stGradeSig, int2(0, 0), GradeSignature());
+    if (GradeNeeded())
+        tex2Dstore(stGradeSig, int2(0, 0), GradeSignature());
+
+    PublishMixerTargets();
 }
 
 // Interleaved gradient noise: one frac and two dots, no transcendental, and no diagonal structure at high
@@ -909,9 +1235,14 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 {
     float3 src = tex2D(ReShade::BackBuffer, uv).rgb;
 
-    // The debug view shows the middle blue slice of the cube, which is what a 2D preview of a 3D table can show.
+    // The debug view shows the slice through middle gray of the cube, which is what a 2D preview of a 3D table can
+    // show. The domain's middle index is not middle gray on the HDR log shaper: 0.5 is -2 EV (0.25 linear), while
+    // 18% gray sits at 0.476 there and 0.461 on the SDR encoded domain.
     if (ShowBake != 0)
-        return float4(tex3Dlod(sGradeLut, float4(uv, 0.5, 0.0)).rgb, 1.0);
+    {
+        float zSlice = GradeDomainEncode(float3(HC_AGX_MID, HC_AGX_MID, HC_AGX_MID)).x;
+        return float4(tex3Dlod(sGradeLut, float4(uv, zSlice, 0.0)).rgb, 1.0);
+    }
 
     bool inert = GradeIsIdentity();
 
@@ -975,7 +1306,10 @@ float4 GradeApply_PS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
         float n1 = GradeNoise(vpos.xy + phase);
         float n2 = GradeNoise(vpos.xy + phase + float2(37.0, 17.0));
 
-        graded += (n1 - n2) / scale;
+        // True black stays black, and the amplitude eases down near the OLED floor so 10-bit dark fades do
+        // not shimmer a code above black.
+        float floorFade = smoothstep(0.0, 0.02, max(dot(graded, float3(0.2126, 0.7152, 0.0722)), 0.0));
+        graded += ((n1 - n2) / scale) * step(1e-9, graded) * floorFade;
     }
 
     // scRGB (BUFFER_COLOR_SPACE 2) legitimately exceeds 1.0 - that is what 1.0 means on that buffer, 80 nits - so an

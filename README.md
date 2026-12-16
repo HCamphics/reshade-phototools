@@ -17,6 +17,8 @@ repo as truly an expression of my passion. I know it can be discouraging for sha
 but they are the real heroes in my opinion. I would be nowhere if it weren't for their own passion for photography
 and graphics.
 
+## Credits and thanks
+
 I don't have a page for donations and don't plan to, I don't think I'm worthy of it. If you'd like to support
 shader development, please do it through the donation pages of some amazing shader developers:
 
@@ -33,16 +35,6 @@ and I couldn't replicate it if I tried. Marty's DoF is incredibly beautiful, Tre
 and accurate, Zenteon has amazing optimization. They all deserve to be recognized. I mean all of this with the
 kindest of regards to them.
 
-## Planned
-
-- **HDR.** The colour maths reads `BUFFER_COLOR_SPACE` everywhere, so an sRGB, scRGB, HDR10 or HLG buffer is each
-  handled in its own encoding. One gap remains: Rec.2020 primaries are still fed through Rec.709 matrices under
-  PQ. It wants tuning on an actual HDR display, which needs the hardware first.
-- **A finished add-on helper.** `addon/` exists and drives a set of lens controls; user-made lens presets are still
-  to do.
-
-<!-- TODO: screenshots -->
-
 ## Effects
 
 | shader | what it is | needs |
@@ -53,12 +45,12 @@ kindest of regards to them.
 | `HC_FFTBloom.fx` | the same glow, from a pre-made shape in `Textures/Kernels` | compute shaders, `Textures/Kernels` |
 | `HC_DoF.fx` | blur by distance, with autofocus and the aperture's own bokeh | compute shaders, game depth buffer |
 | `HC_LensVignette.fx` | corner falloff: the cosine law, the barrel cutting light wide open, and cat's-eye clipping | compute shaders |
-| `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | game depth buffer for the longitudinal modes |
+| `HC_ChromaticAberration.fx` | fringing toward the corners, plus the purple-green split blur cannot make | compute shaders, game depth buffer for the longitudinal modes |
 | `HC_LensFlare.fx` | anamorphic streaks and ghost reflections, shaped by the same aperture | compute shaders |
 | `HC_DigitalSensor.fx` | a camera body: resolution, grain, fixed-pattern noise, clipping, color and tone | compute shaders |
 | `HC_LensCoating.fx` | haze and color cast from the coatings on the glass | compute shaders |
 | `HC_LensDistortion.fx` | barrel, pincushion and mustache distortion, plus anamorphic stretch | pixel shader only |
-| `HC_Mastering.fx` | white balance, exposure, tone, color and dither, baked to a table | compute shaders |
+| `HC_Mastering.fx` | white balance, exposure, tone, color (including a Color Mixer with eight hue swatches) and dither, baked to a table | compute shaders |
 | `HC_AutoExposure.fx` | exposure that follows the scene, meters like the chosen body, and protects highlights | compute shaders, `Textures/BlueNoiseHC512.png` |
 | `HC_Scopes.fx` | display-referred scopes and assists: wave parade, vectorscope, RGB histogram, false color (ARRI IRE, EL Zone, V-Log IRE, HDR Nits), zebra and peaking; HDR Nits and Use HDR Zebra use BT.2408 nit anchors | compute shaders |
 
@@ -70,9 +62,9 @@ sensor's shader header; nothing about a body is typed into a shader by hand. Tha
 run on it are on the **`dev` branch**, so this branch is only what you install. It records which figures are measured,
 which are derived from published data and which are class priors.
 
-Two controls are worth knowing about because they are off until you ask: `Dust Scatter` in the bloom turns the
-light that lens dirt blocks into a halo (and `Dust Size` says how coarse the dust is), and `Stack Frames` in
-the sensor averages exposures the way a phone's night mode does.
+One control is worth knowing about because it is off until you ask: `Stack Frames` in the sensor averages
+exposures the way a phone's night mode does. Lens dirt still lives in the shared Camera Link pupil field,
+so the same specks shape the bloom's PSF, the depth of field's bokeh and the flare's ghosts.
 
 The sensor also renders at its own resolution rather than the frame's. Each body carries its photosite count, so
 1080p behind a VX1000 holds 854 x 480 of detail rebuilt to the frame - coarse grain and edge halos one photosite
@@ -108,12 +100,6 @@ other effects no longer have those controls.
   it counts photosites from the body's own `HC_CAM_MP` row - so the lens geometry and the pixel grid cannot disagree.
 - **The panel carries the recommended order.**
 
-Three things keep a slider alive next to a preset, because a preset is a camera and a slider is a decision about
-the shot: `Follow Lens Preset` in the chromatic aberration, `Coating Era` in the lens coating (*From Lens Preset*),
-and `Anamorphic` and `Longitudinal CA` in the depth of field. With the lens preset on Manual - which is what
-Neutral bundles - or with no link at all, the three sliders fall back to their values and Coating Era falls back
-to Modern Nano, the reference coating.
-
 ## Requirements
 
 - ReShade 6.8 or newer (6.9.0 tested).
@@ -147,6 +133,6 @@ non-commercial purposes, with credit and a link back. See `LICENSE`. Developed w
 Human-authored contributions: the design, control set, kernel set, tuning, testing, and all modifications to
 generated code.
 
-## Credits
+## References
 
 Every reference this project used is listed in [CREDITS.md](CREDITS.md).

@@ -149,10 +149,10 @@ uniform float GndStops <
 
 uniform int GndEdge <
     ui_type = "combo";
-    ui_items = "Soft\0Medium\0Hard\0";
+    ui_items = "Soft\0Medium\0Hard\0Very Hard\0Reverse\0";
     ui_category = "Graduated ND";
     ui_label = "Edge";
-    ui_tooltip = "Transition width: Soft fades over 18 mm, Medium over 9 mm, Hard makes a 3 mm seam.";
+    ui_tooltip = "Transition profile: Soft fades over 18 mm, Medium over 9 mm, Hard over 3 mm, Very Hard is a 1.5 mm seam, and Reverse flips which half is shaded.";
 > = 1;
 
 uniform float GndAngle <
@@ -168,6 +168,12 @@ uniform float GndOffset <
     ui_label = "Position";
     ui_tooltip = "Where the seam sits across the frame: 0 is centered, positive moves the seam down, negative moves it up.";
 > = 0.0;
+
+uniform bool GndAperture <
+    ui_category = "Graduated ND";
+    ui_label = "Aperture Projection";
+    ui_tooltip = "Sharpens the graded transition as the aperture stops down because the iris projects onto the filter; off keeps the fixed millimeter widths.";
+> = false;
 
 uniform int GlassType <
     ui_type = "combo";
@@ -192,6 +198,21 @@ uniform float CrossStart <
     ui_label = "Cross Start";
     ui_tooltip = "ND density in stops where a variable ND begins showing its dark X-pattern, fading in over the next two stops.";
 > = 5.0;
+
+uniform bool VndField <
+    ui_category = "Neutral Density - Advanced";
+    ui_category_closed = true;
+    ui_label = "VND Field";
+    ui_tooltip = "Adds the oblique-angle extinction of the crossed pair so the dark X splits and vanishes off axis; off keeps the normal-incidence pattern.";
+> = false;
+
+uniform float VndIndex <
+    ui_type = "slider"; ui_min = 1.30; ui_max = 1.80; ui_step = 0.01;
+    ui_category = "Neutral Density - Advanced";
+    ui_category_closed = true;
+    ui_label = "Glass Index";
+    ui_tooltip = "Substrate refractive index for the internal ray angle in the field projection; crown glass is 1.50.";
+> = 1.50;
 
 uniform int DebugView <
     ui_type = "combo";
@@ -544,9 +565,6 @@ float CrossFactor(float2 mm, float stops)
     const float HC_VND_N     = 1.52;      // substrate the projection assumes: crown/TAC with a hard coat
     const float HC_VND_EXT   = 2.5e-4;    // extinction floor: real PVA film leaks a little even crossed
 
-    const float sinD  = sqrt(exp2(-max(stops - HC_VND_S_MIN, 0.0)));
-    const float sin2D = max(sinD * sinD, 1e-4);
-
     const float  f  = max(HCCam_FocalMm(), 1.0);
     const float  r2 = dot(mm, mm);
     const float  c2 = cos(2.0 * radians(VndRotation));
@@ -555,12 +573,37 @@ float CrossFactor(float2 mm, float stops)
     // The azimuth factor, bounded to [-1, 1] away from the centre and continuous through it.
     const float q = ((mm.x * mm.x - mm.y * mm.y) * c2 + 2.0 * mm.x * mm.y * s2) / max(r2, 1e-6);
 
-    // (1/2) sin^2 theta_mat. The r^2 inside it cancels against the r^2 in q, which is why this stays free of both the
-    // arctangent and any cap on the focal length: it approaches 1/(2 n^2) as the field goes wide instead of exploding.
-    const float halfSin2 = r2 / (2.0 * HC_VND_N * HC_VND_N * max(r2 + f * f, 1.0));
+    float T;
 
-    const float t0 = sinD - halfSin2 * q;
-    const float T  = max((t0 * t0) / sin2D, HC_VND_EXT);
+    if (VndField)
+    {
+        // Extended-Jones oblique projection: the finite extinction floor enters numerator and denominator, and the
+        // field angle comes from the gate radius through the exit-pupil factor. q is cos(2 phi_rel), the -45 degree
+        // offset that puts the dark arm on the rotation axis.
+        const float n        = clamp(VndIndex, 1.30, 1.80);
+        const float sinDf    = sqrt(exp2(-max(stops, 0.0)));
+        const float sin2Df   = max(sinDf * sinDf, 1e-4);
+        const float tanAir   = length(mm) * HCCam_ExitPupilFactor() / max(HCCam_FocalMm(), 1.0);
+        const float sinAir   = tanAir / sqrt(1.0 + tanAir * tanAir);
+        const float sinMat   = sinAir / n;
+        const float halfSin2 = 0.5 * sinMat * sinMat;
+        const float t0       = sinDf - halfSin2 * q;
+
+        T = (t0 * t0 + HC_VND_EXT) / (sin2Df + HC_VND_EXT);
+    }
+    else
+    {
+        const float sinD  = sqrt(exp2(-max(stops - HC_VND_S_MIN, 0.0)));
+        const float sin2D = max(sinD * sinD, 1e-4);
+
+        // (1/2) sin^2 theta_mat. The r^2 inside it cancels against the r^2 in q, which is why this stays free of
+        // both the arctangent and any cap on the focal length: it approaches 1/(2 n^2) as the field goes wide
+        // instead of exploding.
+        const float halfSin2 = r2 / (2.0 * HC_VND_N * HC_VND_N * max(r2 + f * f, 1.0));
+
+        const float t0 = sinD - halfSin2 * q;
+        T = max((t0 * t0) / sin2D, HC_VND_EXT);
+    }
 
     // Two-stop onset, which is what the tooltip promises; below CrossStart the pair is not yet crossed.
     return lerp(1.0, T, VndIntensity * saturate((stops - CrossStart) * 0.5));
@@ -615,6 +658,14 @@ float3 ApplyNd(float3 lin, float2 mm)
 // The three widths are the workshop numbers for the three rings [ESTIMATE] - nobody publishes OD against millimetres -
 // and the transition is a smoothstep because a real edge is soft in the resin rather than a step.
 static const float GND_WIDTH[3] = { 18.0, 9.0, 3.0 };   // soft, medium, hard: transition width in mm
+static const float GND_EDGE_W[2] = { 1.5, 9.0 };        // very hard, reverse: transition width in mm
+// Filter-to-iris standoff as a fraction of focal length; the projected iris disc adds standoff/N to the edge [ESTIMATE].
+static const float HC_GND_HOLDER_FOCAL = 0.5;
+
+float GndFilterWidth(int edge)
+{
+    return (edge < 3) ? GND_WIDTH[clamp(edge, 0, 2)] : GND_EDGE_W[clamp(edge - 3, 0, 1)];
+}
 
 float3 ApplyGnd(float3 lin, float2 mm)
 {
@@ -628,10 +679,16 @@ float3 ApplyGnd(float3 lin, float2 mm)
     // half-height would stop it a quarter of the frame short of the edge.
     const float2 halfMm = FieldMm(float2(1.0, 1.0));
     const float  hh     = max(abs(d.x) * halfMm.x + abs(d.y) * halfMm.y, 1.0);
-    const float  w  = GND_WIDTH[clamp(GndEdge, 0, 2)];
+    const int    edge = clamp(GndEdge, 0, 4);
+    const float  wf   = GndFilterWidth(edge);
+    const float  N    = max(HCCam_FNumber(), 1.0);
+    const float  dh   = HC_GND_HOLDER_FOCAL * max(HCCam_FocalMm(), 1.0);
+    const float  w    = GndAperture ? sqrt(wf * wf + (dh / N) * (dh / N)) : wf;
     const float  seam = -GndOffset * hh;
+    const float  ramp = smoothstep(seam - 0.5 * w, seam + 0.5 * w, s);
+    const float  shade = (edge == 4) ? 1.0 - ramp : ramp;
 
-    return lin * exp2(-GndStops * smoothstep(seam - 0.5 * w, seam + 0.5 * w, s));
+    return lin * exp2(-GndStops * shade);
 }
 
 // What the sensor sees through the glass at one point of the frame, in linear light. Both consumers use this:
@@ -806,7 +863,7 @@ void Scatter3CS(uint3 tid : SV_DispatchThreadID)
     shadow - an exposure change wearing a filter's name.
 ==============================================================================*/
 
-// Cubic B-spline reconstruction from four bilinear taps: Sigg and Hadwiger's trick, which is exactly C2 for 1/4 the
+// Cubic B-spline reconstruction from four bilinear taps, which is exactly C2 for 1/4 the
 // fetches a 16-tap loop needs. Bilinear alone is C0, so it creases at every texel boundary of the level it reads, and a
 // crease on a 16 px grid around a bright edge is the blockiness this replaced.
 float3 SmoothUp(sampler2D src, float2 uv, float2 texel)

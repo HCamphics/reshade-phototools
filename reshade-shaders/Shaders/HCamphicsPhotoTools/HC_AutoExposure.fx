@@ -13,9 +13,8 @@
                       bodies actually differ in - Canon's evaluative, Nikon's matrix database and Sony's highlight
                       priority are priors over the same statistic, not different integrators.
 
-        statistic     a percentile-clipped mean over a log2-luminance histogram. This is Unreal's LowPercent and
-                      Unity HDRP's 128-bin histogram: drop the darkest and brightest tails by *area*, so a 2% sun
-                      disc or a black letterbox bar cannot drag the frame.
+        statistic     a percentile-clipped mean over a log2-luminance histogram: drop the darkest and brightest
+                      tails by *area*, so a 2% sun disc or a black letterbox bar cannot drag the frame.
 
         chase         two rates - brightening and darkening - with a deadband so it stops hunting once converged, and
                       a clamp so a cutscene cannot pump the frame from black to white in one frame.
@@ -56,7 +55,7 @@
     Textures
 
     The histogram needs integer storage: a float texture cannot be atomically incremented, and ReShade does expose
-    R32U with atomicAdd - confirmed by compiling it here, and by FlexAgX shipping the same construction. Bins 0..255
+    R32U with atomicAdd - confirmed by compiling it here. Bins 0..255
     are the luminance histogram, 256..511 the peak-channel one, then two counters: samples taken, and how many
     arrived already clipped white.
 
@@ -340,8 +339,8 @@ AeParams ResolveAe()
     p.bias     = (AeCalibration == 1) ? AE_K_METER_OFFSET : 0.0;
 
     // The Adaptation slider maps to a time constant the way a camera's ladder does: slow enough to see, fast
-    // enough to be useful. Darkening is quicker than brightening, which is how an eye behaves and how the engines
-    // ship it (Unreal's SpeedUp 3.0 against SpeedDown 1.0 is a factor of three the other way round; here it is 0.7).
+    // enough to be useful. Darkening is quicker than brightening, which is how an eye behaves; the ratio here is
+    // 0.7, the reverse of the usual 3:1 fast/slow convention.
     p.tauUp   = lerp(1.60, 0.04, saturate(AeAdaptation));
     p.tauDown = p.tauUp * 0.70;
 
@@ -395,7 +394,7 @@ AeParams ResolveAe()
     below full weight is *included stochastically* against a fixed hash, which is what lets a uint histogram carry a
     fractional spatial weight without float counters.
 
-    The histogram is 256 bins over -12..+4 EV, so about a sixteenth of a stop per bin. That is finer than Unity's
+    The histogram is 256 bins over -12..+4 EV, so about a sixteenth of a stop per bin. That is finer than a
     128 bins over the same range, and the reason is that this pack's frames can come from an HDR swapchain.
 ==============================================================================*/
 
@@ -424,7 +423,7 @@ groupshared int  g_aeMode;
 #define AE_PEAK (HC_BUFFER_PQ ? 10.0 : (HC_BUFFER_ENCODED ? 1.0 : (HC_BUFFER_HLG ? (1.0 / HC_HLG_WHITE) : 4.0)))
 #define AE_CLIP_LEVEL (AE_PEAK * 0.98)
 
-// Dither amplitude, in codes, at full strength, before the code-space stretch below widens it. Deband.fx's quarter of
+// Dither amplitude, in codes, at full strength, before the code-space stretch below widens it. A quarter of
 // a code either side is invisible at 0 EV, but it cannot hide a step that a large lift has stretched.
 #define AE_DITHER_CODES 1.0
 
@@ -572,12 +571,12 @@ void AeMeter_CS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     The chase
 
     One thread, 256 adds. The percentile-clipped mean is a walk up the cumulative histogram: bins below the low trim
-    and above the high trim are simply not accumulated, which is exactly Unreal's LowPercent and HDRP's two-sided
-    exclusion. The histogram is zeroed here, at the end, so the next frame's meter has a clean slate without another
+    and above the high trim are simply not accumulated, a two-sided percentile exclusion. The histogram is zeroed
+    here, at the end, so the next frame's meter has a clean slate without another
     pass.
 
     Then the law: a target in EV, a clamp, a deadband, and two time constants. A step larger than AE_CUT_EV is a cut
-    rather than a pan, so it snaps - that is the anti-pumping guard, and it is what the engines' EV clamp exists for.
+    rather than a pan, so it snaps - that is the anti-pumping guard, and it is what an auto-exposure EV clamp exists for.
 ==============================================================================*/
 
 [shader("compute")]

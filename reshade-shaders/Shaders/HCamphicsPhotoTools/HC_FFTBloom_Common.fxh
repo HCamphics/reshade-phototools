@@ -16,12 +16,9 @@
     Pipeline
 
         once per kernel change
-        BakeAperture  pupil and dust -> PSF field             (KERNEL_MODE 1 only)
-        DustSum       mean fraction of the pupil the dust blocks
+        BakeAperture  pupil (dust from the shared Camera Link field) -> PSF field   (KERNEL_MODE 1 only)
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
-        WingSum       mean of the finished PSF, for the dust wing
-        BakeWing      dust-scatter wing, as a share of that mean
         BakeCommit    store the signature that gates the chain
         KernelFFTX/Y  transform the kernel
         KernelCommit  energy, peak and the signature, read from the DC bin
@@ -34,8 +31,9 @@
         Glare0-3      veiling-glare pyramid, every frame while Veiling Glare > 0
         Composite     add the glow to the frame, lens dirt, tonemap
 
-    HC_FFTBloom_Aperture.fx dispatches 20 passes (19 compute and the composite); HC_FFTBloom.fx dispatches
-    12 (11 compute and the composite).
+    HC_FFTBloom_Aperture.fx dispatches 17 passes (16 compute and the composite); HC_FFTBloom.fx dispatches
+    12 (11 compute and the composite). Dust is handled in the shared pupil field, so the bloom has no
+    separate dust scatter wing.
 
     The bake passes only do work when a kernel control changes: they compare a hash of those controls
     against the stored signature and return. A pass list is fixed at load time, so they still dispatch.
@@ -115,7 +113,6 @@
 // iterations per lane - which FFT_THREADS = FFT_SIZE / 2 gives for every allowed FFT_SIZE. A different dispatch
 // width would silently corrupt the spectrum, so the two are defined together and never overridden apart.
 
-#define DUST_SUM_THREADS 256
 #define RCP_FFT_SIZE  (1.0 / FFT_SIZE)
 #define INV_SQRT_N    rsqrt((float)FFT_SIZE)
 
@@ -132,6 +129,22 @@
 #define BAKE_THREADS     (BAKE_SIZE / 2)
 #define RCP_BAKE_SIZE    (1.0 / BAKE_SIZE)
 #define INV_SQRT_BAKE    rsqrt((float)BAKE_SIZE)
+
+// UV centers of the FFT and bake grids, in their own texel spaces. Keeping these named keeps a grid UV
+// from being mistaken for a bake UV (the two differ by half a texel at the same N).
+#define CENTER_GRID      (float2(0.5 + 0.5 * RCP_FFT_SIZE, 0.5 + 0.5 * RCP_FFT_SIZE))
+#define CENTER_BAKE      (float2(0.5 + 0.5 * RCP_BAKE_SIZE, 0.5 + 0.5 * RCP_BAKE_SIZE))
+
+// Widen the procedural PSF by shrinking the pupil in the bake grid, not by zooming its frequency
+// spectrum: frequency zoom samples only the centre of the spectrum, which truncates high frequencies
+// and erases the blade diffraction rays. A smaller pupil gives a wider native Airy core and keeps the
+// full spectral content. APERTURE_PSF_SCALE remains an optional frequency-space zoom (1 = full spectrum).
+#ifndef PUPIL_BAKE_SCALE
+    #define PUPIL_BAKE_SCALE 3.0
+#endif
+#ifndef APERTURE_PSF_SCALE
+    #define APERTURE_PSF_SCALE 1.0
+#endif
 
 // 0.20 rather than 0.15: an FFT convolution is periodic, so a light near the left edge whose PSF reaches
 // further than the padding wraps onto the right edge as a ghost of itself. 0.20 costs about 14 percent of
@@ -151,11 +164,14 @@
 #endif
 
 // The per-frame spectra carry no kernel detail and are re-read four times a frame, so they are half
-// float by default: half the bandwidth on the passes that dominate the cost. The kernel and bake
-// textures keep full precision - the dust wing sits about 1e-5 down the kernel's own energy, which 16
-// bits would quantize away.
+// float by default: half the bandwidth on the passes that dominate the cost. HDR/scRGB buffers can
+// drive the DC bin past FP16 max at FFT_SIZE 1024, so those tiers use full precision by default.
 #ifndef IMAGE_16F
-    #define IMAGE_16F 1
+    #if BUFFER_COLOR_SPACE >= 2
+        #define IMAGE_16F 0
+    #else
+        #define IMAGE_16F 1
+    #endif
 #endif
 
 #if IMAGE_16F
@@ -246,8 +262,8 @@ uniform float Threshold <
     ui_type = "drag"; ui_min = -1.0; ui_max = 5.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Threshold";
-    ui_tooltip = "How bright a pixel must be to glow. -1 disables the threshold, so the whole frame glows; Scatter then becomes the exact physical mix. Raise it to keep the glow on lights.";
-> = 0.85;
+    ui_tooltip = "Brightness cutoff in linear light on the tonemapped frame; -1 lets the whole frame glow. Lower it for SDR scenes, or raise Highlight Boost only for clipped lamps.";
+> = 0.5;
 
 uniform float SoftKnee <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
@@ -275,7 +291,7 @@ uniform float HighlightBoost <
     ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Bloom";
     ui_label = "Highlight Boost";
-    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Invents light.";
+    ui_tooltip = "Artistic. Pushes near-clipped highlights higher, so a lamp the game clipped still makes rays and blades. Useful only on clipped lamps; invents light.";
 > = 0.0;
 
 // Veiling glare: light scattering between the lens surfaces. It is a far wider and heavier-tailed blur than
@@ -343,7 +359,7 @@ uniform float ApertureCatEyeAngle <
     ui_type = "drag"; ui_min = -180.0; ui_max = 180.0; ui_step = 1.0;
     ui_category = "Kernel";
     ui_label = "Cat Eye Angle";
-    ui_tooltip = "Which way the cat-eye shape points. One shape serves the whole frame, so it cannot follow the frame angle.";
+    ui_tooltip = "Which way the cat-eye shape points, in degrees. One shape serves the whole frame, so it cannot follow the frame angle.";
 > = 0.0;
 
 uniform float ApertureDispersion <
@@ -357,25 +373,9 @@ uniform float ApertureBeamGain <
     ui_type = "drag"; ui_min = 1.0; ui_max = 8.0; ui_step = 0.05;
     ui_category = "Kernel";
     ui_label = "Beam Emphasis";
-    ui_tooltip = "Lifts the diffraction rays out of the black. Scaled by how far the lens is stopped down: nothing at f/4, full by f/16, because they do not exist wide open.";
+    ui_tooltip = "Artistic. Lifts the diffraction rays out of the black. Starts at a low floor wide open and reaches full by f/16; raise for more ray detail.";
 > = 2.0;
 
-uniform float DustSize <
-    ui_type = "drag"; ui_min = 2.0; ui_max = 100.0; ui_step = 1.0;
-    ui_category = "Lens Dirt";
-    ui_label = "Dust Size";
-    ui_tooltip = "How big the dust grains are, in microns. Coarse grit throws a tight bright ring; fine dust spreads a wide faint haze. 30 suits normal lens dust.";
-> = 30.0;
-
-// Lens Dirt, Dust Gain and Dust Tiling publish from HC_CameraLink.fx now: they are baked into the shared
-// pupil field, so the same specks dim the PSF, the bokeh and the ghosts. Only the scatter of the blocked
-// light is a bloom post-process, so only that stays here.
-uniform float LensDirtScatter <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Lens Dirt";
-    ui_label = "Dust Scatter";
-    ui_tooltip = "Turns the light that dust blocks into a faint haze and wide halo instead of only dimming. 0 is off.";
-> = 0.0;
 #endif
 
 uniform float3 BloomTint <
@@ -400,7 +400,7 @@ uniform float KernelDehaze <
 #if KERNEL_MODE == 1
     #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0Bake Spectrum\0"
 #else
-    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Pupil + Kernel\0Spectrum Magnitude\0Quadrants\0"
+    #define DEBUG_VIEW_ITEMS "Final Composite\0Bloom Only\0Pre-Filtered Input\0Kernel + Core\0Spectrum Magnitude\0Quadrants\0"
 #endif
 
 uniform int DebugView <
@@ -409,7 +409,11 @@ uniform int DebugView <
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
+#if KERNEL_MODE == 1
     ui_tooltip = "Pupil + Kernel shows the glow shape; the other views show the bloom, its input, the spectrum and the bake. Leave at Final Composite.";
+#else
+    ui_tooltip = "Kernel + Core shows the DDS glow shape; the other views show the bloom, its input, the spectrum and the quadrants. Leave at Final Composite.";
+#endif
 > = 0;
 
 // Declared last so the Debug section sits at the bottom of the panel, not the top.
@@ -453,6 +457,8 @@ texture TexKernelB  { Width = FFT_SIZE; Height = FFT_SIZE; Format = SPEC_FMT_B; 
 
 sampler sImageA  { Texture = TexImageA;  AddressU = CLAMP; AddressV = CLAMP; };
 sampler sImageB  { Texture = TexImageB;  AddressU = CLAMP; AddressV = CLAMP; };
+sampler sKernelA { Texture = TexKernelA; AddressU = CLAMP; AddressV = CLAMP; };
+sampler sKernelB { Texture = TexKernelB; AddressU = CLAMP; AddressV = CLAMP; };
 
 storage2D stImageA  { Texture = TexImageA;  };
 storage2D stImageB  { Texture = TexImageB;  };
@@ -482,12 +488,6 @@ storage2D stHC_BloomSlot { Texture = HC_BLOOM_SLOT; };
 sampler sKernelState    { Texture = TexKernelState; };
 storage2D stKernelState { Texture = TexKernelState; };
 
-// Mean fraction of the aperture blocked by dust, reduced once per bake and used by the PSF pass to
-// size the veiling-glare wing. Kept in its own texture because TexBakeState is read by BakeNeeded()
-// in every bake pass, and writing a texel a pass also reads is undefined in D3D11.
-texture TexDustMean { Width = 1; Height = 1; Format = RGBA16F; };
-storage2D stDustMean { Texture = TexDustMean; };
-
 #if KERNEL_MODE == 0
 
 texture TexBloomKernel0 < source = KERNEL_TEXTURE_0; > { Width = FFT_SIZE; Height = FFT_SIZE; Format = RGBA8; };
@@ -510,13 +510,10 @@ sampler sBloomKernel7 { Texture = TexBloomKernel7; AddressU = WRAP; AddressV = W
 #endif
 
 #if KERNEL_MODE == 1
-// One complex pair per texel and nothing read from .zw, so the bake uses the two-channel format the kernel's B
-// spectrum already uses: half the VRAM and half the bytes per bake pass, and a float4 store into RG is accepted.
+// Two-channel float during the row pass (complex), then the column pass stores the real power |S|^2 in .x.
 texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT_B; };
 
 texture TexAperture  { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
-// Two scalars only - the geometric mask and the dust - so RG16F rather than four channels holding one number.
-texture TexPupil     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG16F; };
 texture TexBakeState { Width = 1; Height = 1; Format = R32F; };
 
 sampler sBakeState { Texture = TexBakeState; };
@@ -564,19 +561,8 @@ sampler sBakeSpecLinear
     MipFilter = POINT;
 };
 
-sampler sPupil
-{
-    Texture   = TexPupil;
-    AddressU  = CLAMP;
-    AddressV  = CLAMP;
-    MagFilter = POINT;
-    MinFilter = POINT;
-    MipFilter = POINT;
-};
-
 storage2D stBakeA       { Texture = TexBakeA; };
 storage2D stAperture    { Texture = TexAperture; };
-storage2D stPupil       { Texture = TexPupil; };
 storage2D stBakeState   { Texture = TexBakeState; };
 #endif
 
@@ -681,8 +667,12 @@ float3 SceneLinear(float2 uv)
 
     return (length(uv - 0.5) < 0.004) ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
 #else
-    float3 c = SampleSceneRaw(uv);
-    return DisplayToLinear(c);
+    float3 c = DisplayToLinear(SampleSceneRaw(uv));
+    // Range test, not isfinite/isnan: ReShade 6.8 has no isfinite, and fxc assumes texture values are
+    // finite and folds isnan() away. Both NaN and infinity fail abs(x) < 1e30.
+    if (!all(abs(c) < 1e30))
+        return float3(0.0, 0.0, 0.0);
+    return c;
 #endif
 }
 
@@ -690,6 +680,8 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 {
     // No exposure gain here: multiplying before the threshold and dividing again in the composite
     // cancels exactly once Threshold is -1, so the control would look inert at its default.
+    if (!all(abs(linearColor) < 1e30))
+        return float3(0.0, 0.0, 0.0);
     float3 c = linearColor;
 
     if (HighlightShoulder > 0.0)
@@ -725,14 +717,13 @@ float3 PrefilterLinear(float3 linearColor, float2 uv)
 
 
 // The bloom's entry point: same maths, with its own pixel-softness floor from the bake grid. The cat's
-// eye is passed rather than read because this runs four times per bake texel. The bare geometric mask
-// comes back alongside the attenuated one: DustSumCS needs the pupil's shape on its own, because the
-// light a speck blocks is exactly what the veiling wing has to put back.
-float ApertureMask(float2 d, float catEye, ApertureState pupil, out float maskGeom)
+// eye is passed rather than read because this runs four times per bake texel. Dust comes from the shared
+// pupil field and attenuates the aperture mask here; no separate scatter wing is added.
+float ApertureMask(float2 d, float catEye, ApertureState pupil)
 {
     float dirt;
-    maskGeom = PupilMaskCore(d, catEye, ApertureCatEyeAngle,
-                             3.0 / max(pupil.size * (float)FFT_SIZE, 1.0), pupil, dirt);
+    float maskGeom = PupilMaskCore(d, catEye, ApertureCatEyeAngle,
+                                   3.0 / max(pupil.size * (float)FFT_SIZE, 1.0), pupil, dirt);
     return max(maskGeom * dirt, 0.0);
 }
 
@@ -741,12 +732,13 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil, out float maskGe
 ==============================================================================*/
 
 
-// Beam Emphasis, scaled by how far the lens is stopped down. The rays exist at every aperture but sit three to four
-// orders under the core at f/2.8, so a star wide open is something no camera does. 0 at f/4, full at f/16, where
-// the Airy disk has passed the 5.95 um pitch of a 24 MP sensor.
+// Beam Emphasis, scaled by how far the lens is stopped down. Wide open the rays sit far under the Airy core,
+// so the gain starts at a low but nonzero share and reaches full by f/16. Keeping a nonzero floor lets the
+// control and the blade aperture visibly shape the PSF at every f-number, including f/2.8 and without a
+// working camera link.
 float ApertureRayGain()
 {
-    float stopped = saturate((HCCam_FNumber() - 4.0) / 12.0);
+    float stopped = lerp(0.35, 1.0, saturate((HCCam_FNumber() - 2.0) / 14.0));
     return 1.0 + (max(ApertureBeamGain, 1.0) - 1.0) * stopped;
 }
 
@@ -759,12 +751,17 @@ float BakeSignature()
     // 3.1: the diffraction-ray lift is scaled by how far the lens is stopped down.
     // 3.2: the dust wing is the Fraunhofer lobe of the dust size, normalised to carry half the blocked light.
     // 3.3: the apodization block and the two lens terms the dust wing needs joined the key.
-    #define BAKE_SIGNATURE_VERSION 3.3
+    // 3.4: the aperture PSF is scaled so the Airy core spans multiple FFT texels.
+    // 3.5: the pupil is shifted to the FFT origin so the spectrum has no alternating sign for bilinear resampling.
+    // 3.6: the separate FFT dust-scatter wing was removed; dust now only shapes the shared pupil field.
+    // 3.7: Beam Emphasis has a nonzero floor at every f-number and the aperture PSF is scaled 3x.
+    // 3.8: pupil sits on an exact origin sample and BakePSF samples the power spectrum directly.
+    // 3.9: the PSF is widened by shrinking the pupil in the bake grid, preserving blade diffraction rays.
+    #define BAKE_SIGNATURE_VERSION 3.9
 
     // The link's field signature covers the pupil's shape and the dust, because it bakes those into
-    // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the wing
-    // radius scales with the focal length and the gate width, so those six values have to be hashed here.
-    // The cat's eye is not in the field either - it stores rn, the clip is applied here - so it stays.
+    // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the
+    // cat's eye is not in the field either, so both have to be hashed here.
     float s = 0.5;
     s = HashStep(s, BAKE_SIGNATURE_VERSION);
     s = HashStep(s, HCCam_FieldSignature());
@@ -777,11 +774,6 @@ float BakeSignature()
     s = HashStep(s, HCCam_Rim());
     s = HashStep(s, HCCam_Center());
     s = HashStep(s, HCCam_Ring());
-    s = HashStep(s, HCCam_FocalMm() / 300.0);  // the dust wing's radius is f * theta1 / gate
-    s = HashStep(s, HCCam_GateW() / 60.0);
-
-    s = HashStep(s, LensDirtScatter);
-    s = HashStep(s, DustSize / 100.0);
     s = HashStep(s, (float)BAKE_DISP_STEPS / 64.0);
 
     // Offset away from zero: a freshly created (zeroed) state texture must always read as changed.
@@ -829,7 +821,7 @@ bool KernelNeeded()
 // of per-thread hashing it saved. Keep the hashes in the gated passes unless the dispatch cost
 // changes.
 
-// Photoshop's Levels midtone response, verified against a Photoshop LUT rather than derived:
+// A Levels-style midtone response, verified against a LUT rather than derived:
 // midtone 0.5 is exactly u^2 on 0..1 (every level of the reference LUT matched, 0 mismatches;
 // floor(v^2/255) was off by one level on 55 of them). That is the u^(1/gamma) form PhotoCraft uses
 // (crates/compose/src/adjust/tone.rs, levels_gamma); their shadow-toe branch only applies above
@@ -859,7 +851,11 @@ float3 DehazeKernel(float3 k)
 
 float3 SampleKernel(float2 gridUV)
 {
-    float2 d = gridUV - 0.5;
+    // The kernel array origin is integer texel FFT_SIZE/2 (the inverse applies the matching (-1)^(k+row)
+    // shift), whose UV is centerGrid. Transform offsets from that origin so rotation and scale keep the
+    // peak at FFT_SIZE/2 instead of moving it a grid texel off pivot 0.5.
+    float2 centerGrid = CENTER_GRID;
+    float2 d = gridUV - centerGrid;
 
     float ang = radians(-KernelRotation);
     float ca = cos(ang);
@@ -876,13 +872,22 @@ float3 SampleKernel(float2 gridUV)
     // nothing outside the square is ever read.
     float  reach  = max(abs(d.x), abs(d.y));
     float  window = saturate((0.5 - reach) * (0.5 * (float)FFT_SIZE));
-    float2 kuv    = frac(0.5 + d);
 
 #if KERNEL_MODE == 1
-
-    float3 k = tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb;
-    return DehazeKernel(max(k, 0.0)) * window;
+    // BakePSF centers the PSF on aperture texel BAKE_SIZE/2, whose center is at (o + 0.5) / BAKE_SIZE.
+    // With d measured from centerGrid, aperture UV = peak center + d.
+    float2 kuv = frac(CENTER_BAKE + d);
+    float3 k = max(tex2Dlod(sApertureKernel, float4(kuv, 0.0, 0.0)).rgb, 0.0);
+    if (KernelDehaze <= 0.0)
+        return k * window;
+    // DehazeKernel works in [0,1]; keep its Levels curve from clipping the unnormalized PSF core.
+    // Scaling back after the curve leaves the kernel energy normalization unchanged.
+    float2 peakUv = CENTER_BAKE;
+    float3 peakRgb = max(tex2Dlod(sApertureKernelPoint, float4(peakUv, 0.0, 0.0)).rgb, 0.0);
+    float  peak = max(max(peakRgb.r, peakRgb.g), peakRgb.b);
+    return DehazeKernel(k / max(peak, 1e-6)) * peak * window;
 #else
+    float2 kuv = frac(centerGrid + d);
     float3 k;
     if      (KernelFile == 1) k = tex2Dlod(sBloomKernel1, float4(kuv, 0.0, 0.0)).rgb;
     else if (KernelFile == 2) k = tex2Dlod(sBloomKernel2, float4(kuv, 0.0, 0.0)).rgb;
@@ -915,8 +920,9 @@ void FFTStages1N(uint lane, uint n, uint log2n, bool forward)
     uint halfSize = 1;
     for (uint s = 0; s < log2n; ++s)
     {
-        for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+        if (lane < (n >> 1))
         {
+            uint idx = lane;
             uint j  = idx & (halfSize - 1u);
             uint i0 = (idx << 1) - j;
             uint i1 = i0 + halfSize;
@@ -942,8 +948,9 @@ void FFTStages2N(uint lane, uint n, uint log2n, bool forward)
     uint halfSize = 1;
     for (uint s = 0; s < log2n; ++s)
     {
-        for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+        if (lane < (n >> 1))
         {
+            uint idx = lane;
             uint j  = idx & (halfSize - 1u);
             uint i0 = (idx << 1) - j;
             uint i1 = i0 + halfSize;
@@ -980,8 +987,9 @@ float2 MulPlusI (float2 v) { return float2(-v.y,  v.x); }
 
 void FFTStageHalf1(uint lane, uint n, uint m, bool forward)
 {
-    for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+    if (lane < (n >> 1))
     {
+        uint idx = lane;
         uint j  = idx & (m - 1u);
         uint i0 = (idx << 1) - j;
         uint i1 = i0 + m;
@@ -997,8 +1005,9 @@ void FFTStageHalf1(uint lane, uint n, uint m, bool forward)
 
 void FFTStageHalf2(uint lane, uint n, uint m, bool forward)
 {
-    for (uint idx = lane; idx < (n >> 1); idx += (n >> 1))
+    if (lane < (n >> 1))
     {
+        uint idx = lane;
         uint j  = idx & (m - 1u);
         uint i0 = (idx << 1) - j;
         uint i1 = i0 + m;
@@ -1023,8 +1032,9 @@ void FFTStages1FusedN(uint lane, uint n, uint log2n, bool forward)
     for (; s + 1 < log2n; s += 2)
     {
         uint m = 1u << s;
-        for (uint idx = lane; idx < (n >> 2); idx += (n >> 2))
+        if (lane < (n >> 2))
         {
+            uint idx = lane;
             uint j  = idx & (m - 1u);
             uint i0 = (idx - j) * 4u + j;
             uint i1 = i0 + m, i2 = i0 + 2u * m, i3 = i0 + 3u * m;
@@ -1061,8 +1071,9 @@ void FFTStages2FusedN(uint lane, uint n, uint log2n, bool forward)
     for (; s + 1 < log2n; s += 2)
     {
         uint m = 1u << s;
-        for (uint idx = lane; idx < (n >> 2); idx += (n >> 2))
+        if (lane < (n >> 2))
         {
+            uint idx = lane;
             uint j  = idx & (m - 1u);
             uint i0 = (idx - j) * 4u + j;
             uint i1 = i0 + m, i2 = i0 + 2u * m, i3 = i0 + 3u * m;
@@ -1227,12 +1238,16 @@ void KernelFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     uint row  = dtid.y;
     uint lane = gtid.x;
 
+    float blue0 = 0.0, blue1 = 0.0;
+    bool  second = false;
     for (uint k = lane; k < FFT_SIZE; k += FFT_THREADS)
     {
         float2 g = float2(((float)k + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
         float3 kern = SampleKernel(g);
         g_fft0[GIDX(BitRev(k))] = float2(kern.r, 0.0);
         g_fft1[GIDX(BitRev(k))] = float2(kern.g, 0.0);
+        if (second) blue1 = kern.b; else blue0 = kern.b;
+        second = true;
     }
     barrier();
 
@@ -1246,11 +1261,11 @@ void KernelFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadI
     }
     barrier();
 
+    second = false;
     for (uint k3 = lane; k3 < FFT_SIZE; k3 += FFT_THREADS)
     {
-        float2 g = float2(((float)k3 + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
-        float3 kern = SampleKernel(g);
-        g_fft0[GIDX(BitRev(k3))] = float2(kern.b, 0.0);
+        g_fft0[GIDX(BitRev(k3))] = float2(second ? blue1 : blue0, 0.0);
+        second = true;
     }
     barrier();
 
@@ -1321,179 +1336,34 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
         return;
 
     int2 p = int2((int)dtid.x, (int)dtid.y);
-    float2 d = ((float2)p + 0.5) * RCP_BAKE_SIZE - 0.5;
+    // Put the pupil at the FFT origin (wrapped across the corners) so its Fourier spectrum has no
+    // (-1)^(kx+ky) sign alternation; bilinear resampling of that alternating spectrum carved a
+    // checkerboard of zero lines through the baked PSF.
+    int2 pShift = int2((p.x + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1),
+                       (p.y + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1));
+    // Place the pupil on an exact origin sample (p = 0), not on the half-sample grid p + 0.5:
+    // a half-sample offset leaves a linear phase ramp across the aperture spectrum that hurts
+    // interpolation; an even grid around index 0 keeps the spectrum real for a symmetric pupil.
+    float2 d = ((float2)pShift) * RCP_BAKE_SIZE - 0.5;
 
     // Once for the whole texel: the pupil is a lens property, and the mask below is evaluated four times.
     ApertureState pupil = LoadAperture();
     float catEye = HCCam_CatEye();
 
-    // Dirt is inside the mask already - it comes from the shared field, which the link bakes - so it is stored
-    // beside the bare geometric mask, where the veiling wing reads how much light the dust blocked.
-    float dirt = PupilDirt(d);
+    // Evaluate the mask at a scaled coordinate so the pupil occupies a smaller fraction of the bake
+    // grid; this widens the spatial PSF natively without cropping its spectrum.
+    float2 dMask = d * PUPIL_BAKE_SCALE;
+    float2 o = RCP_BAKE_SIZE * 0.25 * PUPIL_BAKE_SCALE;
+    float2 dA = dMask + float2(-o.x, -o.y);
+    float2 dB = dMask + float2( o.x, -o.y);
+    float2 dC = dMask + float2(-o.x,  o.y);
+    float2 dD = dMask + float2( o.x,  o.y);
 
-    float2 o = RCP_BAKE_SIZE * 0.25;
-    float2 dA = d + float2(-o.x, -o.y);
-    float2 dB = d + float2( o.x, -o.y);
-    float2 dC = d + float2(-o.x,  o.y);
-    float2 dD = d + float2( o.x,  o.y);
-
-    // One mask, four sub-texel taps. The three channels used to be computed separately with identical inputs and
-    // then transformed as two identical complexes, of which only the first was ever read.
-    float mA, mB, mC, mD;
-    float m = (ApertureMask(dA, catEye, pupil, mA) + ApertureMask(dB, catEye, pupil, mB)
-             + ApertureMask(dC, catEye, pupil, mC) + ApertureMask(dD, catEye, pupil, mD)) * 0.25;
-    float geom = (mA + mB + mC + mD) * 0.25;
+    // One mask, four sub-texel taps. Dust from the shared pupil field is already folded into each tap.
+    float m = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
+             + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
 
     tex2Dstore(stBakeA, p, float4(m, 0.0, 0.0, 0.0));
-
-    // x is the geometric mask on its own, y the dust: DustSumCS needs the pupil's shape without the dirt in it,
-    // and the light that dirt blocks separately, because that light has to reappear as the veiling wing.
-    tex2Dstore(stPupil, p, float4(geom, dirt, 0.0, 0.0));
-}
-
-// One reduction for every bake statistic. Both callers dispatch a single group, so the sum lands on
-// thread 0 and the tree is written once rather than twice.
-groupshared float4 g_bake_stats[DUST_SUM_THREADS];
-
-float4 BakeStatsSum(uint tid, float4 v)
-{
-    g_bake_stats[tid] = v;
-    barrier();
-
-    for (uint s = DUST_SUM_THREADS / 2u; s > 0u; s >>= 1)
-    {
-        if (tid < s)
-            g_bake_stats[tid] += g_bake_stats[tid + s];
-        barrier();
-    }
-
-    return g_bake_stats[0];
-}
-
-// Mean fraction of the aperture that dust blocks. Scatter is incoherent, so the veiling wing needs
-// a global figure - a per-texel value has no meaning in PSF space, which is the whole point of the
-// transform. Reduced here, once per bake, so it costs nothing per frame.
-[shader("compute")]
-void DustSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
-{
-    if (!BakeNeeded())
-        return;
-
-    uint tid = gtid.x;
-
-    if (LensDirtScatter <= 0.0)
-    {
-        if (tid == 0)
-            tex2Dstore(stDustMean, int2(0, 0), float4(0.0, 0.0, 0.0, 0.0));
-        return;
-    }
-
-    float blocked = 0.0;
-    float weight  = 0.0;
-
-    const uint count = BAKE_SIZE * BAKE_SIZE;
-    for (uint i = tid; i < count; i += DUST_SUM_THREADS)
-    {
-        int2   p   = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
-        float4 pup = tex2Dfetch(stPupil, p);                  // x = geometric mask, y = dirt
-
-        // The mask straight out of the bake, not divided back out of the attenuated mask. The
-        // division was impossible where the dust is opaque - an opaque speck and the outside of the
-        // pupil both read zero - and a speck is exactly the dust that blocks the most light, so the
-        // figure that sizes the veiling wing ignored all of it.
-        float mask = saturate(pup.x);
-
-        blocked += (1.0 - pup.y) * mask;
-        weight  += mask;
-    }
-
-    float2 sums = BakeStatsSum(tid, float4(blocked, weight, 0.0, 0.0)).xy;
-
-    if (tid == 0)
-    {
-        float mean = (sums.y > 1e-6) ? (sums.x / sums.y) : 0.0;
-        tex2Dstore(stDustMean, int2(0, 0), float4(saturate(mean), 0.0, 0.0, 0.0));
-    }
-}
-
-// Mean of the finished PSF, which is what the veiling wing has to be a share of. Folded in here
-// rather than in BakePSFCS because the wing needs the whole grid's mean, and one texel cannot know
-// another's value. Bake-time only, like the rest of the bake.
-[shader("compute")]
-void WingSumCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
-{
-    if (!BakeNeeded())
-        return;
-
-    uint tid = gtid.x;
-
-    if (LensDirtScatter <= 0.0)
-    {
-        if (tid == 0)
-        {
-            float4 stat = tex2Dfetch(stDustMean, int2(0, 0));
-            tex2Dstore(stDustMean, int2(0, 0), float4(stat.x, 0.0, 0.0, 0.0));
-        }
-        return;
-    }
-
-    float sum = 0.0;
-
-    const uint count = BAKE_SIZE * BAKE_SIZE;
-    for (uint i = tid; i < count; i += DUST_SUM_THREADS)
-    {
-        int2  p = int2((int)(i % BAKE_SIZE), (int)(i / BAKE_SIZE));
-        float2 v = tex2Dfetch(stAperture, p).rg;              // the red and green spectra, as complex pairs
-        sum += 0.5 * (v.x + v.y);
-    }
-
-    float total = BakeStatsSum(tid, float4(sum, 0.0, 0.0, 0.0)).x;
-
-    if (tid == 0)
-    {
-        float4 stat = tex2Dfetch(stDustMean, int2(0, 0));
-        float mean = total * RCP_BAKE_SIZE * RCP_BAKE_SIZE;
-        tex2Dstore(stDustMean, int2(0, 0), float4(stat.x, 0.0, max(mean, 0.0), 0.0));
-    }
-}
-
-// The dust wing, as a diffraction lobe. Particles far larger than the wavelength extinguish twice their geometric area
-// (Q_ext = 2): half absorbed, half diffracted into a forward lobe whose first zero is at sin(theta) = 1.22 lambda / D.
-// The PSF grid spans the frame, so the whole lobe is inside it and the wing carries half the blocked light. A
-// Gaussian of sigma = 0.53 r1 puts 84 % of its energy inside the Airy core, and its normalisation is exact.
-
-void BakeWingCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
-{
-    if (!BakeNeeded() || LensDirtScatter <= 0.0 || dtid.x >= BAKE_SIZE || dtid.y >= BAKE_SIZE)
-        return;
-
-    int2   o  = int2((int)dtid.x, (int)dtid.y);
-    float2 dC = (float2(o) - (float)(BAKE_SIZE / 2)) * RCP_BAKE_SIZE;
-
-    float4 stat    = tex2Dfetch(stDustMean, int2(0, 0));
-    float  blocked = saturate(stat.x);
-    float  meanPsf = max(stat.z, 1e-8);
-
-    // First zero of the lobe: sin(theta1) = 1.22 lambda / D, the image displacement is f * theta1, and the gate is
-    // whatever the link publishes - the same dust covers a larger fraction of a crop sensor. That displacement is
-    // a fraction of the frame width, and ContentSize().x is the fraction of the grid the frame occupies, so the
-    // product is in the grid units dC uses. Resolution drops out either way: the grid and the radius both scale
-    // with the buffer, so 30 um behind a 50 mm on full frame is 0.031 of a frame, i.e. 60 px at 1080p.
-    float theta1 = 1.22 * 0.00055 / (max(DustSize, 2.0) * 0.001);
-    float r1     = max(HCCam_FocalMm() * theta1 / HCCam_GateW() * ContentSize().x, 2.0 * RCP_BAKE_SIZE);
-
-    // sigma = 0.53 r1 puts 84 % of a Gaussian's energy inside that first ring, which is what the Airy core holds.
-    // The amplitude is exact rather than tuned: the 2D sum of exp(-r^2 / 2 sigma^2) over the grid is
-    // 2 pi sigma^2 / step^2, and the target is half the blocked light in kernel-energy units.
-    float sigma = max(0.53 * r1, 1.5 * RCP_BAKE_SIZE);
-    float amp   = 0.5 * blocked * meanPsf / (6.2831853 * sigma * sigma);
-
-    float r2   = dot(dC, dC);
-    float wing = amp * exp(-r2 / (2.0 * sigma * sigma));
-
-    float4 psf = tex2Dfetch(stAperture, o);
-    psf.rgb += LensDirtScatter * wing;
-    tex2Dstore(stAperture, o, psf);
 }
 
 [shader("compute")]
@@ -1536,8 +1406,12 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
+        // BakePSFCS only needs |S|^2. Store the power spectrum as a real scalar instead of a complex
+        // field so dispersion resampling interpolates power directly rather than interpolating complex
+        // values and cancelling adjacent bins when the phase changes.
         float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
-        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(r.x, r.y, 0.0, 0.0));
+        float  power = dot(r, r);
+        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
     }
     barrier();
 }
@@ -1575,12 +1449,13 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         float s = 1.0 + disp * (2.0 * t - 1.0);
         s = max(s, 0.05);
 
-        float2 uvS = frac(dC / s + 0.5 * RCP_BAKE_SIZE);
+        // APERTURE_PSF_SCALE maps the core across several FFT texels; without it the physical scale is
+        // sub-texel and the kernel collapses to almost a delta. Dispersion still stretches radially by s.
+        float2 uvS = frac(dC / (s * APERTURE_PSF_SCALE) + 0.5 * RCP_BAKE_SIZE);
 
         // Linear, not a truncated texel fetch: this is a fractional resample of a periodic spectrum, and
         // truncating it printed stair-steps across the spectral fan.
-        float4 a  = tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0));
-        float  m2 = dot(a.xy, a.xy) / (s * s);
+        float  m2 = tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0)).x / (s * s);
         float3 w  = DispWeight(t);
 
         acc  += w * m2;
@@ -1593,9 +1468,6 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     acc /= max(wSum, 1e-6);
 
     float3 psf = pow(max(acc, 0.0), 1.0 / ApertureRayGain());
-
-    // The dust-scatter wing is not added here: it is a share of the mean of what this pass just wrote,
-    // and no texel can see the others. WingSumCS reduces the grid and BakeWingCS adds the wing.
 
     tex2Dstore(stAperture, o, float4(psf, 1.0));
 }
@@ -1633,7 +1505,10 @@ void KernelCommitCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float3 energy = 1.0 / max(dc, 1e-8);
     energy = lerp(energy, float3(1.0, 1.0, 1.0), step(dc, float3(1e-8, 1e-8, 1e-8)));
 
-    float3 centre = SampleKernel(float2(0.5, 0.5));
+    // Grid UV 0.5 is halfway between the two centre samples; the inverse-shift origin is the integer
+    // texel at FFT_SIZE/2, whose centre is 0.5 + 0.5/FFT_SIZE.
+    float2 centerGrid = CENTER_GRID;
+    float3 centre = SampleKernel(centerGrid);
     float  peak   = max(max(centre.r, centre.g), max(centre.b, 1e-8));
 
     tex2Dstore(stKernelEnergy, int2(0, 0), float4(energy, peak));
@@ -1657,6 +1532,7 @@ bool BloomNeeded()
     Image fft
 ==============================================================================*/
 
+[shader("compute")]
 void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 {
     if (!BloomNeeded())
@@ -1679,14 +1555,36 @@ void ImageFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     float blue0 = 0.0, blue1 = 0.0;
     bool  second = false;
 
+    // GridToScreen divides by ContentSize, so one grid cell covers RCP_FFT_SIZE / ContentSize in screen UV.
+    float2 cell = RCP_FFT_SIZE / ContentSize();
+    float2 quarter = cell * 0.25;
+
     for (uint k = lane; k < FFT_SIZE; k += FFT_THREADS)
     {
         float2 g = float2(((float)k + 0.5) * RCP_FFT_SIZE, ((float)row + 0.5) * RCP_FFT_SIZE);
         float2 s = GridToScreen(g);
 
+        // One cell covers several screen pixels, so a single center tap misses small glints between grid
+        // centers. Average the four quarter-cell taps instead: this is a 2x2 prefilter of the bright pass.
         float3 c = float3(0.0, 0.0, 0.0);
-        if (s.x >= 0.0 && s.x <= 1.0 && s.y >= 0.0 && s.y <= 1.0)
-            c = PrefilterLinear(SceneLinear(s), s);
+        float valid = 0.0;
+        [unroll]
+        for (int qy = 0; qy < 2; ++qy)
+        {
+            [unroll]
+            for (int qx = 0; qx < 2; ++qx)
+            {
+                float2 s2 = s + float2((qx == 0) ? -quarter.x : quarter.x,
+                                       (qy == 0) ? -quarter.y : quarter.y);
+                if (s2.x >= 0.0 && s2.x <= 1.0 && s2.y >= 0.0 && s2.y <= 1.0)
+                {
+                    c += PrefilterLinear(SceneLinear(s2), s2);
+                    valid += 1.0;
+                }
+            }
+        }
+        if (valid > 0.0)
+            c /= valid;
 
         g_fft0[GIDX(BitRev(k))] = float2(c.r, c.g);
         if (second) blue1 = c.b; else blue0 = c.b;
@@ -2010,8 +1908,8 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     else if (DebugView == 3)
     {
         // Pupil and kernel side by side. Each half is a square window in kernel space, so the
-        // frame's aspect cannot stretch the pattern; both are normalized to their own peak and
-        // never apply artistic controls (Beam Emphasis), or the view cannot be trusted.
+        // frame's aspect cannot stretch the pattern; both are normalized to their own peak. The kernel
+        // half shows the baked PSF (including Beam Emphasis and Kernel Dehaze), matching what is convolved.
         float2 px     = uv * float2(BUFFER_WIDTH, BUFFER_HEIGHT);
         float  side   = min(BUFFER_WIDTH * 0.5, BUFFER_HEIGHT);
         bool   right  = uv.x >= 0.5;
@@ -2024,46 +1922,62 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 #if KERNEL_MODE == 1
         if (right)
         {
-            float3 ks = tex2Dlod(sApertureKernelPoint, float4(k, 0.0, 0.0)).rgb;
-            float3 kc = tex2Dlod(sApertureKernelPoint, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+            float2 viewUv = CENTER_GRID + (k - 0.5) * 0.5;
+            float3 ks = SampleKernel(viewUv);
+            float3 kc = SampleKernel(CENTER_GRID);
             float  kp = max(max(kc.r, max(kc.g, kc.b)), 1e-12);
-            v = DehazeKernel(saturate(ks / kp));
+            v = saturate(ks / kp);
         }
         else
         {
             // The pupil is a scalar mask, not a per-channel bake: dispersion is a frequency-domain step in
-            // BakePSFCS, so it cannot show up here as color. The view is the mask, faded where dirt blocks it.
-            float4 pup = tex2Dlod(sPupil, float4(k, 0.0, 0.0));
-            v = saturate(float3(pup.x, pup.x, pup.x) * pup.y);
+            // BakePSFCS, so it cannot show up here as color. Re-evaluate the shared pupil field at this pixel;
+            // dust comes from the same Camera Link field and fades the mask.
+            ApertureState pupilDebug = LoadAperture();
+            float dirtDebug;
+            float geomDebug = PupilMaskCore((k - 0.5) * PUPIL_BAKE_SCALE, HCCam_CatEye(), ApertureCatEyeAngle,
+                                            3.0 / max(pupilDebug.size * (float)FFT_SIZE, 1.0),
+                                            pupilDebug, dirtDebug);
+            v = saturate(float3(geomDebug, geomDebug, geomDebug) * dirtDebug);
         }
 #else
         // A DDS kernel has no pupil: full PSF on the left, its core at 2x on the right.
-        float2 kk = right ? (0.5 + (k - 0.5) * 0.5) : k;
+        float2 kk = CENTER_GRID + (k - 0.5) * (right ? 0.5 : 1.0);
         float  kp = max(tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a, 1e-12);
         v = saturate(max(SampleKernel(kk), 0.0) / kp);
 #endif
 
-        outc = pow(saturate(v), 1.0 / 2.2) * inside;
+        outc = saturate(v) * inside;
         if (abs(uv.x - 0.5) * BUFFER_WIDTH < 1.5)
             outc = float3(0.08, 0.08, 0.08);
     }
     else if (DebugView == 4)
     {
-        // Normalized to its own DC, so black means "the spectrum is empty" rather than "the numbers
-        // are small": an unnormalized view reads as a dead pipeline even when it is working.
-        float  m  = length(tex2D(sImageA, uv).xy) + length(tex2D(sImageA, uv).zw)
-                  + length(tex2D(sImageB, uv).xy);
-        float4 a0 = tex2Dlod(sImageA, float4(0.001, 0.001, 0.0, 0.0));
-        float4 b0 = tex2Dlod(sImageB, float4(0.001, 0.001, 0.0, 0.0));
-        float  m0 = max(length(a0.xy) + length(a0.zw) + length(b0.xy), 1e-20);
-        outc = saturate(log(1.0 + 200.0 * (m / m0)) / log(201.0)).xxx;
+        // Center DC and show the kernel-weighted product, not the raw forward image transform: the inverse
+        // passes stand down for this view, so multiplying image and kernel spectra here is the only place the
+        // kernel shape can show up. Normalized to the image DC so the view is resolution-independent.
+        float2 uv4 = frac(uv + 0.5);
+        float4 ia  = tex2D(sImageA, uv4);
+        float4 ka  = tex2D(sKernelA, uv4);
+        float4 ib  = tex2D(sImageB, uv4);
+        float4 kb  = tex2D(sKernelB, uv4);
+        float3 ke  = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+
+        float  m   = length(ComplexMul(ia.xy, ka.xy)) * ke.r
+                   + length(ComplexMul(ia.zw, ka.zw)) * ke.g
+                   + length(ComplexMul(ib.xy, kb.xy)) * ke.b;
+
+        float2 dcUv = 0.5 * RCP_FFT_SIZE;
+        float4 a0  = tex2Dlod(sImageA, float4(dcUv, 0.0, 0.0));
+        float4 b0  = tex2Dlod(sImageB, float4(dcUv, 0.0, 0.0));
+        float  m0  = max(length(a0.xy) + length(a0.zw) + length(b0.xy), 1e-20);
+        outc = saturate(log(1.0 + 30.0 * (m / m0)) / log(31.0)).xxx;
     }
 #if KERNEL_MODE == 1
     else if (DebugView == 6)
     {
         float2 uv8 = frac(uv + 0.5);
-        float4 s8  = tex2Dlod(sBakeSpec, float4(uv8, 0.0, 0.0));
-        float  m8  = length(s8.xy) + length(s8.zw);
+        float  m8  = max(tex2Dlod(sBakeSpec, float4(uv8, 0.0, 0.0)).x, 0.0);
         outc = saturate(log(1.0 + 200.0 * m8) / log(201.0)).xxx;
     }
 #endif
@@ -2075,32 +1989,27 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 
         if (q5.x < 1.0 && q5.y < 1.0)
         {
-#if KERNEL_MODE == 1
-
-            float2 kuv5 = 0.5 + (l - 0.5) * 0.5;
-            float3 ks5  = tex2Dlod(sApertureKernelPoint, float4(kuv5, 0.0, 0.0)).rgb;
-            float3 kc5  = tex2Dlod(sApertureKernelPoint, float4(0.5, 0.5, 0.0, 0.0)).rgb;
+            float2 kuv5 = CENTER_GRID + (l - 0.5) * 0.5;
+            float3 ks5  = SampleKernel(kuv5);
+            float3 kc5  = SampleKernel(CENTER_GRID);
             float  kp5  = max(max(kc5.r, max(kc5.g, kc5.b)), 1e-12);
-            float3 kv5  = pow(saturate(ks5 / kp5), ApertureRayGain());
-            outc = pow(saturate(kv5), 1.0 / 2.2);
-#else
-            outc = pow(saturate(max(SampleKernel(l), 0.0)), 1.0 / 2.2);
-#endif
+            outc = saturate(ks5 / kp5);
         }
         else if (q5.x >= 1.0 && q5.y < 1.0)
             outc = max(BloomAt(l), 0.0);
         else if (q5.x < 1.0 && q5.y >= 1.0)
         {
-            float4 a = tex2D(sImageA, l);
+            // The inverse pass has already overwritten TexImageA with the spatial (R, G, B) bloom; only
+            // TexImageB still holds a frequency spectrum (blue), so reading A here mixed the scene into the tile.
             float4 b = tex2D(sImageB, l);
-            float m = length(a.xy) + length(a.zw) + length(b.xy);
+            float m = length(b.xy);
             outc = log(1.0 + 5.0 * m).xxx;
         }
         else
         {
 
             float pk5 = tex2Dlod(sKernelEnergy, float4(0.5, 0.5, 0.0, 0.0)).a;
-            outc = saturate((log10(max(pk5, 1e-9)) + 9.0) / 9.0).xxx;
+            outc = saturate((log10(max(pk5, 1e-3)) + 3.0) / 9.0).xxx;
         }
     }
 
@@ -2120,7 +2029,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     #define TECHNIQUE_LABEL "HC FFT Bloom - Procedural Aperture"
     #define TECHNIQUE_TIP \
         "Bloom whose glow shape is baked from the aperture in HC Camera Link,\n" \
-        "so blades, dust and cat-eye reach it. Cost does not grow with the glow size.\n" \
+        "so blades, Camera Link dust and cat-eye reach it. Cost does not grow with the glow size.\n" \
         "Threshold -1 makes everything glow.\n" \
         "Debug view 3 shows the pupil and glow shape."
 #else
@@ -2153,12 +2062,9 @@ technique TECHNIQUE_NAME <
 {
 #if KERNEL_MODE == 1
     pass BakeAperture { ComputeShader = BakeApertureCS<16, 16, 1>; DispatchSizeX = BAKE_SIZE / 16; DispatchSizeY = BAKE_SIZE / 16; DispatchSizeZ = 1; }
-    pass DustSum      { ComputeShader = DustSumCS<DUST_SUM_THREADS, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
     pass BakeFFTX     { ComputeShader = BakeFFTXCS<BAKE_THREADS, 1, 1>; DispatchSizeX = 1;         DispatchSizeY = BAKE_SIZE; DispatchSizeZ = 1; }
     pass BakeFFTY     { ComputeShader = BakeFFTYCS<1, BAKE_THREADS, 1>; DispatchSizeX = BAKE_SIZE; DispatchSizeY = 1;         DispatchSizeZ = 1; }
     pass BakePSF      { ComputeShader = BakePSFCS<16, 16, 1>; DispatchSizeX = BAKE_SIZE / 16; DispatchSizeY = BAKE_SIZE / 16; DispatchSizeZ = 1; }
-    pass WingSum      { ComputeShader = WingSumCS<DUST_SUM_THREADS, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
-    pass BakeWing     { ComputeShader = BakeWingCS<16, 16, 1>; DispatchSizeX = BAKE_SIZE / 16; DispatchSizeY = BAKE_SIZE / 16; DispatchSizeZ = 1; }
     pass BakeCommit   { ComputeShader = BakeCommitCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
 #endif
 

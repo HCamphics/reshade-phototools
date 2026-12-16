@@ -49,18 +49,25 @@ float CornerMm()
     return length(SensorHalfMm(ReShade::AspectRatio));
 }
 
+// The active sensor width in millimeters: a render narrower than the gate aspect crops the horizontal span,
+// so using the gate width would understate pixels per millimeter (and every corner shift and CoC with it).
+float ActiveSensorWidth()
+{
+    return max(2.0 * SensorHalfMm(ReShade::AspectRatio).x, 1e-3);
+}
+
 // Pixels per millimeter of sensor *radius*, which is the scale the CoC law needs because a CoC is a radius
 // and the thin-lens form gives a diameter. Half the plane scale below - do not use it for a distance.
 float PixelsPerMm()
 {
-    return 0.5 * ((float)BUFFER_WIDTH / max(HCCam_GateW(), 1.0)) * 1000.0;
+    return 0.5 * ((float)BUFFER_WIDTH / ActiveSensorWidth()) * 1000.0;
 }
 
 // Pixels per millimeter on the sensor plane: the full scale, for distances rather than radii. A lateral
 // chromatic aberration is a displacement, so it quotes against this one - getting them mixed up doubles it.
 float PixelsPerMmPlane()
 {
-    return (float)BUFFER_WIDTH / max(HCCam_GateW(), 1.0);
+    return (float)BUFFER_WIDTH / ActiveSensorWidth();
 }
 
 // k, the CoC in pixels a surface has at half the focus distance. Everything else is SignedCoCPixels.
@@ -77,6 +84,14 @@ float LensCoCSlopeK(float focusM, float focalMm, float fNumber)
 float LensSignedCoCPixels(float depthM, float k, float focusM)
 {
     return k * (max(focusM, 1e-3) / max(depthM, 1e-3) - 1.0);
+}
+
+// Longitudinal CA fades quickly as the iris closes; the reference is wide open f/1.4.
+#define HC_LENS_LOCA_REF_FNUMBER 1.4
+
+float LensLoCAAperture()
+{
+    return pow(saturate(HC_LENS_LOCA_REF_FNUMBER / max(HCCam_FNumber(), 1.0)), 2.0);
 }
 
 #endif // HC_LENS_INCLUDED

@@ -14,7 +14,9 @@
       CIELAB  the classic. Its hue linearity is the worst of the four - blues drift toward purple when
               lightness moves - so it is kept for matching published Lab numbers, not because it is good.
       ICtCp   BT.2100. Defined for HDR, and the only one that needs the PQ transfer. Not for casual use: its
-              input is BT.2020, not sRGB, so the primaries are crossed first (HCColor_SRGBToRec2020).
+              input is BT.2020, not sRGB, so the primaries are crossed first (HCColor_SRGBToRec2020). The
+              transform here takes SDR-white-normalised linear; HC_Mastering's ICtCp working space scales to
+              absolute PQ (100/10000) and uses its own absolute anchors (18% gray I = 0.348, white = 0.508).
       IPT     best hue linearity of the four, but its I is not luminance, so it is the wrong space for a
               tone curve and the right one for a hue shift.
 
@@ -49,9 +51,10 @@
 /*------------------------------------------------------------------------------
     Per-space reference values, in space index order
 
-    Lmid is the lightness of linear 18% gray. It is the anchor for the tone masks, the contrast pivot and the
-    split-toning zone weights, and anchoring there instead of at a literal 0.5 is what keeps those controls
-    meaningful in ICtCp, where PQ puts that gray at 0.82.
+    Lmid is the lightness of linear 18% gray for the normalised transform here (1.0 = SDR white). It is the
+    anchor for the tone masks, the contrast pivot and the split-toning zone weights in every working space except
+    ICtCp: HC_Mastering's ICtCp dispatch scales to absolute PQ and uses its own anchors (18% gray 0.347967, white
+    0.508078), so the ICtCp rows here are kept for the derivation test, not read by the grade.
 
     cmax is the chroma of pure red, which is what normalizes vibrance and sizes a split tint.
 

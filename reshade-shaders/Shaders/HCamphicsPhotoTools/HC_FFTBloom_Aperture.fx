@@ -12,12 +12,9 @@
     cat's eye, dispersion, beam emphasis and lens dust all reach it. This file adds the bake, which
     only does work when one of those controls changes:
 
-        BakeAperture  pupil and dust -> PSF field
-        DustSum       mean fraction of the pupil the dust blocks
+        BakeAperture  pupil and Camera Link dust -> PSF field
         BakeFFTX/Y    transform the PSF
         BakePSF       spectral dispersion and beam emphasis
-        WingSum       mean of the finished PSF, for the dust wing
-        BakeWing      dust-scatter wing, as a share of that mean
         BakeCommit    store the signature that gates the chain
 
     The bake runs on a 2x oversampled grid so the PSF holds its shape at small radii; FTB_QUALITY
