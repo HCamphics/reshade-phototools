@@ -984,8 +984,16 @@ def test_psf_balance():
           bool(re.search(r'acc\s*/\=\s*max\(wSum', text)))
     check('bake samples the spectrum with dC centered on the DC texel',
           bool(re.search(r'\(float2\(o\)\s*-\s*\(float\)\(BAKE_SIZE\s*/\s*2\)\)', text)))
-    check('procedural PSF is scaled so its core spans multiple FFT texels',
-          '#define APERTURE_PSF_SCALE 3.0' in text
+    check('pupil sits on an exact origin sample',
+          'float2 d = ((float2)pShift) * RCP_BAKE_SIZE - 0.5;' in text)
+    check('aperture column FFT stores power and BakePSF samples it linearly',
+          'float  power = dot(r, r);' in text
+          and 'tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0)).x / (s * s)' in text
+          and 'dot(a.xy, a.xy)' not in text)
+    check('procedural PSF is widened by shrinking the pupil, preserving the spectrum',
+          '#define PUPIL_BAKE_SCALE 3.0' in text
+          and '#define APERTURE_PSF_SCALE 1.0' in text
+          and 'float2 dMask = d * PUPIL_BAKE_SCALE;' in text
           and 'dC / (s * APERTURE_PSF_SCALE)' in text)
     check('aperture kernel sampling aligns the PSF center to half a bake texel',
           'float2 centerGrid = float2(0.5 + 0.5 * RCP_FFT_SIZE' in text
@@ -1162,7 +1170,7 @@ def test_dust_wing():
     check('aperture mask still folds shared Camera Link dust into the pupil',
           'max(maskGeom * dirt, 0.0)' in code and 'HCCam_FieldSignature()' in code)
     check('pupil debug view reads the shared aperture field directly',
-          'PupilMaskCore(k - 0.5' in code)
+          'PupilMaskCore((k - 0.5) * PUPIL_BAKE_SCALE' in code)
     check('the bake signature was bumped for the dust-wing removal',
           bool(re.search(r'BAKE_SIGNATURE_VERSION 3\.[0-9]', code)))
 

@@ -130,12 +130,15 @@
 #define RCP_BAKE_SIZE    (1.0 / BAKE_SIZE)
 #define INV_SQRT_BAKE    rsqrt((float)BAKE_SIZE)
 
-// The procedural aperture PSF is physically a very small Airy core relative to the frame grid. At 1:1 it
-// collapses into roughly one FFT texel and the bloom reads as a sharp copy of the scene. This artistic scale
-// widens the PSF so its core spans several FFT texels while keeping the blade spikes tight; KernelScale still
-// zooms it further.
+// Widen the procedural PSF by shrinking the pupil in the bake grid, not by zooming its frequency
+// spectrum: frequency zoom samples only the centre of the spectrum, which truncates high frequencies
+// and erases the blade diffraction rays. A smaller pupil gives a wider native Airy core and keeps the
+// full spectral content. APERTURE_PSF_SCALE remains an optional frequency-space zoom (1 = full spectrum).
+#ifndef PUPIL_BAKE_SCALE
+    #define PUPIL_BAKE_SCALE 3.0
+#endif
 #ifndef APERTURE_PSF_SCALE
-    #define APERTURE_PSF_SCALE 3.0
+    #define APERTURE_PSF_SCALE 1.0
 #endif
 
 // 0.20 rather than 0.15: an FFT convolution is periodic, so a light near the left edge whose PSF reaches
@@ -494,8 +497,7 @@ sampler sBloomKernel7 { Texture = TexBloomKernel7; AddressU = WRAP; AddressV = W
 #endif
 
 #if KERNEL_MODE == 1
-// One complex pair per texel and nothing read from .zw, so the bake uses the two-channel format the kernel's B
-// spectrum already uses: half the VRAM and half the bytes per bake pass, and a float4 store into RG is accepted.
+// Two-channel float during the row pass (complex), then the column pass stores the real power |S|^2 in .x.
 texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT_B; };
 
 texture TexAperture  { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
@@ -740,7 +742,9 @@ float BakeSignature()
     // 3.5: the pupil is shifted to the FFT origin so the spectrum has no alternating sign for bilinear resampling.
     // 3.6: the separate FFT dust-scatter wing was removed; dust now only shapes the shared pupil field.
     // 3.7: Beam Emphasis has a nonzero floor at every f-number and the aperture PSF is scaled 3x.
-    #define BAKE_SIGNATURE_VERSION 3.7
+    // 3.8: pupil sits on an exact origin sample and BakePSF samples the power spectrum directly.
+    // 3.9: the PSF is widened by shrinking the pupil in the bake grid, preserving blade diffraction rays.
+    #define BAKE_SIGNATURE_VERSION 3.9
 
     // The link's field signature covers the pupil's shape and the dust, because it bakes those into
     // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the
@@ -1317,17 +1321,23 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     // checkerboard of zero lines through the baked PSF.
     int2 pShift = int2((p.x + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1),
                        (p.y + (BAKE_SIZE / 2)) & (BAKE_SIZE - 1));
-    float2 d = ((float2)pShift + 0.5) * RCP_BAKE_SIZE - 0.5;
+    // Place the pupil on an exact origin sample (p = 0), not on the half-sample grid p + 0.5:
+    // a half-sample offset leaves a linear phase ramp across the aperture spectrum that hurts
+    // interpolation; an even grid around index 0 keeps the spectrum real for a symmetric pupil.
+    float2 d = ((float2)pShift) * RCP_BAKE_SIZE - 0.5;
 
     // Once for the whole texel: the pupil is a lens property, and the mask below is evaluated four times.
     ApertureState pupil = LoadAperture();
     float catEye = HCCam_CatEye();
 
-    float2 o = RCP_BAKE_SIZE * 0.25;
-    float2 dA = d + float2(-o.x, -o.y);
-    float2 dB = d + float2( o.x, -o.y);
-    float2 dC = d + float2(-o.x,  o.y);
-    float2 dD = d + float2( o.x,  o.y);
+    // Evaluate the mask at a scaled coordinate so the pupil occupies a smaller fraction of the bake
+    // grid; this widens the spatial PSF natively without cropping its spectrum.
+    float2 dMask = d * PUPIL_BAKE_SCALE;
+    float2 o = RCP_BAKE_SIZE * 0.25 * PUPIL_BAKE_SCALE;
+    float2 dA = dMask + float2(-o.x, -o.y);
+    float2 dB = dMask + float2( o.x, -o.y);
+    float2 dC = dMask + float2(-o.x,  o.y);
+    float2 dD = dMask + float2( o.x,  o.y);
 
     // One mask, four sub-texel taps. Dust from the shared pupil field is already folded into each tap.
     float m = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
@@ -1376,8 +1386,12 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 
     for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
     {
+        // BakePSFCS only needs |S|^2. Store the power spectrum as a real scalar instead of a complex
+        // field so dispersion resampling interpolates power directly rather than interpolating complex
+        // values and cancelling adjacent bins when the phase changes.
         float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
-        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(r.x, r.y, 0.0, 0.0));
+        float  power = dot(r, r);
+        tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
     }
     barrier();
 }
@@ -1421,8 +1435,7 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 
         // Linear, not a truncated texel fetch: this is a fractional resample of a periodic spectrum, and
         // truncating it printed stair-steps across the spectral fan.
-        float4 a  = tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0));
-        float  m2 = dot(a.xy, a.xy) / (s * s);
+        float  m2 = tex2Dlod(sBakeSpecLinear, float4(uvS, 0.0, 0.0)).x / (s * s);
         float3 w  = DispWeight(t);
 
         acc  += w * m2;
@@ -1902,7 +1915,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
             // dust comes from the same Camera Link field and fades the mask.
             ApertureState pupilDebug = LoadAperture();
             float dirtDebug;
-            float geomDebug = PupilMaskCore(k - 0.5, HCCam_CatEye(), ApertureCatEyeAngle,
+            float geomDebug = PupilMaskCore((k - 0.5) * PUPIL_BAKE_SCALE, HCCam_CatEye(), ApertureCatEyeAngle,
                                             3.0 / max(pupilDebug.size * (float)FFT_SIZE, 1.0),
                                             pupilDebug, dirtDebug);
             v = saturate(float3(geomDebug, geomDebug, geomDebug) * dirtDebug);
@@ -1944,8 +1957,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     else if (DebugView == 6)
     {
         float2 uv8 = frac(uv + 0.5);
-        float4 s8  = tex2Dlod(sBakeSpec, float4(uv8, 0.0, 0.0));
-        float  m8  = length(s8.xy) + length(s8.zw);
+        float  m8  = max(tex2Dlod(sBakeSpec, float4(uv8, 0.0, 0.0)).x, 0.0);
         outc = saturate(log(1.0 + 200.0 * m8) / log(201.0)).xxx;
     }
 #endif
