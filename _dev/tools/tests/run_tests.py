@@ -2537,10 +2537,13 @@ def test_depth_of_field():
           and 'const float farFade = saturate((cocCenter.y - 4.0) * 0.25);' in fx
           and 'const float tapScale = (lowContrastFar ? lerp(1.0, 0.75, farFade) : 1.0) * contrastBoost;' in fx
           and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
-    check('wide blur raises its tap density to avoid angular gaps',
-          '#define MAX_TAPS        384' in fx
+    check('wide blur dense tap path is an opt-in define, off by default',
+          '#define DOF_WIDE_TAPS 0' in fx
+          and '#define MAX_TAPS 384' in fx and '#define MAX_TAPS 96' in fx
+          and '#if DOF_WIDE_TAPS' in fx
           and 'const float wideFade = saturate((radiusPx - 12.0) / 12.0);' in fx
           and 'const float contrastBoost = 1.0 + 3.0 * wideFade;' in fx
+          and 'const float contrastBoost = 1.0;' in fx
           and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
     check('tile bounds are point-sampled',
           re.search(r'sampler sDilateTile[^}]*}', fx, re.S).group(0).find('POINT') != -1)
