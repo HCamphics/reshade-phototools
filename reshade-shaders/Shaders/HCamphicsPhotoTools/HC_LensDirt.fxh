@@ -12,7 +12,8 @@
 
     What is baked is transmission: 1.0 is clean glass, 0.3 is a speck that blocks most of the light there. HC_CameraLink
     multiplies it into the shared pupil field, so the same dirt dims the bloom's PSF, the depth of field's bokeh and
-    the flare's ghosts, once.
+    the flare's ghosts, once. The scratch geometry lives in HC_Surface.fxh so the same scratches drive the phase
+    grooves and their weak absorption; this map owns specks, smudges, spots, fibres, wipe and grain.
 
     Cost: 1024^2 texels of layered noise, but only on the frame a control moves - the state texture carries a
     signature and DIRT_TILE cuts the no-op dispatch to 65,536 threads, the trick the pupil field's own bake uses.
@@ -22,18 +23,13 @@
 #ifndef _HC_LENS_DIRT_INCLUDED
 #define _HC_LENS_DIRT_INCLUDED
 
+#include "HC_Surface.fxh"
+
 uniform float LensDirtDensity <
     ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
     ui_category = "Lens Dirt";
     ui_label = "Dust Density";
     ui_tooltip = "How many specks of dust: single grains and clusters. 0 leaves the glass clean.";
-> = 1.0;
-
-uniform float LensDirtScratches <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
-    ui_category = "Lens Dirt";
-    ui_label = "Scratch Marks";
-    ui_tooltip = "Fine scratch lines. Faint by design, because a real scratch scatters light rather than blocking it.";
 > = 1.0;
 
 uniform float LensDirtSmudge <
@@ -95,32 +91,6 @@ sampler sHC_DirtFieldState { Texture = HC_DirtFieldState; };
 storage2D stHC_DirtField      { Texture = HC_DirtField; };
 storage2D stHC_DirtFieldState { Texture = HC_DirtFieldState; };
 
-/*==============================================================================
-    Stateless hash
-
-    One cell in, four deterministic numbers out. Nothing is stored between texels, so the bake is a pure function of
-    (seed, position): it can run in any order, at any tile size, without seams.
-==============================================================================*/
-
-uint DirtHash(uint v)
-{
-    v = v * 747796405u + 2891336453u;
-    v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
-    return (v >> 22u) ^ v;
-}
-
-float4 DirtHash4(int2 cell, uint salt)
-{
-    uint ux = (uint)cell.x;
-    uint uy = (uint)cell.y;
-    uint h0 = DirtHash(ux * 1597334673u ^ uy * 3812015801u ^ salt);
-    uint h1 = DirtHash(h0 ^ 0x9E3779B9u);
-    uint h2 = DirtHash(h1 ^ 0x85EBCA6Bu);
-    uint h3 = DirtHash(h2 ^ 0xC2B2AE35u);
-
-    return float4(h0, h1, h2, h3) * (1.0 / 4294967295.0);
-}
-
 // HLSL's % truncates toward zero, so -1 % 8 is -1 and the "wrapped" cell would hash as 4294967295. Every index in
 // this file goes through here for that reason: one negative index is a visible seam at the tile edge.
 int2 DirtWrap(int2 c, int n)
@@ -141,10 +111,10 @@ float DirtValueNoise(float2 uv, int n, uint salt)
     float2 f  = frac(p);
     f = f * f * (3.0 - 2.0 * f);
 
-    float a = DirtHash4(i0, salt).x;
-    float b = DirtHash4(int2(i1.x, i0.y), salt).x;
-    float c = DirtHash4(int2(i0.x, i1.y), salt).x;
-    float d = DirtHash4(i1, salt).x;
+    float a = SurfaceHash4(i0, salt).x;
+    float b = SurfaceHash4(int2(i1.x, i0.y), salt).x;
+    float c = SurfaceHash4(int2(i0.x, i1.y), salt).x;
+    float d = SurfaceHash4(i1, salt).x;
 
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
@@ -168,12 +138,12 @@ float DirtSpecks(float2 uv, int gridN, float prob, float rMin, float rRatio,
         for (int dx = -1; dx <= 1; ++dx)
         {
             int2   nc = DirtWrap(cell + int2(dx, dy), gridN);
-            float4 rA = DirtHash4(nc, salt);
+            float4 rA = SurfaceHash4(nc, salt);
 
             if (rA.x >= prob * densityField)
                 continue;
 
-            float4 rB     = DirtHash4(nc, salt + 101u);
+            float4 rB     = SurfaceHash4(nc, salt + 101u);
             float2 rel    = f - (float2(dx, dy) + 0.15 + 0.70 * rA.yz);
             float  dist   = length(rel * tpc);
             float  rad    = rMin * pow(rRatio, rA.w);
@@ -207,12 +177,12 @@ float DirtSmudges(float2 uv, float densityField, uint salt)
         for (int dx = -1; dx <= 1; ++dx)
         {
             int2   nc = DirtWrap(cell + int2(dx, dy), gridN);
-            float4 rA = DirtHash4(nc, salt);
+            float4 rA = SurfaceHash4(nc, salt);
 
             if (rA.x >= 0.28 * densityField)
                 continue;
 
-            float4 rB     = DirtHash4(nc, salt + 211u);
+            float4 rB     = SurfaceHash4(nc, salt + 211u);
             float2 dpx    = (f - (float2(dx, dy) + 0.20 + 0.60 * rA.yz)) * tpc;
             float  ca     = cos(6.2831853 * rB.z);
             float  sa     = sin(6.2831853 * rB.z);
@@ -255,12 +225,12 @@ float DirtSpots(float2 uv, uint salt)
         for (int dx = -1; dx <= 1; ++dx)
         {
             int2   nc = DirtWrap(cell + int2(dx, dy), gridN);
-            float4 rA = DirtHash4(nc, salt);
+            float4 rA = SurfaceHash4(nc, salt);
 
             if (rA.x >= 0.10)
                 continue;
 
-            float4 rB   = DirtHash4(nc, salt + 331u);
+            float4 rB   = SurfaceHash4(nc, salt + 331u);
             float2 dpx  = (f - (float2(dx, dy) + 0.25 + 0.50 * rA.yz)) * tpc;
             float  dist = length(dpx);
             float  rad  = lerp(14.0, 38.0, rA.w);
@@ -313,8 +283,8 @@ float DirtFibers(float2 uv, float amount, uint salt)
         if (i >= live)
             break;
 
-        float4 rA  = DirtHash4(int2(i, 1), salt);
-        float4 rB  = DirtHash4(int2(i, 2), salt);
+        float4 rA  = SurfaceHash4(int2(i, 1), salt);
+        float4 rB  = SurfaceHash4(int2(i, 2), salt);
         float2 p0  = rA.xy;
         float  ang = 6.2831853 * rA.z;
         float  len = 0.08 + 0.20 * rA.w;
@@ -357,43 +327,6 @@ float DirtFibers(float2 uv, float amount, uint salt)
     return cov;
 }
 
-// Scratches: two thirds pulled toward one axis, because a cloth scratches in a direction. The taper keeps the ends
-// from looking cut off.
-float DirtScratches(float2 uv, float amount, uint salt)
-{
-    float cov  = 0.0;
-    int   live = (int)round(14.0 * saturate(amount));
-
-    [loop]
-    for (int i = 0; i < 14; ++i)
-    {
-        if (i >= live)
-            break;
-
-        float4 rA  = DirtHash4(int2(i, 10), salt);
-        float4 rB  = DirtHash4(int2(i, 11), salt);
-        float2 p0  = rA.xy;
-        float  ang = (rB.w < 0.6 ? 1.1 : 6.2831853 * rA.z) + (rA.z - 0.5) * 0.55;
-        float  len = 0.04 + 0.18 * pow(rA.w, 1.5);
-        float2 p1  = p0 + len * float2(cos(ang), sin(ang));
-
-        float wpx    = 0.35 + 0.55 * rB.x;
-        float margin = (wpx + 2.0) / float(HC_PUPIL_SIZE);
-
-        if (!DirtHullNear(uv, min(p0, p1), max(p0, p1), margin))
-            continue;
-
-        float2 dt  = DirtSegmentDistance(uv, p0, p1);
-        float  dpx = dt.x * float(HC_PUPIL_SIZE);
-        float  tap = sqrt(max(sin(3.14159265 * dt.y), 0.0));
-        float  att = lerp(0.10, 0.25, rB.y) * tap * saturate((wpx - dpx) / 0.7 + 0.5);
-
-        cov = 1.0 - (1.0 - cov) * (1.0 - att);
-    }
-
-    return cov;
-}
-
 // The wipe: a sum of integer-frequency cosines, so it is smooth, periodic, and has no cell structure to alias.
 float DirtWipeField(float2 uv, uint salt)
 {
@@ -402,8 +335,8 @@ float DirtWipeField(float2 uv, uint salt)
     [unroll]
     for (int i = 0; i < 10; ++i)
     {
-        float4 rA = DirtHash4(int2(i, 1), salt);
-        float4 rB = DirtHash4(int2(i, 2), salt);
+        float4 rA = SurfaceHash4(int2(i, 1), salt);
+        float4 rB = SurfaceHash4(int2(i, 2), salt);
         int    f  = 1 << min((int)(rA.x * 4.0), 3);
         int    fx = (int)floor(rA.y * float(2 * f + 1)) - f;
         int    fy = (int)floor(rA.z * float(2 * f + 1)) - f;
@@ -425,7 +358,6 @@ float DirtSignature()
 {
     float s = 0.5;
     s = HashStep(s, LensDirtDensity / 2.0);
-    s = HashStep(s, LensDirtScratches / 2.0);
     s = HashStep(s, LensDirtSmudge / 2.0);
     s = HashStep(s, LensDirtFibers);
     s = HashStep(s, LensDirtSpots);
@@ -455,7 +387,6 @@ float DirtTransmission(float2 uv, uint seed)
     cover = 1.0 - (1.0 - cover) * (1.0 - DirtSmudges(uv, field, seed + 999u) * saturate(LensDirtSmudge));
     cover = 1.0 - (1.0 - cover) * (1.0 - DirtSpots(uv, seed + 409u) * saturate(LensDirtSpots));
     cover = 1.0 - (1.0 - cover) * (1.0 - DirtFibers(uv, LensDirtFibers, seed + 55u));
-    cover = 1.0 - (1.0 - cover) * (1.0 - DirtScratches(uv, LensDirtScratches, seed + 900u));
 
     cover = saturate(cover);
 

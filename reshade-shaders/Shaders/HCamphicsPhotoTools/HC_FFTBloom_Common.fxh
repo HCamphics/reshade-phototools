@@ -60,6 +60,7 @@
 // Both kernel modes draw the camera-link warning, so this is not inside the aperture branch.
 #include "HC_Camera.fxh"
 #include "HC_Color.fxh"
+#include "HC_Surface.fxh"
 
 /*==============================================================================
     Preprocessor settings
@@ -74,13 +75,15 @@
 // Quality tier. Anything that adds or removes passes, textures or dispatch sizes has to be gated
 // here, because ReShade builds a fixed pass list at load time and a uniform can never skip a pass.
 // Set it per effect: ReShade overlay -> the effect's ... menu -> Edit preprocessor definitions, or
-// the preset line PreprocessorDefinitions=FTB_QUALITY=1,
+// the preset line PreprocessorDefinitions=FTB_QUALITY=1. Tier 2 is the opt-in 3-band spectral
+// path for the procedural aperture; its pass list is still identical, only bake storage changes.
 #ifndef FTB_QUALITY
     #define FTB_QUALITY 0
 #endif
 
-// Dispersion samples used when baking the procedural PSF. Bake-time only, so a higher count costs
-// a slower first bake and never frame time.
+// Dispersion samples used when baking the procedural PSF in tiers 0-1. Bake-time only, so a higher
+// count costs a slower first bake and never frame time. Tier 2 replaces this radial fan with three
+// complex spectral bands and ignores BAKE_DISP_STEPS at bake time.
 #if FTB_QUALITY >= 1
     #define BAKE_DISP_STEPS 64
 #else
@@ -376,6 +379,10 @@ uniform float ApertureBeamGain <
     ui_tooltip = "Artistic. Lifts the diffraction rays out of the black. Starts at a low floor wide open and reaches full by f/16; raise for more ray detail.";
 > = 2.0;
 
+// Phase-relief surface controls now live in HC Camera Link (shared with the lens coating and flare):
+// tiers 0-1 evaluate one wavelength (green) and let radial DispWeight supply colour dispersion; tier 2
+// evaluates three complex RGB bands instead.
+
 #endif
 
 uniform float3 BloomTint <
@@ -511,7 +518,15 @@ sampler sBloomKernel7 { Texture = TexBloomKernel7; AddressU = WRAP; AddressV = W
 
 #if KERNEL_MODE == 1
 // Two-channel float during the row pass (complex), then the column pass stores the real power |S|^2 in .x.
+#if FTB_QUALITY >= 2
+// The spectral tier transforms three complex bands. All three intermediates stay full float even if
+// SPECTRUM_16F is requested, because the complex bake is not a post-normalised display spectrum.
+texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };
+texture TexBakeB     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };
+texture TexBakeC     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };
+#else
 texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT_B; };
+#endif
 
 texture TexAperture  { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = SPEC_FMT; };
 texture TexBakeState { Width = 1; Height = 1; Format = R32F; };
@@ -561,7 +576,33 @@ sampler sBakeSpecLinear
     MipFilter = POINT;
 };
 
+#if FTB_QUALITY >= 2
+sampler sBakeSpecLinearB
+{
+    Texture   = TexBakeB;
+    AddressU  = WRAP;
+    AddressV  = WRAP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+
+sampler sBakeSpecLinearC
+{
+    Texture   = TexBakeC;
+    AddressU  = WRAP;
+    AddressV  = WRAP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+    MipFilter = POINT;
+};
+#endif
+
 storage2D stBakeA       { Texture = TexBakeA; };
+#if FTB_QUALITY >= 2
+storage2D stBakeB       { Texture = TexBakeB; };
+storage2D stBakeC       { Texture = TexBakeC; };
+#endif
 storage2D stAperture    { Texture = TexAperture; };
 storage2D stBakeState   { Texture = TexBakeState; };
 #endif
@@ -727,6 +768,67 @@ float ApertureMask(float2 d, float catEye, ApertureState pupil)
     return max(maskGeom * dirt, 0.0);
 }
 
+// The groove pattern lives in HC_Surface.fxh so the bloom, the pupil field's weak absorption and the
+// Camera Link debug view use the same hashed scratches. Wipe Cross adds a perpendicular family; the
+// phase-intensity cross stays four-point even though the grooves are no longer inverted through q.
+// The phase is evaluated at 540 nm with N-BK7-like indices: a one-band artistic prior.
+#define GROOVE_LAMBDA_NM 540.0
+#define GROOVE_N_GLASS 1.52
+#define GROOVE_N_AIR 1.0003
+
+float GrooveHeightNm(float2 d)
+{
+    return SurfaceGrooveHeightNm(d, HCCam_GrooveDepth(), HCCam_GrooveAngle(), HCCam_WipeCross(),
+                                 HCCam_GrooveWidth(), HCCam_GrooveLength(), HCCam_GrooveSpread(),
+                                 (int)round(HCCam_GrooveCount()), (int)round(HCCam_GrooveSeed()));
+}
+
+float GroovePhase(float2 d)
+{
+    return 6.28318530718 * (GROOVE_N_GLASS - GROOVE_N_AIR) * GrooveHeightNm(d) / GROOVE_LAMBDA_NM;
+}
+
+#if FTB_QUALITY >= 2
+// Spectral tier: three complex bands evaluated at representative sRGB wavelengths with N-BK7 glass
+// and a Cauchy oil prior. The oil film uses a deterministic low-frequency ripple whose peak is
+// OilThickness; OilFill replaces the groove contrast once oil is present. These are artistic priors,
+// not measured surface data.
+static const float3 SPECTRAL_LAMBDA_RGB = float3(610.0, 540.0, 465.0);
+static const float3 SPECTRAL_GLASS_N_RGB = float3(1.515909, 1.519039, 1.524012);
+static const float3 SPECTRAL_OIL_N_RGB = float3(1.468781, 1.472861, 1.479436);
+
+float2 ComplexTap(float amp, float phase)
+{
+    float s, c;
+    sincos(phase, s, c);
+    return amp * float2(c, s);
+}
+
+float SurfaceOilNm(float2 d, float pupilSize)
+{
+    if (HCCam_OilThickness() <= 0.0)
+        return 0.0;
+    float2 q = d * (2.0 * PUPIL_BAKE_SCALE / max(pupilSize, 1e-4));
+    // The ripple is kept below the pi/texel phase-gradient bound for 2500 nm oil at 465 nm and
+    // BAKE_SIZE 512; keep this spacing when retuning the pattern.
+    float ripple = 0.8 + 0.2 * cos(6.28318530718 * q.x
+                                   + 0.5 * sin(6.28318530718 * q.y));
+    return HCCam_OilThickness() * ripple;
+}
+
+float3 SurfacePhaseRGB(float2 d, float pupilSize)
+{
+    float h = GrooveHeightNm(d);
+    float t = SurfaceOilNm(d, pupilSize);
+    float fill = (HCCam_OilThickness() > 0.0) ? saturate(HCCam_OilFill()) : 0.0;
+    float3 nAir = float3(GROOVE_N_AIR, GROOVE_N_AIR, GROOVE_N_AIR);
+    float3 contrast = (SPECTRAL_GLASS_N_RGB - nAir) * (1.0 - fill)
+                    + (SPECTRAL_GLASS_N_RGB - SPECTRAL_OIL_N_RGB) * fill;
+    float3 opd = contrast * h + (SPECTRAL_OIL_N_RGB - nAir) * t;
+    return 6.28318530718 * opd / SPECTRAL_LAMBDA_RGB;
+}
+#endif
+
 /*==============================================================================
     Kernel signature and sampling
 ==============================================================================*/
@@ -757,7 +859,12 @@ float BakeSignature()
     // 3.7: Beam Emphasis has a nonzero floor at every f-number and the aperture PSF is scaled 3x.
     // 3.8: pupil sits on an exact origin sample and BakePSF samples the power spectrum directly.
     // 3.9: the PSF is widened by shrinking the pupil in the bake grid, preserving blade diffraction rays.
-    #define BAKE_SIGNATURE_VERSION 3.9
+    // 4.0: optional phase-relief grooves make the aperture complex; zero depth keeps the real mask path.
+    // 4.1: finite scratch cluster plus the spectral-tier oil film and per-band complex bake.
+    // 4.2: hashed multi-groove surface settings (count/width/length/spread/seed) from Camera Link.
+    // 4.3: the shared surface signature is hashed once instead of re-fetching every surface field per thread.
+    // 4.4: curved, unmirrored scratches with soft crossing and shared phase-grid scale.
+    #define BAKE_SIGNATURE_VERSION 4.4
 
     // The link's field signature covers the pupil's shape and the dust, because it bakes those into
     // HC_PupilField. The apodization is not in the field - the bake applies it to rn here - and the
@@ -775,6 +882,10 @@ float BakeSignature()
     s = HashStep(s, HCCam_Center());
     s = HashStep(s, HCCam_Ring());
     s = HashStep(s, (float)BAKE_DISP_STEPS / 64.0);
+    s = HashStep(s, HCCam_SurfaceSignature());
+#if FTB_QUALITY >= 2
+    s = HashStep(s, 1.0);
+#endif
 
     // Offset away from zero: a freshly created (zeroed) state texture must always read as changed.
     return 0.5 + 0.5 * s;
@@ -1360,10 +1471,60 @@ void BakeApertureCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThrea
     float2 dD = dMask + float2( o.x,  o.y);
 
     // One mask, four sub-texel taps. Dust from the shared pupil field is already folded into each tap.
-    float m = (ApertureMask(dA, catEye, pupil) + ApertureMask(dB, catEye, pupil)
-             + ApertureMask(dC, catEye, pupil) + ApertureMask(dD, catEye, pupil)) * 0.25;
+    float aA = ApertureMask(dA, catEye, pupil);
+    float aB = ApertureMask(dB, catEye, pupil);
+    float aC = ApertureMask(dC, catEye, pupil);
+    float aD = ApertureMask(dD, catEye, pupil);
 
-    tex2Dstore(stBakeA, p, float4(m, 0.0, 0.0, 0.0));
+#if FTB_QUALITY >= 2
+    if (HCCam_GrooveDepth() > 0.0 || HCCam_OilThickness() > 0.0)
+    {
+        float3 phA = SurfacePhaseRGB(dA / HC_SURFACE_GRID_SCALE, pupil.size);
+        float3 phB = SurfacePhaseRGB(dB / HC_SURFACE_GRID_SCALE, pupil.size);
+        float3 phC = SurfacePhaseRGB(dC / HC_SURFACE_GRID_SCALE, pupil.size);
+        float3 phD = SurfacePhaseRGB(dD / HC_SURFACE_GRID_SCALE, pupil.size);
+
+        float2 r = 0.25 * (ComplexTap(aA, phA.r) + ComplexTap(aB, phB.r)
+                         + ComplexTap(aC, phC.r) + ComplexTap(aD, phD.r));
+        float2 g = 0.25 * (ComplexTap(aA, phA.g) + ComplexTap(aB, phB.g)
+                         + ComplexTap(aC, phC.g) + ComplexTap(aD, phD.g));
+        float2 b = 0.25 * (ComplexTap(aA, phA.b) + ComplexTap(aB, phB.b)
+                         + ComplexTap(aC, phC.b) + ComplexTap(aD, phD.b));
+
+        tex2Dstore(stBakeA, p, float4(r, 0.0, 0.0));
+        tex2Dstore(stBakeB, p, float4(g, 0.0, 0.0));
+        tex2Dstore(stBakeC, p, float4(b, 0.0, 0.0));
+        return;
+    }
+
+    // No active phase controls: keep the exact real-mask aperture for all three bands. BakePSF still
+    // applies the band's geometric scale in the spectral tier.
+    float realM = 0.25 * (aA + aB + aC + aD);
+    tex2Dstore(stBakeA, p, float4(realM, 0.0, 0.0, 0.0));
+    tex2Dstore(stBakeB, p, float4(realM, 0.0, 0.0, 0.0));
+    tex2Dstore(stBakeC, p, float4(realM, 0.0, 0.0, 0.0));
+#else
+    float2 apertureValue;
+    if (HCCam_GrooveDepth() > 0.0)
+    {
+        // A complex sub-texel average: a narrow groove can vary in phase across one tap, and averaging
+        // the complex values band-limits it. Groove coordinates use the shared surface-grid scale, the
+        // same one the pupil field's weak groove absorption is evaluated at.
+        float sA, cA, sB, cB, sC, cC, sD, cD;
+        sincos(GroovePhase(dA / HC_SURFACE_GRID_SCALE), sA, cA);
+        sincos(GroovePhase(dB / HC_SURFACE_GRID_SCALE), sB, cB);
+        sincos(GroovePhase(dC / HC_SURFACE_GRID_SCALE), sC, cC);
+        sincos(GroovePhase(dD / HC_SURFACE_GRID_SCALE), sD, cD);
+        apertureValue = 0.25 * (aA * float2(cA, sA) + aB * float2(cB, sB)
+                              + aC * float2(cC, sC) + aD * float2(cD, sD));
+    }
+    else
+    {
+        apertureValue = float2(0.25 * (aA + aB + aC + aD), 0.0);
+    }
+
+    tex2Dstore(stBakeA, p, float4(apertureValue, 0.0, 0.0));
+#endif
 }
 
 [shader("compute")]
@@ -1375,6 +1536,46 @@ void BakeFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint row  = dtid.y;
     uint lane = gtid.x;
 
+#if FTB_QUALITY >= 2
+    // Sequential band rows reuse one groupshared row buffer, so LDS stays at one padded row even at
+    // BAKE_SIZE 2048. Each band is a full complex transform in RG32F; no band is packed on top of another.
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)k, (int)row)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            tex2Dstore(stBakeA, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
+        }
+        barrier();
+    }
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeB, int2((int)k, (int)row)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            tex2Dstore(stBakeB, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
+        }
+        barrier();
+    }
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeC, int2((int)k, (int)row)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            tex2Dstore(stBakeC, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
+        }
+        barrier();
+    }
+#else
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
         g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)k, (int)row)).xy;
     barrier();
@@ -1387,6 +1588,7 @@ void BakeFFTXCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         tex2Dstore(stBakeA, int2((int)k2, (int)row), float4(r.x, r.y, 0.0, 0.0));
     }
     barrier();
+#endif
 }
 
 [shader("compute")]
@@ -1398,6 +1600,48 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     uint col  = dtid.x;
     uint lane = gtid.y;
 
+#if FTB_QUALITY >= 2
+    // Column pass: each band becomes real power in TexBakeX.x, ready for radial resampling in BakePSF.
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)col, (int)k)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            float  power = dot(r, r);
+            tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
+        }
+        barrier();
+    }
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeB, int2((int)col, (int)k)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            float  power = dot(r, r);
+            tex2Dstore(stBakeB, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
+        }
+        barrier();
+    }
+    {
+        for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
+            g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeC, int2((int)col, (int)k)).xy;
+        barrier();
+        FFTStages1Bake(lane, true);
+        for (uint k2 = lane; k2 < BAKE_SIZE; k2 += BAKE_THREADS)
+        {
+            float2 r = g_bake[GIDX(k2)] * INV_SQRT_BAKE;
+            float  power = dot(r, r);
+            tex2Dstore(stBakeC, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
+        }
+        barrier();
+    }
+#else
     for (uint k = lane; k < BAKE_SIZE; k += BAKE_THREADS)
         g_bake[GIDX(BitRevBake(k))] = tex2Dfetch(stBakeA, int2((int)col, (int)k)).xy;
     barrier();
@@ -1414,6 +1658,7 @@ void BakeFFTYCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         tex2Dstore(stBakeA, int2((int)col, (int)k2), float4(power, 0.0, 0.0, 0.0));
     }
     barrier();
+#endif
 }
 
 float3 DispWeight(float t)
@@ -1436,6 +1681,22 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     // then blend it with its neighbours.
     float2 dC  = (float2(o) - (float)(BAKE_SIZE / 2)) * RCP_BAKE_SIZE;
 
+#if FTB_QUALITY >= 2
+    // Three-band spectral bake: each band's own complex power spectrum is resampled at its physical
+    // wavelength ratio. ApertureDispersion still scales the geometric fan around the physical ratio:
+    // its default 0.12 gives the true lambda/540 scale, 0 disables the extra geometric fan.
+    float  disp = saturate(ApertureDispersion);
+    float3 ratio = SPECTRAL_LAMBDA_RGB / 540.0;
+    float3 scale = max(1.0 + (ratio - 1.0) * (disp / 0.12), 0.05);
+    float2 uvR = frac(dC / (scale.r * APERTURE_PSF_SCALE) + 0.5 * RCP_BAKE_SIZE);
+    float2 uvG = frac(dC / (scale.g * APERTURE_PSF_SCALE) + 0.5 * RCP_BAKE_SIZE);
+    float2 uvB = frac(dC / (scale.b * APERTURE_PSF_SCALE) + 0.5 * RCP_BAKE_SIZE);
+
+    float3 m = float3(tex2Dlod(sBakeSpecLinear,  float4(uvR, 0.0, 0.0)).x,
+                      tex2Dlod(sBakeSpecLinearB, float4(uvG, 0.0, 0.0)).x,
+                      tex2Dlod(sBakeSpecLinearC, float4(uvB, 0.0, 0.0)).x);
+    float3 psf = pow(max(m / (scale * scale), 0.0), 1.0 / ApertureRayGain());
+#else
     float  disp = saturate(ApertureDispersion);
     float3 acc  = 0.0;
     float3 wSum = 0.0;
@@ -1468,6 +1729,7 @@ void BakePSFCS(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
     acc /= max(wSum, 1e-6);
 
     float3 psf = pow(max(acc, 0.0), 1.0 / ApertureRayGain());
+#endif
 
     tex2Dstore(stAperture, o, float4(psf, 1.0));
 }
@@ -1767,9 +2029,33 @@ float3 BloomAt(float2 gridUV)
 // The veil this effect should add after any front glass has already scattered one of its own: a diffusion filter and the
 // lens's own glare are the same kind of light, so leaving both at full strength reads as two fogs. The diffraction core
 // and the ghost chain are untouched - this only backs off the far wing. See HCFilterVeil in HC_Camera.fxh.
+float GlassVeilFade()
+{
+    return lerp(1.0, 0.35, saturate(HCFilterVeil() * 2.0));
+}
+
 float VeilWithGlass()
 {
-    return VeilingGlare * lerp(1.0, 0.35, saturate(HCFilterVeil() * 2.0));
+    return VeilingGlare * GlassVeilFade();
+}
+
+// Transmission TIS for the global RMS roughness. One-band artistic prior values (n=1.52, air=1.0003)
+// at representative sRGB wavelengths; zero roughness is exactly zero. Keep the split in the composite
+// so KernelCommitCS's DC normalisation cannot undo it.
+float3 SurfaceTIS()
+{
+#if KERNEL_MODE == 1
+    float3 lambda = float3(610.0, 540.0, 465.0);
+    float3 arg = 6.28318530718 * (1.52 - 1.0003) * max(HCCam_MicroRoughness(), 0.0) / lambda;
+    return 1.0 - exp(-(arg * arg));
+#else
+    return 0.0;
+#endif
+}
+
+bool GlareNeeded()
+{
+    return VeilingGlare > 0.0 || (SurfaceTIS().r > 0.0 && BloomNeeded());
 }
 
 float3 GlareBox(sampler src, float2 uv, float2 texel)
@@ -1785,7 +2071,7 @@ float3 GlareBox(sampler src, float2 uv, float2 texel)
 [shader("compute")]
 void GlareLevel0CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (VeilingGlare <= 0.0 || tid.x >= GLARE0_W || tid.y >= GLARE0_H)
+    if (!GlareNeeded() || tid.x >= GLARE0_W || tid.y >= GLARE0_H)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE0_W, 1.0 / (float)GLARE0_H);
@@ -1805,7 +2091,7 @@ void GlareLevel0CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void GlareLevel1CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (VeilingGlare <= 0.0 || tid.x >= GLARE1_W || tid.y >= GLARE1_H)
+    if (!GlareNeeded() || tid.x >= GLARE1_W || tid.y >= GLARE1_H)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE1_W, 1.0 / (float)GLARE1_H);
@@ -1816,7 +2102,7 @@ void GlareLevel1CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void GlareLevel2CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (VeilingGlare <= 0.0 || tid.x >= GLARE2_W || tid.y >= GLARE2_H)
+    if (!GlareNeeded() || tid.x >= GLARE2_W || tid.y >= GLARE2_H)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE2_W, 1.0 / (float)GLARE2_H);
@@ -1827,7 +2113,7 @@ void GlareLevel2CS(uint3 tid : SV_DispatchThreadID)
 [shader("compute")]
 void GlareLevel3CS(uint3 tid : SV_DispatchThreadID)
 {
-    if (VeilingGlare <= 0.0 || tid.x >= GLARE3_W || tid.y >= GLARE3_H)
+    if (!GlareNeeded() || tid.x >= GLARE3_W || tid.y >= GLARE3_H)
         return;
 
     float2 uv = (float2(tid.xy) + 0.5) * float2(1.0 / (float)GLARE3_W, 1.0 / (float)GLARE3_H);
@@ -1861,7 +2147,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     {
         // Glare does not need the bloom's chain, so it still applies here. The scene is linear and the
         // swapchain is not, which this path used to forget.
-        if (VeilingGlare > 0.0)
+        if (GlareNeeded())
             scene += GlareTint * (GlareAt(uv) * VeilWithGlass());
 
         o = float4(LinearToDisplay(scene), 1.0);
@@ -1872,6 +2158,20 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
 
     float3 bloom = BloomAt(gridUV);
     bloom *= BloomTint;
+
+    // Rough-surface scattering partitions energy in the composite, after the kernel's DC
+    // normalisation: (1 - effective TIS) stays coherent, effective TIS becomes the incoherent
+    // veil. TIS is never multiplied by VeilingGlare, so roughness works when that slider is zero.
+    // GlassVeilFade attenuates both sides together and BloomTint tints both, so a flat field stays
+    // flat; GlareTint still belongs only to the separate VeilingGlare term.
+    float3 surfaceTIS = (DebugView == 0) ? SurfaceTIS() : float3(0.0, 0.0, 0.0);
+    float3 surfaceWeight = surfaceTIS * GlassVeilFade();
+    float3 glare = float3(0.0, 0.0, 0.0);
+    if (GlareNeeded() && DebugView == 0)
+        glare = GlareAt(uv);
+    float3 coherentBloom = bloom * (1.0 - surfaceWeight);
+    float3 surfaceVeil = BloomTint * glare * surfaceWeight;
+    float3 spread = coherentBloom + surfaceVeil;
 
     float3 outc;
 
@@ -1885,14 +2185,14 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
         // Threshold -1 (P == S) this is exactly (1-t)*S + t*(h*S), the physical mix. Subtracting `scene` instead is
         // the old lerp, which dims everything below the threshold by (1-t).
         float3 src = PrefilterLinear(scene, uv) * BloomTint;
-        outc = scene + saturate(BloomIntensity) * (bloom - src);
+        outc = scene + saturate(BloomIntensity) * (spread - src);
     }
     else if (BlendMode == 1)
-        outc = scene + bloom * BloomIntensity;
+        outc = scene + spread * BloomIntensity;
     else if (BlendMode == 2)
         // Clamped on both sides: this is a display formula, and in linear light a scene above 1.0 would make
         // (1 - scene) negative and *subtract* the glow from the brightest objects.
-        outc = 1.0 - (1.0 - saturate(scene)) * (1.0 - saturate(bloom * BloomIntensity));
+        outc = 1.0 - (1.0 - saturate(scene)) * (1.0 - saturate(spread * BloomIntensity));
 
     if (DebugView == 1)
     {
@@ -2016,7 +2316,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     // Veiling glare is light the lens scattered, not part of the glow, so it does not belong in the
     // Blend Mode choice - added in linear light, after the blend, and never over a debug view.
     if (VeilingGlare > 0.0 && DebugView == 0)
-        outc += GlareTint * (GlareAt(uv) * VeilWithGlass());
+        outc += GlareTint * (glare * VeilWithGlass());
 
     outc = max(outc, 0.0);
     outc = LinearToDisplay(outc);
@@ -2029,7 +2329,7 @@ void CompositeInner(float4 vpos : SV_Position, float2 uv : TEXCOORD0, out float4
     #define TECHNIQUE_LABEL "HC FFT Bloom - Procedural Aperture"
     #define TECHNIQUE_TIP \
         "Bloom whose glow shape is baked from the aperture in HC Camera Link,\n" \
-        "so blades, Camera Link dust and cat-eye reach it. Cost does not grow with the glow size.\n" \
+        "so blades, dust, cat-eye and optional phase grooves reach it. Cost does not grow with the glow size.\n" \
         "Threshold -1 makes everything glow.\n" \
         "Debug view 3 shows the pupil and glow shape."
 #else

@@ -17,11 +17,16 @@
         texel 2     cat eye   clip start   blade count   blade curvature
         texel 3     softness  rim      center        ring
         texel 4     size      pupil mm  distortion k1  distortion k2
-        texel 5     field hash  field size  -           -
+        texel 5     field hash  field size  body        -
         texel 6     gate mm w  gate mm h   pitch um    -
         texel 7     coating era  lateral CA  LoCA      anamorphic
+        texel 8     groove depth  groove angle  wipe cross  micro roughness
+        texel 9     oil thickness  oil fill      groove count  groove seed
+        texel 10    protector     glass index   protector tilt  protector angle
+        texel 11    glass thickness  protector tint r/g/b
+        texel 12    groove width  groove length  groove spread  -
 
-    Reading is one POINT fetch of a 32 x 4 byte texture, and the values do not change within a frame, so
+    Reading is one POINT fetch of a 48 x 4 byte texture, and the values do not change within a frame, so
     the compiler folds the fetches in a pixel shader into a handful of registers. Nothing here is
     per-tap: PupilShape takes the aperture block as an argument, loaded once per pixel, because a
     texture read inside a 96-tap gather would be 96 reads for one constant.
@@ -60,7 +65,7 @@
 
 // The declaration is the contract: same name, same size, same format in every effect, or ReShade binds
 // whatever was created first and the mismatch is silent. Never repeat this in a .fx - include the header.
-texture HC_CameraState { Width = 8; Height = 1; Format = RGBA32F; };
+texture HC_CameraState { Width = 13; Height = 1; Format = RGBA32F; };
 
 sampler sHC_CameraState
 {
@@ -253,8 +258,8 @@ float HC_SensorBodyIndex()
 // 18499, not a 32-bit magic: an RGBA32F texel holds integers exactly only up to 2^24, so a "proper"
 // constant like 0x48434331 would come back rounded and never compare equal.
 #define HC_CAM_MAGIC    18499.0
-#define HC_CAM_VERSION  1.0
-#define HC_CAM_TEXEL_W  (1.0 / 8.0)
+#define HC_CAM_VERSION  2.1
+#define HC_CAM_TEXEL_W  (1.0 / 13.0)
 
 #define HC_CAM_T_HEAD   0
 #define HC_CAM_T_LENS   1
@@ -264,6 +269,11 @@ float HC_SensorBodyIndex()
 #define HC_CAM_T_FIELD  5
 #define HC_CAM_T_GATE   6
 #define HC_CAM_T_ABERR  7
+#define HC_CAM_T_SURFACE 8
+#define HC_CAM_T_OIL     9
+#define HC_CAM_T_PROTECT 10
+#define HC_CAM_T_TINT    11
+#define HC_CAM_T_GROOVE  12
 
 // Link modes, as the link effect writes them into texel 0's w.
 #define HC_CAM_MODE_OFF     0.0
@@ -288,6 +298,25 @@ float HC_SensorBodyIndex()
 // The body an unlinked suite renders as: Manual, no body. HC Digital Sensor's own default follows the link, so it
 // lands on the manual sliders too, whose defaults reproduce the reference look.
 #define HC_CAM_DEF_BODY          -1.0
+// Shared surface and protector priors. Manual lens row 0 and the Camera Link sliders use the same values,
+// so a suite without the link renders the same clean glass the old per-effect defaults did.
+#define HC_CAM_DEF_GROOVE_DEPTH  0.0
+#define HC_CAM_DEF_GROOVE_ANGLE  35.0
+#define HC_CAM_DEF_WIPE_CROSS    0.0
+#define HC_CAM_DEF_MICRO_ROUGHNESS 0.0
+#define HC_CAM_DEF_GROOVE_COUNT  4.0
+#define HC_CAM_DEF_GROOVE_WIDTH  1.0
+#define HC_CAM_DEF_GROOVE_LENGTH 1.0
+#define HC_CAM_DEF_GROOVE_SPREAD 1.0
+#define HC_CAM_DEF_GROOVE_SEED   7.0
+#define HC_CAM_DEF_OIL_THICKNESS 0.0
+#define HC_CAM_DEF_OIL_FILL      0.0
+#define HC_CAM_DEF_PROTECTOR     0.0
+#define HC_CAM_DEF_GLASS_INDEX   1.52
+#define HC_CAM_DEF_PROTECTOR_TILT 0.0
+#define HC_CAM_DEF_PROTECTOR_ANGLE 0.0
+#define HC_CAM_DEF_GLASS_THICKNESS 0.5
+#define HC_CAM_DEF_PROTECTOR_TINT float3(1.0, 1.0, 1.0)
 
 // One texel, by index. The +0.5 is the texel center: sampling exactly on a boundary with POINT
 // filtering rounds in whichever direction the driver feels like.
@@ -445,6 +474,93 @@ float HCCam_Anamorphic()
     return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_ABERR).w : 1.0;
 }
 
+// Shared front-surface condition and protector glass. These moved out of the FFT bloom, lens coating and
+// lens flare because they describe the glass in front of the camera, not one effect's look.
+float HCCam_GrooveDepth()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SURFACE).x : HC_CAM_DEF_GROOVE_DEPTH;
+}
+
+float HCCam_GrooveAngle()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SURFACE).y : HC_CAM_DEF_GROOVE_ANGLE;
+}
+
+float HCCam_WipeCross()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SURFACE).z : HC_CAM_DEF_WIPE_CROSS;
+}
+
+float HCCam_MicroRoughness()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_SURFACE).w : HC_CAM_DEF_MICRO_ROUGHNESS;
+}
+
+float HCCam_GrooveCount()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_OIL).z : HC_CAM_DEF_GROOVE_COUNT;
+}
+
+float HCCam_GrooveSeed()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_OIL).w : HC_CAM_DEF_GROOVE_SEED;
+}
+
+float HCCam_GrooveWidth()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GROOVE).x : HC_CAM_DEF_GROOVE_WIDTH;
+}
+
+float HCCam_GrooveLength()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GROOVE).y : HC_CAM_DEF_GROOVE_LENGTH;
+}
+
+float HCCam_GrooveSpread()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GROOVE).z : HC_CAM_DEF_GROOVE_SPREAD;
+}
+
+float HCCam_OilThickness()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_OIL).x : HC_CAM_DEF_OIL_THICKNESS;
+}
+
+float HCCam_OilFill()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_OIL).y : HC_CAM_DEF_OIL_FILL;
+}
+
+float HCCam_Protector()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_PROTECT).x : HC_CAM_DEF_PROTECTOR;
+}
+
+float HCCam_GlassIndex()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_PROTECT).y : HC_CAM_DEF_GLASS_INDEX;
+}
+
+float HCCam_ProtectorTilt()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_PROTECT).z : HC_CAM_DEF_PROTECTOR_TILT;
+}
+
+float HCCam_ProtectorAngle()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_PROTECT).w : HC_CAM_DEF_PROTECTOR_ANGLE;
+}
+
+float HCCam_GlassThickness()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_TINT).x : HC_CAM_DEF_GLASS_THICKNESS;
+}
+
+float3 HCCam_ProtectorTint()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_TINT).yzw : HC_CAM_DEF_PROTECTOR_TINT;
+}
+
 // Which body HC Camera Link is emulating, as a *table row*: -1 for Manual, 0..12 for the bodies in
 // HC_SensorProfiles.fxh. HC Digital Sensor resolves its own body from this when its Camera Preset is on
 // "From Camera Link", which is what makes one selector own the whole camera rather than two combos that
@@ -538,6 +654,36 @@ float HashStep(float s, float v)
 bool SignatureChanged(float stored, float fresh)
 {
     return !(abs(stored - fresh) <= 1e-5);
+}
+
+// Hash of the resolved shared surface values that affect a PSF bake. HC_CameraLink computes it once
+// from the active lens row and publishes it in the groove texel's spare component; consumers hash this
+// one float instead of re-fetching every surface field per bake thread.
+float HCCam_SurfaceSignatureValues(float depth, float angle, float wipe, float count, float width,
+                                   float length, float spread, float seed, float oilThick, float oilFill)
+{
+    float s = 0.5;
+    s = HashStep(s, depth / 400.0);
+    s = HashStep(s, angle / 180.0);
+    s = HashStep(s, wipe);
+    s = HashStep(s, count / 16.0);
+    s = HashStep(s, width / 2.0);
+    s = HashStep(s, length / 2.0);
+    s = HashStep(s, spread / 2.0);
+    s = HashStep(s, seed / 999.0);
+    s = HashStep(s, oilThick / 2500.0);
+    s = HashStep(s, oilFill);
+    return 0.5 + 0.5 * s;
+}
+
+float HCCam_SurfaceSignature()
+{
+    return HCCam_Linked() ? HCCam_Texel(HC_CAM_T_GROOVE).w
+                          : HCCam_SurfaceSignatureValues(HC_CAM_DEF_GROOVE_DEPTH, HC_CAM_DEF_GROOVE_ANGLE,
+                                                         HC_CAM_DEF_WIPE_CROSS, HC_CAM_DEF_GROOVE_COUNT,
+                                                         HC_CAM_DEF_GROOVE_WIDTH, HC_CAM_DEF_GROOVE_LENGTH,
+                                                         HC_CAM_DEF_GROOVE_SPREAD, HC_CAM_DEF_GROOVE_SEED,
+                                                         HC_CAM_DEF_OIL_THICKNESS, HC_CAM_DEF_OIL_FILL);
 }
 
 /*==============================================================================

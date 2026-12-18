@@ -34,6 +34,7 @@
 #include "HC_Camera.fxh"
 #include "HC_Color.fxh"
 #include "HC_Lens.fxh"
+#include "HC_Protector.fxh"
 
 #define COAT_GRID 64
 #define RCP_COAT_GRID (1.0 / (float)COAT_GRID)
@@ -353,7 +354,11 @@ float4 CoatingCompositeInner(float2 uv : TEXCOORD0)
     float3 trans = lerp(float3(1.0, 1.0, 1.0), cp.transTint, saturate(Amount));
     float  atten = 1.0 - saturate(cp.veil * 0.08 * Amount);
 
-    float3 outLinear = scene * trans * atten + veil;
+    // Uncoated protector slab: its transmission loss is separate from the coating's internal
+    // reflectance and veil. The shared Camera Link protector values drive both this loss and the
+    // flat ghost in HC Lens Flare; it is not fed into cp.veil or the scatter pass.
+    float slabT = lerp(1.0, HCProt_SlabT(HCCam_GlassIndex()), saturate(HCCam_Protector()));
+    float3 outLinear = scene * trans * atten * slabT + veil;
 
     return float4(HCColor_LinearToBuffer(max(outLinear, 0.0)), 1.0);
 }

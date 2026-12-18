@@ -7,7 +7,7 @@ reads DDS/PNG headers, or drives fxcheck (ReShade's own compiler).
 
 Checks
   1. source hygiene   - ASCII, no NUL, balanced braces, no [loop]+[unroll] on one loop
-  2. compiler         - every .fx compiles; FTB_QUALITY=0 and =1 both compile
+  2. compiler         - every .fx compiles; FTB_QUALITY=0, 1 and 2 all compile
   3. UI annotations   - every uniform has a category and label, min <= max, default inside range
   4. pixel shaders    - no bare `return;` in a function used as a PixelShader (undefined RTV trap)
   5. kernels          - DDS header/size/format, peak preserved, not flat, energy > 0
@@ -139,6 +139,10 @@ def test_compile():
         check('%s FTB_QUALITY=1' % f.name, rc1 == 0, ' | '.join(log1.strip().splitlines()[:2]))
         check('%s same entry points at both tiers' % f.name, n0 == n1 and n0 > 0,
               '%d vs %d' % (n0, n1))
+        rc2, n2, log2 = entry_count(f, ('FTB_QUALITY=2',))
+        check('%s FTB_QUALITY=2' % f.name, rc2 == 0, ' | '.join(log2.strip().splitlines()[:2]))
+        check('%s same entry points at spectral tier' % f.name, n0 == n2 and n0 > 0,
+              '%d vs %d' % (n0, n2))
 
         # A preset's PreprocessorDefinitions entry applies to every effect. HC_NO_LINK_WARNING is normally
         # a per-effect opt-out for the warning banner; as a global definition it must neither collide with
@@ -403,20 +407,23 @@ def test_kernels():
 
     dirt_hdr = find_shader('HC_LensDirt.fxh')
     dirt = dirt_hdr.read_text(encoding='utf-8')
-    check('the dirt bake is procedural and periodic',
-          'DirtHash(' in dirt and 'DirtWrap(' in dirt and 'source = ' not in dirt)
+    check('the dirt bake is procedural and periodic, sharing the surface hash',
+          '#include "HC_Surface.fxh"' in dirt and 'SurfaceHash4(' in dirt and 'DirtWrap(' in dirt
+          and 'uint DirtHash(' not in dirt and 'source = ' not in dirt)
+    check('the dirt map no longer owns scratches',
+          'DirtScratch' not in dirt and 'LensDirtScratch' not in dirt)
     check('the dirt bake caches on a signature',
           'DirtSignature()' in dirt and 'SignatureChanged(' in dirt and 'HC_DirtFieldState' in dirt)
     # A negative cell index hashes as 4294967295 in HLSL, which draws a seam at every tile edge - the one thing the map
     # cannot afford, because the pupil field tiles it up to 4x.
     check('every cell index is wrapped before hashing',
           '(c % n + n) % n' in dirt)
-    # 1024^2 texels x 9 fibres x 4 segments + 14 scratches is a lot of distance tests, and a dirt slider drag pays it.
+    # 1024^2 texels x 9 fibres x 4 segments is a lot of distance tests, and a dirt slider drag pays it.
     # The hull test rejects the ones that cannot reach the texel; it is conservative (control-point hull + stroke width,
     # measured at 0.000e+00 difference on the map), so it buys the time and changes nothing.
-    check('the dirt segments are culled by their hull',
-          dirt.count('DirtHullNear(') >= 3 and 'min(p0, min(p1, p2))' in dirt,
-          'every fibre and scratch is evaluated on every texel again')
+    check('the dirt fibres are culled by their hull',
+          dirt.count('DirtHullNear(') >= 2 and 'min(p0, min(p1, p2))' in dirt,
+          'every fibre is evaluated on every texel again')
 
     # How an install gets its textures: the link tool. A folder the pack ships and the tool does not link is a texture
     # ReShade cannot find, and a missing source does not degrade - the whole effect is skipped. HC Digital Sensor
@@ -481,6 +488,13 @@ CAMERA_DEFAULTS = {
     # An unlinked suite renders as Manual (no body): HC Digital Sensor's manual sliders default to the
     # reference look and tone.
     'BODY': -1.0,
+    # Shared surface/protector priors; these must match the Camera Link Manual sliders and lens row 0.
+    'GROOVE_DEPTH': 0.0, 'GROOVE_ANGLE': 35.0, 'WIPE_CROSS': 0.0, 'MICRO_ROUGHNESS': 0.0,
+    'GROOVE_COUNT': 4.0, 'GROOVE_WIDTH': 1.0, 'GROOVE_LENGTH': 1.0, 'GROOVE_SPREAD': 1.0,
+    'GROOVE_SEED': 7.0,
+    'OIL_THICKNESS': 0.0, 'OIL_FILL': 0.0,
+    'PROTECTOR': 0.0, 'GLASS_INDEX': 1.52, 'PROTECTOR_TILT': 0.0,
+    'PROTECTOR_ANGLE': 0.0, 'GLASS_THICKNESS': 0.5,
 }
 
 
@@ -510,6 +524,10 @@ def test_camera_link():
     check('texel indices start at zero', texels.get('HEAD') == 0, str(texels))
     check('texel indices contiguous',
           sorted(texels.values()) == list(range(len(texels))), str(texels))
+    check('the shared state keeps its thirteen-texel layout',
+          'texture HC_CameraState { Width = 13; Height = 1; Format = RGBA32F; };' in head
+          and '#define HC_CAM_TEXEL_W  (1.0 / 13.0)' in head
+          and '#define HC_CAM_VERSION  2.1' in head)
 
     # The gate can follow the body HC Digital Sensor publishes, and that item is *appended*: inserting it anywhere else
     # would silently reinterpret every SensorGate value already saved in a preset.
@@ -569,6 +587,20 @@ def test_camera_link():
         check('HCCam_%s reads %s.%s' % (name, texel, 'xyzw'[comp]),
               name.lower() in expr, 'publisher has %r there' % pub[texel][comp])
 
+    check('shared protector tint is published and read from the tint texel',
+          'HCCam_Texel(HC_CAM_T_TINT).yzw' in head
+          and 'float3 HCCam_ProtectorTint()' in head
+          and 'return float4(GlassThickness, ProtectorTint.r, ProtectorTint.g, ProtectorTint.b);' in link)
+    check('shared surface and protector state is published live, with no lens-profile tables',
+          all(name in pub for name in ('SURFACE', 'OIL', 'PROTECT', 'TINT', 'GROOVE'))
+          and 'return float4(GrooveDepth, GrooveAngle, WipeCross, MicroRoughness);' in link
+          and 'return float4(OilThickness, OilFill, (float)GrooveCount, (float)GrooveSeed);' in link
+          and 'return float4(GrooveWidth, GrooveLength, GrooveSpread, surfaceSignature);' in link
+          and 'return float4(Protector, GlassIndex, ProtectorTilt, ProtectorAngle);' in link
+          and all(('HC_PROFILE_' + k) not in link for k in ('F', 'G', 'H', 'I', 'J'))
+          and 'preset ? f.' not in link and 'preset ? g.' not in link
+          and 'preset ? h.' not in link and 'preset ? j.' not in link and 'preset ? k.' not in link)
+
     found = {k: float(v) for k, v in
              re.findall(r'#define\s+HC_CAM_DEF_(\w+)\s+(-?[\d.]+)', head)}
     check('fallback defaults pinned to the old slider defaults',
@@ -602,6 +634,17 @@ def test_camera_link():
                          if re.search(r'storage2D\s+\w+\s*\{\s*Texture\s*=\s*%s\s*;' % tex, f.read_text(encoding='utf-8')))
         check('only %s writes %s' % (writer, tex), writers == [writer], str(writers))
 
+    check('Camera Link exposes the shared map debug views',
+          'uniform int DebugView' in link
+          and 'Baked Aperture' in link and 'Dust Map' in link and 'Groove Map' in link
+          and 'pass CameraDebug' in link and 'PixelShader = CameraDebugPS' in link
+          and 'if (DebugView <= 0)' in link and 'discard;' in link
+          and 'PupilMaskCore(' in link and 'HCCam_PupilFetch(' in link
+          and 'SurfaceGrooveHeightNm(' in link
+          and 'ui_category = "Debug"' in link)
+    check('Camera Link debug view defaults to Off',
+          re.search(r'uniform int DebugView\s*<[^>]*>\s*=\s*0;', link, re.S) is not None)
+
     # The lens preset combo, the table it indexes and the clamp in the publish pass must agree, or a user gets a
     # named preset that silently does nothing.
     rows = re.search(r'HC_PROFILE_ROWS\s*=\s*(\d+)', link)
@@ -618,6 +661,8 @@ def test_camera_link():
         check('profile table D has one row per preset', bool(d) and d.group(1).count('float4(') == n)
         e = re.search(r'HC_PROFILE_E\[[^\]]*\]\s*=\s*\{(.*?)\};', link, re.S)
         check('profile table E has one row per preset', bool(e) and e.group(1).count('float4(') == n)
+        check('no lens-profile tables F-J remain (surface/protector are live sliders)',
+              all(('HC_PROFILE_' + table) not in link for table in 'FGHIJ'))
 
         items = re.search(r'ui_items\s*=\s*"([^"]*)"', link[link.index('LensPreset'):], re.S)
         combo = [s for s in re.split(r'\\0', items.group(1)) if s] if items else []
@@ -1127,7 +1172,8 @@ def test_psf_balance():
     code = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     code = re.sub(r'//[^\n]*', '', code)
     check('the conserving mode subtracts the prefiltered source',
-          'PrefilterLinear(scene, uv)' in code and 'bloom - src' in code,
+          'PrefilterLinear(scene, uv)' in code and 'spread - src' in code
+          and 'coherentBloom + surfaceVeil' in code,
           'the conserving mix fell back to lerp(scene, bloom), which dims below the threshold')
     check('the bloom defaults to the conserving scatter',
           re.search(r'uniform int BlendMode\s*<[^>]*>\s*=\s*0;', text, re.S) is not None,
@@ -1209,8 +1255,140 @@ def test_dust_wing():
           'max(maskGeom * dirt, 0.0)' in code and 'HCCam_FieldSignature()' in code)
     check('pupil debug view reads the shared aperture field directly',
           'PupilMaskCore((k - 0.5) * PUPIL_BAKE_SCALE' in code)
-    check('the bake signature was bumped for the dust-wing removal',
-          bool(re.search(r'BAKE_SIGNATURE_VERSION 3\.[0-9]', code)))
+    check('the bake signature is versioned',
+          bool(re.search(r'BAKE_SIGNATURE_VERSION 4\.[0-9]', code)))
+
+
+# ---------------------------------------------------------------- 9b. surface phase MVP
+
+def test_surface_phase():
+    print('[9b] shared surface phase relief')
+    text = COMMON.read_text(encoding='utf-8')
+    code = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    code = re.sub(r'//[^\n]*', '', code)
+    link = LINK.read_text(encoding='utf-8')
+    cam = CAMERA.read_text(encoding='utf-8')
+    surf = find_shader('HC_Surface.fxh').read_text(encoding='utf-8')
+
+    def link_default(name):
+        m = re.search(r'uniform\s+(?:float|float3|int)\s+%s\s*<[^>]*>\s*=\s*([-0-9.]+);' % name, link, re.S)
+        return float(m.group(1)) if m else None
+
+    check('shared surface controls default to clean glass',
+          link_default('GrooveDepth') == 0.0 and link_default('GrooveAngle') == 35.0
+          and link_default('WipeCross') == 0.0 and link_default('MicroRoughness') == 0.0
+          and link_default('GrooveCount') == 4.0 and link_default('GrooveWidth') == 1.0
+          and link_default('GrooveLength') == 1.0 and link_default('GrooveSpread') == 1.0
+          and link_default('GrooveSeed') == 7.0
+          and link_default('OilThickness') == 0.0 and link_default('OilFill') == 0.0)
+    check('shared surface controls sit in the closed Surface category',
+          link.count('ui_category = "Surface"') == 11
+          and link.count('ui_category_closed = true') >= 13)
+    check('surface controls are no longer owned by the FFT bloom',
+          all(('uniform float ' + n) not in code for n in
+              ('GrooveDepth', 'GrooveAngle', 'WipeCross', 'MicroRoughness', 'OilThickness', 'OilFill'))
+          and 'uniform int GrooveCount' not in code and 'uniform int GrooveSeed' not in code)
+    check('Camera Link publishes shared surface and multi-groove accessors',
+          all(('HCCam_' + n + '()') in cam for n in
+              ('GrooveDepth', 'GrooveAngle', 'WipeCross', 'MicroRoughness', 'GrooveCount',
+               'GrooveWidth', 'GrooveLength', 'GrooveSpread', 'GrooveSeed', 'OilThickness', 'OilFill')))
+    check('phase groove math is shared with Camera Link debug',
+          '#define HC_GROOVE_WIDTH 0.0025' in surf
+          and '#define HC_SURFACE_GRID_SCALE 3.0' in surf
+          and 'float4 SurfaceHash4(int2 cell, uint salt)' in surf
+          and 'float SurfaceScratchFamily(' in surf
+          and 'uint saltOffset' in surf
+          and 'float SurfaceGrooveHeightNm(' in surf
+          and 'float2 SurfaceSegmentDistance(' in surf
+          and 'bool SurfaceHullNear(' in surf
+          and 'float SurfaceValueNoise(' in surf
+          and 'float SurfaceGrooveTransmission(' in surf
+          and 'float GrooveHeightNm(float2 d)' in code
+          and 'float GroovePhase(float2 d)' in code
+          and '6.28318530718 * (GROOVE_N_GLASS - GROOVE_N_AIR)' in code)
+    check('phase relief reads shared Camera Link surface values',
+          'SurfaceGrooveHeightNm(d, HCCam_GrooveDepth(), HCCam_GrooveAngle(), HCCam_WipeCross(),' in code
+          and 'HCCam_GrooveWidth(), HCCam_GrooveLength(), HCCam_GrooveSpread(),' in code
+          and '(int)round(HCCam_GrooveCount())' in code
+          and '(int)round(HCCam_GrooveSeed())' in code)
+    check('phase relief is a curved scratch cluster without the mirrored clone',
+          'SurfaceScratchFamily(q, widthScale, lengthScale, spread, count, seed, 0u)' in surf
+          and 'SurfaceScratchFamily(-q' not in surf
+          and 'SurfaceScratchFamily(qc, widthScale, lengthScale, spread, count, seed, 1301u)' in surf
+          and 'SurfaceScratchFamily(-qc' not in surf
+          and '(uint)clamp(seed, 1, 999) * 193u + saltOffset' in surf
+          and 'SurfaceSegmentDistance(q, q0, q1)' in surf
+          and 'pow(max(rA.w, 1e-4), 1.5)' in surf
+          and 'rB.w >= 0.6' in surf
+          and '(rC.x - 0.5) * 6.2831853 * saturate(spread)' in surf
+          and '(0.25 + 0.75 * max(spread, 0.0))' in surf
+          and '(0.65 + 0.70 * rB.y)' in surf
+          and 'SurfaceValueNoise(q * 96.0' in surf
+          and '1.0 - (1.0 - cov) * (1.0 - groove)' in surf
+          and 'saturate(sin(3.14159265 * bestT))' in surf
+          and 'taper *= taper;' in surf
+          and 'if (h <= 0.0)' in surf)
+    check('phase relief saturates depth smoothly and keeps the slider bound',
+          'return -depthNm * saturate(h);' in surf
+          and 'max(-depthNm * h, -depthNm)' not in surf)
+    check('the pupil field carries weak shared-groove absorption, not the tiled dirt map',
+          'SurfaceGrooveHeightNm(d / HC_SURFACE_GRID_SCALE' in link
+          and 'dirt *= SurfaceGrooveTransmission(h);' in link
+          and 'HCCam_SurfaceSignatureValues(' in link
+          and 'SurfacePhaseRGB(dA / HC_SURFACE_GRID_SCALE' in code
+          and 'GroovePhase(dA / HC_SURFACE_GRID_SCALE' in code)
+    check('aperture bake has an exact zero-depth real branch',
+          'if (HCCam_GrooveDepth() > 0.0)' in code
+          and 'float2(0.25 * (aA + aB + aC + aD), 0.0)' in code)
+    check('aperture bake averages four complex sub-texel pupils',
+          'aA * float2(cA, sA) + aB * float2(cB, sB)' in code
+          and 'aC * float2(cC, sC) + aD * float2(cD, sD)' in code)
+    check('bake signature includes the shared surface signature',
+          'HashStep(s, HCCam_SurfaceSignature())' in code
+          and 'float HCCam_SurfaceSignatureValues(float depth, float angle, float wipe, float count, float width,' in cam
+          and 'float HCCam_SurfaceSignature()' in cam
+          and 'HCCam_Texel(HC_CAM_T_GROOVE).w' in cam
+          and 'HC_CAM_DEF_GROOVE_COUNT' in cam and 'HC_CAM_DEF_GROOVE_SEED' in cam)
+    check('TIS uses the exact exponential and shared roughness',
+          'float3 SurfaceTIS()' in code
+          and 'float3 lambda = float3(610.0, 540.0, 465.0);' in code
+          and 'max(HCCam_MicroRoughness(), 0.0)' in code
+          and 'return 1.0 - exp(-(arg * arg));' in code)
+    check('roughness is its own veil share independent of VeilingGlare',
+          'bool GlareNeeded()' in code
+          and 'VeilingGlare > 0.0 || (SurfaceTIS().r > 0.0 && BloomNeeded())' in code
+          and 'float3 surfaceTIS = (DebugView == 0) ? SurfaceTIS()' in code
+          and 'float3 coherentBloom = bloom * (1.0 - surfaceWeight);' in code
+          and 'float3 surfaceVeil = BloomTint * glare * surfaceWeight;' in code)
+    check('the surface split stays in the composite',
+          'outc += GlareTint * (glare * VeilWithGlass());' in code
+          and 'GlareLevel0CS' in code
+          and 'if (!GlareNeeded() || tid.x >= GLARE0_W' in code)
+    check('the glass fade is shared by both veil paths',
+          'float GlassVeilFade()' in code and 'surfaceTIS * GlassVeilFade()' in code)
+    check('spectral tier adds three complex bands and reuses shared oil values',
+          'texture TexBakeA     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };' in code
+          and 'texture TexBakeB     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };' in code
+          and 'texture TexBakeC     { Width = BAKE_SIZE; Height = BAKE_SIZE; Format = RG32F; };' in code
+          and 'sBakeSpecLinearB' in code and 'sBakeSpecLinearC' in code
+          and 'stBakeB' in code and 'stBakeC' in code)
+    check('spectral aperture evaluates per-band phase with shared oil fill',
+          'float3 SurfacePhaseRGB(float2 d, float pupilSize)' in code
+          and 'float2 ComplexTap(float amp, float phase)' in code
+          and 'ComplexTap(aA, phA.r)' in code and 'ComplexTap(aD, phD.b)' in code
+          and 'tex2Dstore(stBakeB, p' in code and 'tex2Dstore(stBakeC, p' in code
+          and 'float fill = (HCCam_OilThickness() > 0.0) ? saturate(HCCam_OilFill()) : 0.0;' in code)
+    check('spectral FFT is sequential over one LDS row',
+          code.count('tex2Dfetch(stBakeB') >= 2 and code.count('tex2Dfetch(stBakeC') >= 2
+          and 'Sequential band rows reuse one groupshared row buffer' in text)
+    check('spectral BakePSF applies the physical per-band scale',
+          'float3 ratio = SPECTRAL_LAMBDA_RGB / 540.0;' in code
+          and 'tex2Dlod(sBakeSpecLinearB' in code and 'tex2Dlod(sBakeSpecLinearC' in code
+          and 'float3 scale = max(1.0 + (ratio - 1.0) * (disp / 0.12), 0.05);' in code)
+    check('spectral tier is compile-time gated and signature-salted',
+          '#define BAKE_SIGNATURE_VERSION 4.4' in code
+          and 'HashStep(s, HCCam_SurfaceSignature())' in code
+          and '#if FTB_QUALITY >= 2' in code)
 
 
 # ---------------------------------------------------------------- 9. SDR-reachable thresholds
@@ -2516,10 +2694,11 @@ def test_depth_of_field():
           order.index('DoFColor') < order.index('DoFMip') < order.index('DoFCoCSmall'),
           str(order))
     check('the second colour level is a bilateral redux with CoC in alpha',
-          'texture TexColor2' in fx and 'DoFMip_CS' in fx and 'tex2Dlod(sColorPoint' in fx
+          'texture TexColor2' in fx and 'DoFMip_CS' in fx and 'tex2Dlod(sColorSubPoint' in fx
           and 'cocSum += coc * w;' in fx and 'tex2Dstore(stColor2' in fx)
-    check('the second colour level carries the zero-weight fallback',
-          'if (wsum > 1e-5)' in fx and 'c      = tex2Dlod(sColor, float4(uv, 0.0, 0.0)).rgb;' in fx)
+    check('the second colour level carries the point-fetch medoid fallback',
+          'if (wsum > 1e-5)' in fx and 'c      = t00.rgb;' in fx and 'cocSum = c00;' in fx
+          and 'MedoidCoc4' in fx)
     check('the second colour level maps odd gather sizes from the texel centre',
           'int2(floor(src - 0.5))' in fx and 'src = uv * float2((float)GATHER_W, (float)GATHER_H)' in fx)
     # Numeric mirror: for odd widths the chosen 2x2 window centre must sit within half a source texel of the
@@ -2539,35 +2718,42 @@ def test_depth_of_field():
                 ok_mip = False
     check('odd gather dimensions keep the mip window centred', ok_mip)
     gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S).group(0)
-    plan = re.search(r'GatherTapPlan PlanGatherTap\(.*?\n\}', fx, re.S).group(0)
+    plan = re.search(r'GatherTapPlan PlanGatherTapCore\(.*?\n\}', fx, re.S).group(0)
     check('the gather keeps one shared tap-planning helper and one scalar path',
           'if (loca > 0.0)' not in gather and 'PlanGatherTap(' in gather
           and gather.count('PlanGatherTap(') == 2
+          and gather.count('PlanGatherTapCore(') == 2
           and 'float farWS = 0.0, nearWS = 0.0, wAllNearS = 0.0, nearWCovS = 0.0, wAllFarS = 0.0;' in gather
           and 'farW     = farWS.xxx;' in gather and 'nearW    = nearWS.xxx;' in gather
           and 'wAllNear = wAllNearS.xxx;' in gather and 'nearWCov = nearWCovS.xxx;' in gather,
           'the scalar-weight path or shared planner was lost')
-    check('the gather reads the gather level bilinearly',
-          'tapC = tex2Dlod(sColorSub, float4(suv, 0.0, 0.0));' in plan,
+    check('the gather reads the gather level with point samplers',
+          'return tex2Dlod(sColorSubPoint, float4(suv, 0.0, 0.0));' in fx
+          and 'return tex2Dlod(sColor2Point, float4(suv, 0.0, 0.0));' in fx
+          and 'return tex2Dlod(sColor3Point, float4(suv, 0.0, 0.0));' in fx
+          and 'float4 GatherTapColor(float2 suv, int mipLevel)' in fx
+          and 'sampler sColor3Point' in fx,
           'linear filtering can blend opposite-sign CoCs into a fake far tap')
     check('the bridge does not smear sharp foreground onto background',
           'if (tapSigned < 0.0 && ownSigned >= 0.0)' in fx
           and 'wt = 0.0;' in fx,
           'a sharp foreground edge paints a bright 1-2 px rim onto the dark side')
-    check('upsample admits near corners only with foreground defocus',
-          'float  wNear = bwxy * nearAgree;' in fx
-          and 'float  wFar  = bwxy * ((coc.x > 0.0)' in fx,
+    check('upsample uses smooth near/far CoC agreement',
+          'const float nearFade = saturate(coc.x * 2.0);' in fx
+          and 'const float farAgree = lerp(farSym, 1.0, nearFade);' in fx
+          and 'const float nearAgree = lerp(1.0, exp2(-abs(tcNear - coc.x) * 0.75), nearFade);' in fx,
           'background pixels can pull bright foreground colour through a CoC difference')
     check('the gather picks the second level per tile, by branch',
-          'const bool mip = (tileMax >= DOF_MIP_MIN_PX * (float)GATHER_DIV) && !mixedTile;' in gather
+          'const bool mip1 = (tileMax * minorScale >= DOF_MIP_MIN_PX * (float)GATHER_DIV) && !mixedTile;' in gather
           and 'const bool mixedTile = (mixedNear >= 0.5) && (mixedFar >= 0.5);' in gather
-          and '[branch]' in plan and 'tex2Dlod(sColor2' in plan
-          and 'tex2Dlod(sColorSub, float4(suv' in plan
-          and 'const float  radiusTaps = (mip ?' in gather,
-          'the quarter-res selection is per pixel, or a ternary fetch')
+          and 'const int mipLevel = mip3 ? 2 : (mip1 ? 1 : 0);' in gather
+          and 'float4 GatherTapColor(float2 suv, int mipLevel)' in fx
+          and 'tex2Dlod(sColor2' in fx and 'tex2Dlod(sColor3' in fx
+          and 'GatherTapColor(suv, mipLevel)' in plan,
+          'the mip selection is per pixel, or a ternary fetch')
     check('the second level is a controlled tap reduction, not a wholesale drop',
           'saturate((radiusPx - 12.0) / 12.0)' in fx
-          and 'radiusPx * (1.0 - 0.4 * reduce)' in fx)
+          and 'radiusTaps *= 1.0 - 0.4 * reduce;' in fx)
     # The autofocus window is measured in UV, where one unit of x is the frame width and one of y is its height, so a
     # radius that is square in pixels has to be divided by the aspect on x. Multiplying made it aspect^2 wider than tall
     # - 819 x 259 px instead of 259 x 259 at 16:9 - and the meter read a strip across the frame.
@@ -2582,7 +2768,7 @@ def test_depth_of_field():
           'cocSum += coc * w;' in fx and 'float4(c, dom)' in fx,
           'the alpha has to carry the CoC the colour was averaged with')
     check('DoFColor anchors the 2x2 reduction on the CoC medoid',
-          'float s0 = c0.y - c0.x' in fx and 'if (cost1 < bestCost)' in fx
+          'MedoidCoc4(c0, c1, c2, c3)' in fx and 'if (cost1 < bc)' in fx
           and 'cocSum += coc * w;' in fx,
           'the top-left corner can smear a one-pixel silhouette across the gather texel')
 
@@ -2597,7 +2783,8 @@ def test_depth_of_field():
     # across an iris of ~360 of the 1024 texels look at 4-8 texels each, which a full-resolution point sample
     # both over-fetches and makes thin scratches appear and vanish as the spiral turns.
     check('the gather reads a downsampled pupil field',
-          'PupilShapeGather' in plan and 'HC_PUPIL_LOW' in find_shader('HC_Camera.fxh').read_text(encoding='utf-8'),
+          'GatherApertureWeight' in plan and 'PupilShapeGatherPre' in find_shader('HC_Aperture.fxh').read_text(encoding='utf-8')
+          and 'HC_PUPIL_LOW' in find_shader('HC_Camera.fxh').read_text(encoding='utf-8'),
           'per-tap pupil reads are still on the 1024 field')
     link = find_shader('HC_CameraLink.fx').read_text(encoding='utf-8')
     check('the downsampled field is baked before the signature commits',
@@ -2607,23 +2794,26 @@ def test_depth_of_field():
     # Tiles: the dilate pass carries each 8x8 screen cell's CoC bounds, so a fully sharp tile skips the spiral
     # and the composite's twelve-fetch upsample. The bounds are read with a POINT sampler - interpolating a max
     # gives a number that is neither tile's.
-    check('the dilate pass publishes tile bounds and contrast',
-          'tileNear' in fx and 'tileFar' in fx
-          and 'float4(max(m, 0.0), tileNear, tileFar, contrast)' in fx
+    check('the dilate passes publish tile bounds and contrast',
+          'tex2Dstore(stTileStats, p, float4(tileNear, init.g, init.b, init.a));' in fx
+          and 'tex2Dstore(stDilate, p, float4(nearDil, stats.r, stats.g, stats.b));' in fx
           and 'const float contrast = (lumMax - lumMin) / max(lumMean, 0.02);' in fx)
     check('low-contrast far-only tiles reduce their tap budget smoothly',
           'const bool lowContrastFar = (max(bounds.r, bounds.g) < 0.5)' in fx
           and '&& (bounds.a < 0.65)' in fx and '&& (bounds.b >= 12.0);' in fx
           and 'const float farFade = saturate((cocCenter.y - 4.0) * 0.25);' in fx
           and 'const float tapScale = (lowContrastFar ? lerp(1.0, 0.50, farFade) : 1.0) * contrastBoost;' in fx
-          and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
+          and '* sqrt(max(anam, 1.0)) * tapScale,' in fx)
     check('highlight-priority quality is on by default and guarded',
           '#define DOF_HIGHLIGHT_QUALITY 1' in fx
           and '#elif DOF_HIGHLIGHT_QUALITY' in fx
           and '#define MAX_TAPS 192' in fx
           and '#if DOF_HIGHLIGHT_QUALITY' in fx
-          and 'pass DoFImportance' in fx
-          and 'if (reachPx <= 8.0)' in fx
+          and 'pass DoFDilatePrep' in fx and 'pass DoFDilateV' in fx
+          and 'pass DoFDilateH' not in fx
+          and 'pass DoFImportance' not in fx and 'if (reachPx <= 8.0)' not in fx
+          and 'const float reach = max(st.g, st.r * hs);' in fx
+          and 'impOut = max(impOut, imp);' in fx
           and 'if (active > 0.0)' in fx
           and 'const float lowBase = lowContrastFar ? lerp(1.0, 0.50, farFade) : 1.0;' in fx
           and 'const float lowTrim = lowContrastFar ? lerp(lerp(1.0, 0.30, farFade), 1.0, priority) : 1.0;' in fx
@@ -2636,7 +2826,7 @@ def test_depth_of_field():
           and 'const float wideFade = saturate((radiusPx - 12.0) / 12.0);' in fx
           and 'const float contrastBoost = 1.0 + 3.0 * wideFade;' in fx
           and 'const float contrastBoost = 1.0;' in fx
-          and '* sqrt(max(anam, 0.01)) * tapScale,' in fx)
+          and '* sqrt(max(anam, 1.0)) * tapScale,' in fx)
     check('tile bounds are point-sampled',
           re.search(r'sampler sDilateTile[^}]*}', fx, re.S).group(0).find('POINT') != -1)
     check('a sharp tile skips the gather', 'tileMax < 1.5' in gather)
@@ -2644,7 +2834,7 @@ def test_depth_of_field():
     # sharp says nothing about the neighbour it pulls a halo from, and skipping on the pixel's own tile dropped
     # those halos in eight-pixel blocks, which is exactly the staircase this test now guards against.
     check('a sharp block of tiles skips the upsample',
-          'float Bounds1(int2 tile, float2 rcp)' in fx and 'if (tMax >= 1.5)' in fx)
+          'if (tMax >= 1.5)' in fx and 'ownCoc < 0.5 && tMax < 1.5' in fx)
 
     check('the denoise weights include chroma and symmetric highlight preservation',
           'HC_DENOISE_CHROMA_SCALE' in denoise and 'HC_DENOISE_HIGHLIGHT_RATIO' in denoise
@@ -2652,15 +2842,15 @@ def test_depth_of_field():
           and 'DenoiseAddTwoGuidesVariance' in denoise)
     check('the two-guide weight is a product of independent guide terms',
           'float wg = exp2(-dgA * dgA * scaleA) * exp2(-dgB * dgB * scaleB);' in denoise)
-    check('both DoF layers are guided by CoC plus coverage',
-          fx.count('DenoiseAddTwoGuidesVariance(') == 2
-          and re.search(r'g, coc0, 0\.16,\s*ft\.a, f0a, 4\.0', fx) is not None
-          and re.search(r'nt\.a, n0a, 2\.5,\s*nd, nearDil0, 0\.06', fx) is not None
-          and 'float  nd = tex2Dlod(sDilate' in fx
-          and fx.count(', n0.a, f0.a, nearDil0, lumStop, variance, fAcc, nAcc);') == 8)
+    check('both DoF layers are guided by their own raw CoC plus coverage',
+          fx.count('DenoiseAddTwoGuidesVariance(') >= 2
+          and re.search(r'gFar, cFar, 0\.16,\s*ft\.a, f0a, 4\.0', fx) is not None
+          and re.search(r'nt\.a, n0a, 2\.5,\s*gNear, cNear, 0\.06', fx) is not None
+          and 'float  nd = tex2Dlod(sDilate' not in fx
+          and fx.count('DenoiseTap(p + int2(') == 8)
     check('denoise has no post-resolve alpha override',
           'aRawN' not in fx and 'nAvgA' not in fx and 'fAvgA' not in fx
-          and 'tex2Dstore(stNearS, p, DenoiseResolve(nAcc, false));' in fx,
+          and 'tex2Dstore(stNearS, p, DenoiseResolve(nAcc));' in fx,
           'a post-resolve alpha average breaks premultiplied colour and coverage')
     check('full-res CoC is one signed R16F channel',
           'texture TexCoC  { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = R16F; };' in fx
@@ -2668,15 +2858,17 @@ def test_depth_of_field():
           and 'CoCFromSigned' in fx,
           'the full-res CoC is still two channels')
     check('far layer validity is gated on the landed disc share',
-          'float3 farDiscShare = saturate(farW / max(wAllFar, 1e-6));' in fx
-          and '? step(1e-5, farW) * saturate((centerFar - 0.5) / 1.5)' in fx,
+          'const float farDiscShare = saturate(farW / max(wAllFar, 1e-6));' in fx
+          and '? step(1e-5, farW) * farGate * smoothstep(0.0, 0.05, farGeom)' in fx,
           'sparse far taps can normalize to a bright rim')
     check('composite skips absent layers and the near bridge trims taps',
-          'UpSampleLayers(uv, coc, nearPresent, farPresent, farT, nearT, farLayerVisible);' in fx
-          and 'for (int k = 0; k < 12; ++k)' in fx,
+          'UpSampleLayers(uv, coc, nearPresent, farPresent, farT, nearT,' in fx
+          and 'hminRgb, hmaxRgb, hminA);' in fx
+          and 'for (int k = 0; k < 12; ++k)' in fx
+          and 'float2 bd = fib * sqrt(((float)k + 0.5) / 12.0);' in fx,
           'layer skipping or the adaptive bridge tap count was lost')
     # A layer's coverage fades in rather than switching at 1e-6, which was a 2x2 notch out of every boundary.
-    check('layer coverage fades in', 'float3 farGate = smoothstep(0.0, 0.05, farDiscShare);' in fx and 'step(1e-5, farW)' in fx)
+    check('layer coverage fades in', 'const float farGate = smoothstep(0.0, 0.05, farDiscShare);' in fx and 'step(1e-5, farW)' in fx)
 
     # The 0.5-4 px band: a half-resolution gather whose radius is under two texels cannot render a disc, so the
     # full-res bridge keeps the pixel until the gather's radius covers four screen pixels. Both deliver a reach
@@ -2696,7 +2888,7 @@ def test_depth_of_field():
 
     check('every layer threshold names the same cutoff',
           all(t in fx for t in ('gatherFull < 1.5', 'tileMax < 1.5', 'nearEff - 1.0) / 1.5',
-                              'cocCenter.y - 1.0) / 1.5', 'max(coc0, nearDil0) < 1.5', 'tMax >= 1.5',
+                              'cocCenter.y - 1.5) / 1.5', 'max(abs(coc0Signed), nearDil0) < 1.5', 'tMax >= 1.5',
                               'nearGate = saturate((nearReach - 1.0) / 1.5)')),
           'a layer threshold moved away from 1.5 px')
 
@@ -2720,8 +2912,8 @@ def test_depth_of_field():
     # The weight only sets the *pattern* - the upsample divides by its own sum - so a nearly sharp pixel ringed by
     # blurred texels still received the far layer at full alpha. The scale has to come after the normalise.
     check('the far layer is scaled after the normalise',
-          'farLayerVisible = max(farNearBleed, farCocRamp * farPresentGate);' in fx
-          and 'farOut *= farLayerVisible;' in fx,
+          'const float farVisible = saturate(max(farNearBleed, farCocRamp * farPresentGate));' in fx
+          and 'float aOut = aFar * farVisible;' in fx and 'farOut = float4(farRgb * aOut, aOut);' in fx,
           'a 0.01 px pixel takes an 18 px neighbour at full weight')
 
     # Ownership reads a one-texel-out max; the 5x5 that sets a halo's reach spreads ten screen pixels past every
@@ -2737,15 +2929,14 @@ def test_depth_of_field():
           'float2 ring = float2(BUFFER_RCP_WIDTH' in fx and 'bd * ring' in fx)
     # ...and one fetch per texel serves both maxes in the small-CoC pass.
     check('ownership rides the reach loop', 'if (abs(dx) <= 1 && abs(dy) <= 1)' in fx)
-    # A sharp pixel surrounded by sharp ones is the frame it came in with. The bypass reuses the entry
-    # sample through the blend-space transfer pair (visually equivalent after quantization; not claimed
-    # bit-identical in linear-blend mode), avoiding a second back-buffer fetch. Scope the check to the
-    # bypass block: the same return string also appears on the !DofActive path.
+    # A sharp pixel surrounded by sharp ones is the frame it came in with. Phase 4 keeps the raw
+    # back-buffer value before ToBlendSpace, so the bypass returns exact input bits with no round trip.
     m_sharp = re.search(
-        r'if \(DebugView == 0 && !FocusHelper && ownCoc < 0\.5\)\s*\{(.*?)\n    \}', fx, re.S)
-    check('a sharp pixel is handed back untouched through the blend-space transfer pair',
-          bool(m_sharp) and 'return float4(FromBlendSpace(sharp), 1.0);' in m_sharp.group(1)
-          and 'tex2D(ReShade::BackBuffer' not in m_sharp.group(1))
+        r'if \(DebugView == 0 && !FocusHelper && ownCoc < 0\.5 && tMax < 1\.5\)\s*\n\s*return float4\(rawSharp, 1\.0\);', fx)
+    check('a sharp pixel is handed back untouched as raw back-buffer bits',
+          bool(m_sharp)
+          and 'float3 rawSharp = tex2Dlod(ReShade::BackBuffer' in fx
+          and 'float3 sharp = ToBlendSpace(rawSharp);' in fx)
 
     # The bypass returns before the bridge, so its constant has to sit at or below the bridge's onset - derived
     # from the ramp and the gate rather than written down twice. A surface at 0.6-1.4 px of defocus has an empty
@@ -2760,19 +2951,21 @@ def test_depth_of_field():
         bridged = float(m_byps.group(1)) <= onset
     check('the sharp-pixel bypass cannot skip the bridge', bridged)
 
-    check('the far layer is gated by the blur ratio',
-          'sqrt(coc.y / max(tcFar, 1.0))' in fx and 'wsF' in fx and 'wsN' in fx,
-          'the far layer has to be keyed on the far CoC, not on a max that a foreground pixel fills with near blur')
+    check('the far layer is gated by the symmetric blur ratio',
+          'saturate(sqrt(min(coc.y, tcFar) / max(max(coc.y, tcFar), 1.0)))' in fx
+          and 'farAlphaNum' in fx and 'farAlphaDen' in fx and 'farRgbDen' in fx,
+          'the far layer has to be keyed on the far CoC agreement, not a one-sided ratio')
 
     # The pupil is imaged through focus, so on a foreground disc its shape and its dust lean the other way.
     check('the pupil inverts in front of focus',
-          'PupilShapeGather(d0 * sqrt(t) * pupilScale * sgn' in plan)
+          'PupilShapeGatherPre(d0 * sqrt(t) * pupilScale * sgn, pupilPre, pupil)' in fx
+          and 'GatherApertureWeight(' in plan and 'sgn, pupilScale, fNumRaw' in plan)
 
     # ...and it is read at the *unstretched* direction. `off` is the ellipse the anamorphic squeezes the disc
     # into; handing that to the blades stretched the pupil coordinate by Anamorphic as well, so at 2.0 the top
     # and bottom of every disc fell outside the pupil and were clipped flat, and at 0.5 the mask never reached
     # its rim. A pupil coordinate that mentions Anamorphic is the bug.
-    m_pup = re.search(r'PupilShapeGather\(([^,]*),', plan)
+    m_pup = re.search(r'PupilShapeGatherPre\(([^,]*),', fx)
     check('the pupil is read unstretched', bool(m_pup) and 'Anamorphic' not in m_pup.group(1),
           (m_pup.group(1).strip() if m_pup else 'no call'))
 
@@ -2839,7 +3032,10 @@ def test_depth_of_field():
     # The dilation cell is 8 pixels wide whatever the gather resolution is, so its centre in gather texels is
     # 8/GATHER_DIV. It was a hardcoded 4.0 - right at half resolution, a quarter of the frame at full.
     check('the dilation step follows the gather resolution',
-          '8.0 / (float)GATHER_DIV' in fx and '* 4.0 + 2.0' not in fx,
+          'int2 baseG = p * TILE_STEP;' in fx
+          and 'for (int tx = 0; tx < TILE_STEP; ++tx)' in fx
+          and '#define TILE_STEP (8 / GATHER_DIV)' in fx
+          and '* 4.0 + 2.0' not in fx,
           'the dilation step is hardcoded again, which breaks DOF_FULLRES=1')
 
     # Thin geometry: the centre CoC is a bilinear average of four texels, so a one pixel silhouette loses its own
@@ -2856,14 +3052,14 @@ def test_depth_of_field():
     # ...and the gate fades in over the first quarter of a weight unit rather than switching at 1e-6, which was a
     # 2x2 notch out of every layer boundary. Zero weight still means zero coverage.
     check('a layer cannot claim coverage with no samples',
-          all(s in fx for s in ('? step(1e-5, farW) * saturate((centerFar - 0.5) / 1.5)',
+          all(s in fx for s in ('? step(1e-5, farW) * farGate * smoothstep(0.0, 0.05, farGeom)',
                                 'aNear += rests * nearShare * nearGate',
-                                'aFar  += rests * (1.0 - nearShare) * bgValid')),
+                                'aFar += rests * (1.0 - nearShare) * bgValid')),
           'the coverage gates are gone, so an empty layer can paint black again')
 
     # The invariant, over the four configurations the gather actually reaches. The first two are the silhouettes
     # that went black and must now fall back to the sharp frame; the last two must keep their look exactly.
-    gated = 'aNear += rests * nearShare * nearGate;' in fx and 'aFar  += rests * (1.0 - nearShare) * bgValid;' in fx
+    gated = 'aNear += rests * nearShare * nearGate;' in fx and 'aFar += rests * (1.0 - nearShare) * bgValid;' in fx
     cases = [
         ('far pixel, far layer empty',    (0.01, 0.0, 1.0, 0.0, 0.0,  1e-5), 1.0),
         ('near sliver, near layer empty', (0.01, 0.0, 0.0, 1.0, 1e-2, 1e-5), 0.0),
@@ -2880,6 +3076,1120 @@ def test_depth_of_field():
               'aNear %.3f on %.0e, aFar %.3f on %.0e' % (a_near, near_w, a_far, far_w))
         check('uncovered is %.1f: %s' % (want_uncovered, name), abs(uncovered - want_uncovered) < 1e-6,
               '%.3f' % uncovered)
+
+
+def test_dof_phase1():
+    print('[10c] DoF Phase 1 mirror, parser and fixed optical pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 1 dof_model imports', False, str(exc))
+        return
+    check('HC_DoF Phase 1 mirror files exist',
+          (tools / 'dof_model.py').is_file() and (tools / 'dof_ab.py').is_file())
+    check('HC_DoF Phase 1 dof_check uses shared closed forms',
+          'import dof_model as _dm' in (tools / 'dof_check.py').read_text(encoding='utf-8')
+          and '_dm.coc_closed' in (tools / 'dof_check.py').read_text(encoding='utf-8')
+          and '_dm.coc_linear' in (tools / 'dof_check.py').read_text(encoding='utf-8'),
+          'dof_check.py must import CoC closed forms from dof_model.py')
+
+    fx_path = find_shader('HC_DoF.fx')
+    fx = fx_path.read_text(encoding='utf-8')
+    c = dm.load_constants()
+    check('HC_DoF Phase 1 parser defaults match source',
+          (c.dof_fullres, c.dof_highlight_quality, c.dof_wide_taps, c.dof_pooled) == (0, 1, 0, 0)
+          and c.gather_div == 2 and c.max_taps == 192 and c.ring_bins == 4
+          and c.highlight_clamp == 64.0 and c.dof_mip_min_px == 12.0,
+          f"{c.dof_fullres}/{c.dof_highlight_quality}/{c.dof_wide_taps}/{c.dof_pooled} "
+          f"gd={c.gather_div} max={c.max_taps}")
+    u = c.uniforms
+    check('HC_DoF Phase 1 uniform defaults match source',
+          u.Quality == 48 and abs(u.Denoise - 0.7) < 1e-12 and
+          abs(u.SphericalAberration - 0.15) < 1e-12 and
+          abs(u.MaxBlurFar - 18.0) < 1e-12 and abs(u.MaxBlurNear - 10.0) < 1e-12 and
+          abs(u.HaloSpread - 1.0) < 1e-12 and abs(u.HighlightBoost - 0.25) < 1e-12 and
+          abs(u.Anamorphic - 1.0) < 1e-12 and abs(u.Astigmatism) < 1e-12 and
+          abs(u.Coma) < 1e-12 and abs(u.EFCS) < 1e-12 and abs(u.Petzval) < 1e-12 and
+          abs(u.Diffraction) < 1e-12 and u.LinearBlend == 1 and u.DebugView == 0,
+          'mirror uniform defaults drifted from HC_DoF.fx')
+    s = c.shared
+    check('HC_DoF Phase 1 shared lens/aperture constants parsed',
+          s.focal_mm == 50.0 and s.f_number == 2.8 and s.cat_eye == 0.5 and
+          s.cat_eye_start == 0.35 and s.sides == 6.0 and s.softness == 0.03 and
+          s.size == 0.35 and s.gate_w == 36.0 and s.gate_h == 24.0 and
+          s.pitch_um == 8.4 and abs(s.hc_tau - 6.28318530718) < 1e-12 and
+          s.loca_ref_fn == 1.4, str(s))
+    sizes = dm.derived_sizes(c, 1920, 1080)
+    check('HC_DoF Phase 1 derived sizes match source macros',
+          sizes['GATHER_W'] == 960 and sizes['GATHER_H'] == 540 and
+          sizes['VAR_W'] == 480 and sizes['VAR_H'] == 270 and
+          sizes['TILE_STEP'] == 4 and sizes['SCATTER_W'] == 240 and
+          sizes['SCATTER_H'] == 135 and sizes['DIL_W'] == 240 and
+          sizes['DIL_H'] == 135 and sizes['MIP_W'] == 480 and sizes['MIP_H'] == 270,
+          str(sizes))
+
+    check('HC_DoF Phase 1 source pins of existing defines',
+          '#ifndef DOF_FULLRES' in fx and '#define DOF_FULLRES 0' in fx
+          and '#ifndef DOF_WIDE_TAPS' in fx and '#define DOF_WIDE_TAPS 0' in fx
+          and '#ifndef DOF_HIGHLIGHT_QUALITY' in fx and '#define DOF_HIGHLIGHT_QUALITY 1' in fx
+          and '#ifndef DOF_POOLED' in fx and '#define DOF_POOLED 0' in fx
+          and '#define DOF_MIP_MIN_PX  12.0' in fx
+          and '#define HIGHLIGHT_CLAMP 64.0' in fx)
+    check('HC_DoF Phase 1 source pins of fixed SA',
+          fx.count('min((2.8 / fN) * (2.8 / fN), 1.0)') >= 2
+          and 'abs(SphericalAberration) * min' not in fx
+          and 'ap *= max(0.0, 1.0 + k * (2.0 * rNorm2 - 1.0));' in fx
+          and 'shape *= max(0.0, 1.0 + saK * (2.0 * saturate(dot(p, p)) - 1.0));' in fx,
+          'SA must use clamp(SA)*min((2.8/fN)^2,1) with the max(0, profile) guard')
+    check('HC_DoF Phase 1 source pins of HIGHLIGHT_CLAMP shoulder',
+          'float DoFHighlightScale(float luma)' in fx
+          and 'const float H = max(HIGHLIGHT_CLAMP, 1.0);' in fx
+          and 'const float knee = 0.5 * H;' in fx
+          and 'c *= DoFHighlightScale(luma);' in fx
+          and '1.0 + max(luma - HIGHLIGHT_CLAMP' not in fx,
+          'highlight must use the linked shoulder once, not the hard clamp')
+    check('HC_DoF Phase 1 source pins of fixed farRing/mirrorTap/Coma/Astig/farValid',
+          'const float expectedRing = max((float)totalTaps / (float)RB, 1.0);' in fx
+          and 'const float expectedRing = max((float)farTaps / (float)RB, 1.0) * (1.0 - nearAreaFrac);' not in fx
+          and 'nearWCovS += zoneScale * mirrorTap.occl;' not in fx
+          and 'nearWCovS += zoneScale * tap.occl;' in fx
+          and 'off -= coma * sqrt(qField) * t * radiusPx * e_r;' in fx
+          and 'off += coma * sqrt(qField) * t * radiusPx * e_r;' not in fx
+          and 'float s = 0.6931 * qField * astig * astigSgn;' in fx
+          and 'float sag = 1.0 - qField * astig;' not in fx
+          and 'float farHitW, float wAllFarRef' in fx
+          and 'farHitS += zoneScale * tapOccl;' in fx
+          and 'wAllFarRefS += zoneScale;' in fx
+          and ': farGeom * farGate;' in fx
+          and 'const float farGeom = saturate(farHitW / max(wAllFarRef, 1e-6));' in fx
+          and ': saturate(farHitW * 0.5) * farGate;' not in fx,
+          'Phase 1 optical/coverage fixes missing')
+    check('HC_DoF Phase 1 source pins of DoFMip TexColorSub contract',
+          'sampler sColorSubPoint' in fx
+          and 'sampler sColorPoint' not in fx
+          and 'const float4 t00 = tex2Dlod(sColorSubPoint' in fx
+          and 'const float2 coc0 = MedoidCoc4(c00, c10, c01, c11);' in fx
+          and 'c      = t00.rgb;' in fx
+          and 'cocSum = c00;' in fx
+          and 'if (tapC.a == 0.0 && dot(tapC.rgb, tapC.rgb) <= 0.0)' not in fx,
+          'DoFMip must read subtracted TexColorSub with a medoid anchor and no dead fallback')
+    check('HC_DoF Phase 6 removed the old scatter false-fire and tile-grid paths',
+          'if (lm > 1.5 && dom > 6.0)' not in fx
+          and 'if (lm > max(nb * 1.75, 1.5))' not in fx
+          and 'VertexCount = SCATTER_W * SCATTER_H * 6;' not in fx
+          and 'int2 cell = int2(quad % (uint)SCATTER_W, quad / (uint)SCATTER_W);' not in fx)
+
+    # Mirror pins: current must now agree with the fixed/expected laws.
+    check('HC_DoF Phase 1 mirror SA fixed pins',
+          abs(dm.sa_k_current(0.15, 2.8, 1.0) - 0.15) < 1e-9
+          and abs(dm.sa_strength_current(0.15, 2.8) - 1.0) < 1e-9
+          and abs(dm.sa_rim_core_ratio(0.15, 2.8, False) - 1.353) < 0.002
+          and abs(dm.sa_rim_core_ratio(0.15, 2.8, True) - 1.353) < 0.002
+          and abs(dm.sa_rim_core_ratio(0.50, 2.8, False) - 3.0) < 0.002
+          and abs(dm.sa_rim_core_ratio(0.50, 2.8, True) - 3.0) < 0.002)
+    clamp_vals = [float(dm.highlight_clamp_current_luma(v)) for v in (64.0, 65.0, 100.0, 1000.0)]
+    check('HC_DoF Phase 1 mirror highlight knee pins',
+          abs(clamp_vals[0] - 48.0) < 1e-9 and clamp_vals[1] < 64.0
+          and clamp_vals[2] < clamp_vals[3] < 64.0
+          and abs(float(dm.highlight_clamp_knee_luma(64.0)) - 48.0) < 1e-9)
+    rm = dm.gather_tap_zones(48, 12, 0.25)
+    rn = dm.gather_tap_zones(48, 0, 0.72)
+    check('HC_DoF Phase 1 mirror farRing fixed pins',
+          abs(rm['opacity_inflation_current_vs_fixed'] - 1.0) < 1e-9
+          and abs(rn['opacity_inflation_current_vs_fixed'] - 1.0) < 1e-9
+          and abs(rm['expected_ring_current'] - 12.0) < 1e-9
+          and abs(rm['prefix_inflation'] - 1.7777777778) < 1e-4
+          and abs(rn['prefix_inflation'] - 3.5714285714) < 1e-4
+          and dm.gather_tap_zones(48, 12, 0.5)['active_bin_vs_fixed_max_rel_err'] < 0.06)
+    check('HC_DoF Phase 1 mirror mirrorTap/Coma/Astig fixed pins',
+          abs(dm.mirror_tap_near_wcov_ratio()['current_ratio'] - 1.0) < 1e-9
+          and abs(dm.mirror_tap_near_wcov_ratio()['prefix_ratio'] - 1.6667) < 0.002
+          and dm.coma_offset_current(0.5, 1.0, 1.0, 20.0, (1.0, 0.0))[0] < 0
+          and dm.coma_offset_expected(0.5, 1.0, 1.0, 20.0, (1.0, 0.0))[0] < 0
+          and all(abs(float(dm.astig_jacobian_current(1.0, a)[2]) - 1.0) < 1e-9
+                  for a in (0.5, 0.9, 1.0))
+          and all(abs(float(dm.astig_jacobian_expected(1.0, a, 1.0)[2]) - 1.0) < 1e-9
+                  for a in (0.5, 0.9, 1.0)))
+    dc = dm.dof_mip_double_count((64.0, 64.0, 64.0))
+    check('HC_DoF Phase 1 mirror farValid/DoFMip/scatter pins',
+          dc['double_count_fraction'] == 0.0 and abs(dc['energy_ratio_current'] - 1.0) < 1e-9
+          and abs(dc['prefix_energy_ratio'] - (64.0 + 63.0) / 64.0) < 1e-6
+          and dm.scatter_detection_current((0.0, 0.0, 2.0), [(0.0, 0.0, 2.0)] * 4, 12.0)[0]
+          and dm.scatter_detection_current((1.6, 0.0, 0.0), [(1.6, 0.0, 0.0)] * 4, 12.0)[0]
+          and abs(dm.a_efcs(4.0) - 0.5625) < 0.001 and abs(dm.a_vesica(0.65) - 0.594) < 0.002
+          and abs(dm.disk_metrics(dm.sample_disc_fibonacci(192, 0.0))['dMin/d_hex'] - 0.812) < 0.01)
+
+    # Phase 1 edits HC_DoF.fx only; the shared aperture/lens files stay frozen.
+    paths = ['reshade-shaders/Shaders/HCamphicsPhotoTools/HC_DoF.fx',
+             'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Aperture.fxh',
+             'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Lens.fxh']
+    r = subprocess.run(['git', '-C', str(REPO), 'diff', '--name-only', 'HEAD', '--'] + paths,
+                       capture_output=True, text=True)
+    changed = set(r.stdout.split())
+    check('HC_DoF Phase 1-4 edits HC_DoF and the shared Aperture helper; Lens stays frozen',
+          'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_DoF.fx' in changed
+          and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Aperture.fxh' in changed
+          and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Lens.fxh' not in changed,
+          str(sorted(changed)))
+
+
+def test_dof_phase2():
+    print('[10d] DoF Phase 2 Fibonacci sampling pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 2 dof_model imports', False, str(exc))
+        return
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 2 incremental Fibonacci rotor constants and hoist',
+          'static const float HC_FIB_GA_C = -0.7373688781;' in fx
+          and 'static const float HC_FIB_GA_S =  0.6754902942;' in fx
+          and fx.count('sincos(ign * 6.2831853072, fibS, fibC);') >= 2
+          and 'float2 fib = float2(fibC, fibS);' in fx
+          and fx.count('fib = float2(fib.x * HC_FIB_GA_C - fib.y * HC_FIB_GA_S,') >= 2
+          and 'float2 d0 = fib;' in fx
+          and 'float2 bd = fib * sqrt(((float)k + 0.5) / 12.0);' in fx,
+          'gather and 12-tap bridge must share the incremental golden-angle rotor')
+    check('HC_DoF Phase 2 removes R2/Shirley-Chiu from the shader',
+          'ShirleyChiuDisk' not in fx and '0.7548776662' not in fx
+          and 'float2 disk = ShirleyChiuDisk' not in fx)
+    dvals = [float(dm.disk_metrics(dm.sample_disc_current(n, 0.0))['dMin/d_hex'])
+             for n in (12, 48, 96, 192)]
+    br_cur = dm.disk_area_metrics(dm.sample_disc_current, 12, 64)
+    br_pre = dm.disk_area_metrics(dm.sample_disc_r2_prefix, 12, 64)
+    check('HC_DoF Phase 2 mirror Fibonacci and bridge pins',
+          all(abs(v - 0.812) < 0.01 for v in dvals)
+          and abs(float(dm.disk_metrics(dm.sample_disc_current(192, 0.0))['dMin/d_hex']) - 0.812) < 0.01
+          and float(dm.disk_metrics(dm.sample_disc_r2_prefix(192, 0.0))['dMin/d_hex']) < 0.25
+          and br_cur['HexE'] < 0.055 and br_cur['EdgE'] < 0.07
+          and br_pre['EdgE'] > 0.09 and br_pre['EdgE'] > br_cur['EdgE'] * 1.3,
+          f"dMin {dvals}; bridge {br_pre['HexE']:.4f}->{br_cur['HexE']:.4f} / "
+          f"{br_pre['EdgE']:.4f}->{br_cur['EdgE']:.4f}")
+
+
+def test_dof_phase3():
+    print('[10e] DoF Phase 3 Hampel median pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 3 dof_model imports', False, str(exc))
+        return
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 3 uses the 19-comparator Hampel median network',
+          'void SwapMedian(inout float la, inout float lb, inout float4 va, inout float4 vb)' in fx
+          and fx.count('SwapMedian(l[') == 19
+          and 'float4 Median9Hampel(float4 v[9], float4 center, float denoise)' in fx
+          and 'float4 Median9(float4 v[9])' not in fx
+          and 'const float medL = l[4];' in fx
+          and 'madSum += abs(l[m] - medL);' in fx
+          and 'const float sigma = madSum * (1.2533 / 9.0);' in fx
+          and 'const float isOutlier = smoothstep(2.5, 4.5,' in fx
+          and 'return lerp(center, v[4], isOutlier * saturate(denoise * 2.0));' in fx,
+          'Hampel median network/detector source pins missing')
+    check('HC_DoF Phase 3 gates neighbors on coverage and gather CoC',
+          'const float g0 = gsDenoiseCoCRaw[qi.y * 12 + qi.x];' in fx
+          and 'const float gS = gsDenoiseCoCRaw[ni.y * 12 + ni.x];' in fx
+          and 'const bool sameCoc = (g0 == 0.0 || gS * g0 > 0.0)' in fx
+          and 'abs(gS - g0) < max(2.0, abs(g0) * 0.25);' in fx
+          and 'fv[y * 3 + x] = (abs(fs.a - fC.a) < 0.25 && sameCoc) ? fs : fC;' in fx
+          and 'nv[y * 3 + x] = (abs(ns.a - nC.a) < 0.25 && sameCoc) ? ns : nC;' in fx
+          and 'Median9Hampel(fv, fC, Denoise)' in fx
+          and 'Median9Hampel(nv, nC, Denoise)' in fx
+          and 'if (Denoise <= 0.0)' in fx and 'if (tileMaxM >= 3.0)' in fx,
+          'neighbor gating or early-out missing')
+    import itertools as _it
+    import numpy as np
+    med_ok = True
+    for bits in _it.product((0, 1), repeat=9):
+        vv = dm.median9_network(np.asarray(bits, dtype=np.float32))
+        if abs(float(vv[4]) - float(sorted(bits)[4])) > 1e-6:
+            med_ok = False
+            break
+    rng = np.random.default_rng(7)
+    for _ in range(1000):
+        arr = rng.random(9).astype(np.float32)
+        if abs(float(dm.median9_network(arr)[4]) - float(np.median(arr))) > 1e-6:
+            med_ok = False
+            break
+    single = dm.hampel_gate(64.0, [0.5] * 8 + [64.0], 0.7)
+    adjacent = dm.hampel_gate(64.0, [64.0, 64.0] + [0.5] * 7, 0.7)
+    clean = dm.hampel_gate(0.40, [0.40, 0.42, 0.44, 0.38, 0.40, 0.36, 0.34, 0.32, 0.30], 0.7)
+    edge = dm.hampel_gate(1.0, [1.0] * 5 + [0.2] * 4, 0.7)
+    img = np.full((9, 9, 3), 0.5, dtype=np.float32)
+    img[4, 4] = 8.0
+    out, outlier, blend = dm.hampel_median9_image(img, 0.7)
+    check('HC_DoF Phase 3 Hampel network and firefly behavior',
+          med_ok and single[2] > 0.999 and single[3] > 0.999
+          and abs((64.0 - 0.5) / max(adjacent[1], 1e-9) - 3.59) < 0.05
+          and 0.4 < adjacent[3] < 0.7
+          and clean[2] < 1e-5 and edge[2] < 1e-5
+          and float(out[4, 4].max()) < 0.6 and float(outlier.max()) > 0.9,
+          f"single {single[3]:.3f}, adjacent {adjacent[3]:.3f}")
+
+
+def test_dof_phase4():
+    print('[10f] DoF Phase 4 hot-path, register and composite pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 4 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    aperture = find_shader('HC_Aperture.fxh').read_text(encoding='utf-8')
+    plan = re.search(r'GatherTapPlan PlanGatherTapCore\(.*?\n\}', fx, re.S).group(0)
+    check('HC_DoF Phase 4 hoists PupilPrecomp and reuses it in gather',
+          'struct PupilPrecomp' in aperture and 'PupilPrecompute(' in aperture
+          and 'PupilMaskCorePre(' in aperture and 'PupilShapeGatherPre(' in aperture
+          and 'PupilPrecomp pupilPre = PupilPrecompute(cat.x, cat.y, pixSoft, pupil);' in fx
+          and 'PupilShapeGatherPre(' in fx and 'GatherApertureWeight(' in plan
+          and 'const float4 mtC = GatherTapColor(suvM, mipLevel);' in fx
+          and 'PlanGatherTapCore(uv, -d0, t, rr' in fx
+          and 'if (mtC.a < 0.0)' in fx,
+          'precomp hoist or mirror pre-bail missing')
+    check('HC_DoF Phase 4 puts early-outs before pupil/EFCS/SA/mask work',
+          plan.index('float occl = saturate((srad - rr)') < plan.index('if (srad <= 1e-4)')
+          < plan.index('if (occl <= 0.0 && !forcedFarOccl)')
+          < plan.rindex('float ap = GatherApertureWeight'),
+          'PlanGatherTap order no longer cheats dead taps')
+    check('HC_DoF Phase 4 gates scatter mask without a lvl cutoff',
+          'if (HighlightBoost > 0.0 && srad * (float)GATHER_DIV > 5.0)' in plan
+          and 'scatMask = tex2Dlod(sScatterMask, float4(suv, 0.0, 0.0)).r;' in plan
+          and 'if (lvl > 0.85' not in plan
+          and 'if (mx == 0 && my == 0)' in fx and 'nb = bounds;' in fx,
+          'mask gate still has the half-mask fringe skip or center refetch')
+    check('HC_DoF Phase 4 splits the gather loop and packs the ring',
+          'const int RB = 4;' in fx and 'float4 farRingCW[4];' in fx
+          and 'float4 farRingCoc = 0.0, farRingN = 0.0;' in fx
+          and fx.count('for (int i = 0; i < (int)taps; ++i)') == 2
+          and 'if (mixedTile)' in fx and 'farRingC[' not in fx and 'farRingW[' not in fx
+          and 'OrderRing(rc0, rn0, rk0, rc1, rn1, rk1);' in fx
+          and 'MergeRingBin(rc0, rk0, rn0, expectedRing' in fx
+          and 'farRingCW[0] += cw;' in fx,
+          'mixedTile loop split or packed ring missing')
+    check('HC_DoF Phase 4 composite keeps raw sharp bits and exported bounds',
+          'float3 rawSharp = tex2Dlod(ReShade::BackBuffer, float4(uv, 0.0, 0.0)).rgb;' in fx
+          and fx.count('return float4(rawSharp, 1.0);') >= 2
+          and 'float3 sharp = ToBlendSpace(rawSharp);' in fx
+          and 'out float3 hminRgb, out float3 hmaxRgb, out float hminA' in fx
+          and 'const float clampGate = saturate(1.0 - aNear / 0.05)' in fx
+          and 'int2 hc = int2(floor(uv * float2(GATHER_W, GATHER_H) - 0.5));' not in fx
+          and 'float3 b  = sharp;' in fx,
+          'raw bypass or exported upsample bounds missing')
+    check('HC_DoF Phase 4 scatter VS/PS reuses PupilPrecomp',
+          'PupilPrecomp pp = PupilPrecompute(cat.x, cat.y, pixSoft, pupilVS);' in fx
+          and 'o.catOff = pp.catOff;' in fx
+          and 'PupilShapeGatherPre(p * pupil.size * 0.5 * sgn, pp, pupil)' in fx
+          and 'PupilShapeGather(q * pupil.size * 0.5 * sgn' not in fx)
+    pre_ok = True
+    for ce, ang in ((0.0, 0.0), (0.8, 37.0), (0.8, -140.0)):
+        for co_ap in (dm.ApertureState(), dm.ApertureState(softness=0.1, ring=0.2, rim=0.3,
+                                                           center=0.2, baked=False)):
+            pp = dm.pupil_precompute(ce, ang, 0.08, co_ap)
+            for pt in ((0.0, 0.0), (0.3, 0.4), (-0.5, 0.2), (0.0, -0.8)):
+                if abs(float(dm.pupil_shape_gather_norm(pt, ce, ang, 0.08, co_ap))
+                       - float(dm.pupil_shape_gather_pre(pt, pp, co_ap))) > 1e-6:
+                    pre_ok = False
+    check('HC_DoF Phase 4 mirror pupil precomp, fringe and bypass pins',
+          pre_ok and dm.scatter_mask_fetch_condition(1.0, 3.0, 2.0)
+          and not dm.scatter_mask_fetch_condition(0.0, 3.0, 2.0)
+          and abs(dm.highlight_gain((0.5, 0.5, 0.5), 0.5, True, 1.0) - 1.25) < 1e-9
+          and abs(dm.highlight_gain((0.5, 0.5, 0.5), 0.5, False, 1.0) - 1.5) < 1e-9
+          and int(np.sum(dm.linear_to_srgb(dm.srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0))
+                         != np.arange(256, dtype=np.float32) / 255.0)) > 0,
+          f"precomp {pre_ok}")
+
+
+def test_dof_phase5():
+    print('[10g] DoF Phase 5 separable dilation and importance pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 5 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 5 uses a direct 2D DIL V pass without an H intermediate',
+          'texture TexDilateH' not in fx and 'sDilateH' not in fx and 'stDilateH' not in fx
+          and 'pass DoFDilatePrep' in fx and 'pass DoFDilateV' in fx and 'pass DoFDilateH' not in fx
+          and 'DoFDilate_CS' not in fx and 'DoFDilateH_CS' not in fx
+          and 'DoFImportance_CS' not in fx and 'pass DoFImportance' not in fx
+          and fx.index('pass DoFDilatePrep') < fx.index('pass DoFDilateV')
+          < fx.index('pass DoFGather'),
+          'direct dilation pass/resource list missing')
+    check('HC_DoF Phase 5 reduces sCoCSmall per tile in the prepass only',
+          'void DoFDilatePrep_CS' in fx and 'void DoFDilateV_CS' in fx
+          and 'const int2 baseG = p * TILE_STEP;' in fx
+          and 'for (int ty = 0; ty < TILE_STEP; ++ty)' in fx
+          and 'tileNear = max(tileNear, tex2Dlod(sCoCSmall' in fx
+          and 'tex2Dstore(stTileStats, p, float4(tileNear, init.g, init.b, init.a));' in fx,
+          'tileNearMax reduction is not in the prepass')
+    m_color = re.search(r'void DoFColor_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 5 adds no tileNearMax/sCoCSmall read to DoFColor',
+          bool(m_color) and 'sCoCSmall' not in m_color.group(0)
+          and 'ComputeTileStats' not in m_color.group(0)
+          and 'nearInit' in m_color.group(0))
+    check('HC_DoF Phase 5 V pass is an exact Euclidean reach with rad 17',
+          'const int radNear = clamp((int)ceil(MaxBlurNear * hs * 0.125) + 1, 1, 17);' in fx
+          and 'const int radImp  = clamp((int)ceil(max(MaxBlurFar, MaxBlurNear * hs) * 0.125) + 1, 1, 17);' in fx
+          and 'const float rpad = r * hs + 16.0;' in fx
+          and 'if (rpad * rpad >= d2)' in fx
+          and 'const float reach = max(st.g, st.r * hs);' in fx
+          and 'if (reach * reach >= d2)' in fx
+          and 'nearDil = max(nearDil, r);' in fx
+          and 'impOut = max(impOut, imp);' in fx
+          and 'tex2Dstore(stDilate, p, float4(nearDil, stats.r, stats.g, stats.b));' in fx
+          and 'tex2Dstore(stImportance, p, float4(impOut, 0.0, 0.0, 0.0));' in fx,
+          'direct Euclidean reach or reach cap missing')
+    grid = np.zeros((13, 13), dtype=np.float32)
+    grid[6, 6] = 10.0
+    sd = dm.separable_dilate(grid, halo_spread=1.0, rad=8)
+    bf = dm.brute_reachable(grid, halo_spread=1.0, rad=8)
+    big = np.zeros((37, 37), dtype=np.float32)
+    big[18, 18] = 64.0
+    sdf = dm.separable_dilate(big, halo_spread=2.0, rad=17)
+    imp = np.zeros((9, 9), dtype=np.float32)
+    imp[4, 4] = 0.7
+    reach = np.zeros((9, 9), dtype=np.float32)
+    reach[4, 4] = 16.0
+    io = dm.separable_importance(imp, reach, rad=8)
+    check('HC_DoF Phase 5 mirror reach, no-square, 136px and importance pins',
+          np.array_equal(sd["reach"], bf)
+          and float(sd["near"][6, 9]) > 0.0 and float(sd["near"][9, 9]) == 0.0
+          and abs(float(sdf["near"][18, 35]) - 64.0) < 1e-4
+          and float(io["importance"][4, 6]) == io["importance"][4, 6]
+          and abs(float(io["importance"][4, 6]) - 0.7) < 1e-6
+          and float(io["importance"][4, 7]) == 0.0
+          and abs(float(dm.importance_source_reach(4.0, 10.0, 2.0)) - 20.0) < 1e-9,
+          f"reach {np.array_equal(sd['reach'], bf)}, halo {sdf['near'][18,35]:.2f}")
+
+
+def test_dof_phase6():
+    print('[10h] DoF Phase 6 compacted scatter, peaks and near/far pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 6 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 6 declares MAX_SCATTERS, fixed list/pos/count and near gate',
+          '#define MAX_SCATTERS 4096' in fx and '#define DOF_NEAR_SCATTER 0' in fx
+          and 'texture2D TexScatterCount { Width = 1; Height = 1; Format = R32U; };' in fx
+          and 'texture TexScatterList { Width = MAX_SCATTERS; Height = 1; Format = RGBA16F; };' in fx
+          and 'texture TexScatterPos { Width = MAX_SCATTERS; Height = 1; Format = RGBA32F; };' in fx
+          and 'storage2D<uint> stScatterCount' in fx and 'sampler2D<uint> sScatterCount' in fx
+          and 'texture TexScatterNear' in fx and 'sampler sScatterNear' in fx,
+          'Phase 6 scatter resources missing')
+    m_coc = re.search(r'void DoFCoC_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 6 clears TexScatterCount above the active early-out',
+          bool(m_coc) and 'tex2Dstore(stScatterCount, int2(0, 0), 0u);' in m_coc.group(0)
+          and 'const bool active = DofActive();' in m_coc.group(0)
+          and m_coc.group(0).index('tex2Dstore(stScatterCount, int2(0, 0), 0u);')
+          < m_coc.group(0).index('if (!active)'))
+    m_prep = re.search(r'void DoFScatterPrep_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 6 prep is per-gather atomicAdd with 3x3 local maxima',
+          bool(m_prep) and 'pass DoFScatterPrep' in fx
+          and 'DispatchSizeX = (GATHER_W + 7) / 8' in fx
+          and 'uint slot = atomicAdd(stScatterCount, int2(0, 0), 1u);' in m_prep.group(0)
+          and 'if (slot < (uint)MAX_SCATTERS)' in m_prep.group(0)
+          and 'tex2Dstore(stScatterList, int2((int)slot, 0), float4(cand, dom));' in m_prep.group(0)
+          and 'tex2Dstore(stScatterPos, int2((int)slot, 0), float4(uv, LinearDepth(uv), 0.0));' in m_prep.group(0)
+          and 'const float smoothHi = smoothstep(1.5, 3.0, lm);' in m_prep.group(0)
+          and 'const bool localMax = lm >= nb8;' in m_prep.group(0)
+          and 'const bool contrast = lm > max(nb4 * 1.75, 1.5);' in m_prep.group(0)
+          and 'for (int dy = -1; dy <= 1; ++dy)' in m_prep.group(0)
+          and 'sumWeight' not in m_prep.group(0) and 'bestPos' not in m_prep.group(0)
+          and 'SampleSharp' not in m_prep.group(0)
+          and 'const bool signOk = (dom > 6.0) || (dom < -6.0);' in fx
+          and 'const bool signOk = dom > 6.0;' in fx,
+          'prep detection/peak/atomic contract missing')
+    check('HC_DoF Phase 6 scatter VS/PS reads fixed slots and defaults far-only',
+          'const uint slot = vid / 6u;' in fx
+          and 'const uint count = tex2Dfetch(sScatterCount, int2(0, 0)).x;' in fx
+          and 'if (slot >= min(count, (uint)MAX_SCATTERS))' in fx
+          and 'const float suv = ((float)slot + 0.5) / (float)MAX_SCATTERS;' in fx
+          and 'VertexCount = MAX_SCATTERS * 6;' in fx
+          and 'RenderTarget0 = TexScatter;' in fx and 'RenderTarget1 = TexScatterNear;' in fx
+          and 'if (d.a < 0.0)' in fx
+          and 'out float4 oFar : SV_Target0, out float4 oNear : SV_Target1' in fx
+          and 'oNear = (i.signedCoc < 0.0) ? c : 0.0;' in fx
+          and 'int2 cell = int2(quad' not in fx,
+          'compacted VS/PS/MRT/Near gate missing')
+    check('HC_DoF Phase 6 default composite uses depth-aware 2x2 scatter upsample',
+          'float4 UpsampleScatter(float2 uv, float2 coc)' in fx
+          and 'float4 sc = UpsampleScatter(uv, coc);' in fx
+          and 'if (aFar > 1e-4)' in fx
+          and 'color += sc.rgb * saturate(aFar);' in fx
+          and 'farT.a is already premultiplied by farLayerVisible' in fx
+          and 'float4 UpsampleScatterNear(float2 uv, float2 coc)' in fx
+          and 'color += scNear.rgb;' in fx
+          and 'tex2Dlod(sScatter, float4(uv, 0.0, 0.0))' not in fx,
+          'depth-aware scatter upsample or near route missing')
+    fb, scb, smb, _, _, _ = dm.scatter_detect_phase6(
+        (0.0, 0.0, 2.0), [(0.0, 0.0, 2.0)] * 4, [(0.0, 0.0, 2.0)] * 4, 12.0)
+    fr, scr, smr, _, _, _ = dm.scatter_detect_phase6(
+        (1.6, 0.0, 0.0), [(1.6, 0.0, 0.0)] * 4, [(1.6, 0.0, 0.0)] * 4, 12.0)
+    near0, _, _, _, _, _ = dm.scatter_detect_phase6(
+        (8.0, 8.0, 8.0), [(0.05, 0.05, 0.05)] * 4, [(0.05, 0.05, 0.05)] * 4, -12.0, False)
+    near1, _, _, _, _, _ = dm.scatter_detect_phase6(
+        (8.0, 8.0, 8.0), [(0.05, 0.05, 0.05)] * 4, [(0.05, 0.05, 0.05)] * 4, -12.0, True)
+    tile = np.full((9, 9, 3), 0.05, dtype=np.float32)
+    tile[2, 2] = 8.0
+    tile[6, 6] = 4.0
+    peaks = dm.scatter_prep_phase6(tile, np.full((9, 9), 12.0, dtype=np.float32))
+    entries = [((1.0, 0.0, 0.0), (0.4, 0.0, 0.0))] * 4097
+    ce = dm.scatter_compact_energy(entries)
+    check('HC_DoF Phase 6 mirror false-fire, near gate, multi-peak and overflow energy',
+          not fb and not fr and not near0 and near1
+          and len(peaks) == 2 and ce['accepted'] == 4096 and ce['overflow'] == 1
+          and abs(ce['energy_ratio'] - 1.0) < 1e-9
+          and dm.scatter_upsample_weight_far(0.0, 0.0, 5.0) == 0.0
+          and dm.scatter_upsample_weight_far(2.0, 0.0, 0.0) == 0.0
+          and abs(dm.scatter_upsample_weight_far(0.0, 5.0, 20.0) - 0.5) < 1e-9,
+          f"false {fb}/{fr}, near {near0}/{near1}, peaks {len(peaks)}, ratio {ce['energy_ratio']}")
+    rc_near = compile_shader(find_shader('HC_DoF.fx'), ('DOF_NEAR_SCATTER=1',))
+    rc_near_full = compile_shader(find_shader('HC_DoF.fx'),
+                                  ('DOF_NEAR_SCATTER=1', 'DOF_FULLRES=1'))
+    check('HC_DoF Phase 6 DOF_NEAR_SCATTER=1 compiles at half and full resolution',
+          rc_near.returncode == 0 and rc_near_full.returncode == 0,
+          ' | '.join((rc_near.stdout + rc_near.stderr).strip().splitlines()[:2]))
+
+
+def test_dof_phase7():
+    print('[10i] DoF Phase 7 scatter optical alignment and pupil-area pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 7 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    m_coc = re.search(r'void DoFCoC_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 7 uses per-source joint pupil transmission in scatter',
+          'texture TexPupilArea' not in fx and 'TexPupilArea' not in fx
+          and 'float ScatterPupilMask(float2 p, float sgn, float fNumRaw' in fx
+          and 'float2 ScatterExtent(float2 e_r, float2 e_t' in fx
+          and 'joint *= 4.0 / (256.0 * 3.14159265);' in fx
+          and 'const float aJoint = i.optB.w;' in fx
+          and 'const float denom = max(3.14159265 * rs * rs * aJoint * max(anam, 1e-3), 1.0);' in fx
+          and 'return saturate(1.0 + defocusSign * pupilY * (efcsStrength / max(fNumber, 0.7)));' in fx)
+    check('HC_DoF Phase 7 scatter VS uses exact extents, per-rs pixSoft and joint area',
+          'float4 optA : TEXCOORD7;' in fx and 'float4 optB : TEXCOORD8;' in fx
+          and 'const float sAstig = 0.6931 * qField * Astigmatism * sgn;' in fx
+          and 'sag = exp(-sAstig);' in fx and 'tan = exp(sAstig);' in fx
+          and 'const float2 ext2 = ScatterExtent(e_r, e_t, sag, tan, anam, Coma, qField);' in fx
+          and 'const float2 extent = absCoc * float2(BUFFER_RCP_WIDTH * ext2.x, BUFFER_RCP_HEIGHT * ext2.y);' in fx
+          and 'const float pixSoft = clamp(1.0 / max(rs, 1.0), 0.02, 0.25);' in fx
+          and 'PupilPrecomp pp = PupilPrecompute(cat.x, cat.y, pixSoft, pupilVS);' in fx
+          and 'o.optB = float4(anam, Coma, qField, joint);' in fx
+          and 'o.col = d.rgb;' in fx)
+    check('HC_DoF Phase 7 scatter PS solves the exact coma quadratic and sums roots',
+          'float2 ScatterLInv(float2 v, float2 e_r, float2 e_t, float sag, float tan, float anam)' in fx
+          and 'const float2 ext = ScatterExtent(e_r, e_t, sag, tan, anam, coma, qField);' in fx
+          and 'const float2 img = q * ext;' in fx
+          and 'const float qa = ck * dot(w, w);' in fx
+          and 'const float qb = 2.0 * ck * dot(u, w) - 1.0;' in fx
+          and 'const float qc = ck * dot(u, u);' in fx
+          and 'const float disc = qb * qb - 4.0 * qa * qc;' in fx
+          and 'density += ScatterPupilMask(p2, sgn, fNumRaw, pp, pupil) / j2;' in fx
+          and 'ScatterPupilMask(p1, sgn, fNumRaw, pp, pupil) / j1' in fx
+          and 'return float4(i.col * density / denom, 1.0);' in fx)
+    ap = dm.ApertureState()
+    a16 = dm.pupil_area_grid(ap, n=16, sa=0.0)
+    a_hi = dm.pupil_area(ap, n=65536, pix_soft=0.02)
+    ring16 = dm.pupil_area_grid(dm.ApertureState(ring=0.5), n=16) / a16
+    cen16 = dm.pupil_area_grid(dm.ApertureState(center=0.5), n=16) / a16
+    prod = a16 * dm.a_vesica(0.65) * dm.a_efcs(2.857)
+    old_den = dm.scatter_normalizer(20.0, a16, dm.a_vesica(0.65), dm.a_efcs(2.857), False)
+    new_den = dm.scatter_normalizer(20.0, a16, dm.a_vesica(0.65), dm.a_efcs(2.857), True)
+    ptest = np.array([0.4, -0.25])
+    e_r = np.array([0.6, 0.8])
+    img = dm.scatter_forward_image(ptest, 1.5, e_r, np.array([-e_r[1], e_r[0]]),
+                                   0.8, 1.25, 0.35, 0.7)
+    roots7 = dm.scatter_inverse_pupil_roots(img, 1.5, e_r, np.array([-e_r[1], e_r[0]]),
+                                            0.8, 1.25, 0.35, 0.7)
+    err7 = min((float(np.linalg.norm(r - ptest)) for r in roots7), default=1e9)
+    check('HC_DoF Phase 7 mirror EFCS/vesica conservation and quadratic inverse',
+          abs(a16 - a_hi) < 0.06 and abs(ring16 - 0.786) < 0.08
+          and abs(cen16 - 0.646) < 0.08
+          and abs(prod * old_den / new_den - 1.0) < 1e-6
+          and abs(dm.a_efcs(1.0) - 0.75) < 1e-6
+          and abs(dm.a_efcs(4.0) - 0.5625) < 1e-6
+          and err7 < 0.05,
+          f"A_pupil {a16:.3f}/{a_hi:.3f}, ring {ring16:.3f}, cen {cen16:.3f}, err {err7:.4f}")
+
+
+def test_dof_phase8():
+    print('[10j] DoF Phase 8 fused DoFColor/tile-stats pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 8 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    m_color = re.search(r'void DoFColor_CS\(.*?\n\}', fx, re.S)
+    m_prep = re.search(r'void DoFDilatePrep_CS\(.*?\n\}', fx, re.S)
+    m_v = re.search(r'void DoFDilateV_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 8 DoFColor fuses color, CoC and initial tile stats with 3 UAVs',
+          'texture TexTileStats { Width = DIL_W;  Height = DIL_H;    Format = RGBA16F; };' in fx
+          and 'sampler sTileStats' in fx and 'storage2D stTileStats' in fx
+          and 'pass DoFColor    { ComputeShader = DoFColor_CS<8, 8, 1>;   DispatchSizeX = (GATHER_W + 7) / 8;       DispatchSizeY = (GATHER_H + 7) / 8;' in fx
+          and bool(m_color)
+          and 'groupshared float4 gsDoFTile[64];' in fx
+          and 'barrier();' in m_color.group(0)
+          and 'const int2 tileCoord = tileBase / TILE_STEP;' in m_color.group(0)
+          and 'tex2Dstore(stColor,' in m_color.group(0)
+          and 'tex2Dstore(stCoCHalf,' in m_color.group(0)
+          and 'tex2Dstore(stDilate, tileCoord, float4(tileNear, tileFar, contrast, packedMinFar));' in m_color.group(0)
+          and 'tex2Dstore(stTileImportance, tileCoord, float4(importance, 0.0, 0.0, 0.0));' in m_color.group(0)
+          and 'const bool valid = (tid.x < GATHER_W && tid.y < GATHER_H);' in m_color.group(0)
+          and 'if (tid.x >= GATHER_W || tid.y >= GATHER_H)\n        return;' not in m_color.group(0),
+          'fused DoFColor 8x8 group or stats write missing')
+    check('HC_DoF Phase 8 Prep adds CoCSmall fade and V reads persistent TileStats',
+          bool(m_prep) and 'const float4 init = tex2Dlod(sDilateTile' in m_prep.group(0)
+          and 'tileNear = max(tileNear, tex2Dlod(sCoCSmall' in m_prep.group(0)
+          and 'tex2Dstore(stTileStats, p, float4(tileNear, init.g, init.b, init.a));' in m_prep.group(0)
+          and 'tex2Dstore(stTileImportance, p,' not in m_prep.group(0)
+          and bool(m_v) and 'tex2Dlod(sTileStats' in m_v.group(0)
+          and 'const float r = max(st.r, 0.0);' in m_v.group(0)
+          and 'const float4 stats = tex2Dlod(sTileStats' in m_v.group(0)
+          and 'tex2Dstore(stDilate, p, float4(nearDil, stats.r, stats.g, stats.b));' in m_v.group(0)
+          and 'ComputeTileStats' not in fx and 'DoFTileStats' not in fx,
+          'tile stats merge/H/V wiring missing')
+    for div, gw, gh in ((2, 960, 540), (1, 1920, 1080), (2, 959, 539)):
+        tmap = dm.phase8_tile_map(gw, gh, div)
+        check(f'HC_DoF Phase 8 8x8 tile map div={div}',
+              all(v == 1 for v in tmap['writers'].values())
+              and len(tmap['writers']) == tmap['dil'][0] * tmap['dil'][1]
+              and len(tmap['covered']) == tmap['valid'],
+              f"dil {tmap['dil']} writers {sum(tmap['writers'].values())}")
+    rng = np.random.default_rng(82)
+    dom = rng.uniform(-3.0, 3.0, size=(13, 15)).astype(np.float32)
+    maxn = rng.uniform(0.0, 4.0, size=(13, 15)).astype(np.float32)
+    csmall = np.maximum(maxn, rng.uniform(0.0, 6.0, size=(13, 15)).astype(np.float32))
+    lum = rng.uniform(0.02, 2.0, size=(13, 15)).astype(np.float32)
+    for div in (2, 1):
+        old = dm.phase8_old_stats(dom, maxn, csmall, lum, div)
+        new = dm.phase8_fused_stats(dom, maxn, csmall, lum, div)
+        check(f'HC_DoF Phase 8 fused stats equal old Prepare div={div}',
+              float(np.max(np.abs(old - new))) < 1e-6,
+              f"max diff {float(np.max(np.abs(old - new))):.3g}")
+
+
+def test_dof_phase9():
+    print('[10k] DoF Phase 9 fused median/denoise halo pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 9 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 9 deletes median intermediates and fuses the passes',
+          'TexFarM' not in fx and 'TexNearM' not in fx
+          and 'sFarM' not in fx and 'sNearM' not in fx
+          and 'stFarM' not in fx and 'stNearM' not in fx
+          and 'void DoFMedian_CS' not in fx and 'void DoFDenoise_CS' not in fx
+          and 'void DoFMedianDenoise_CS' in fx
+          and 'pass DoFMedian ' not in fx and 'pass DoFDenoise' not in fx
+          and 'pass DoFMedianDenoise' in fx
+          and fx.index('pass DoFGather') < fx.index('pass DoFVariance')
+          < fx.index('pass DoFMedianDenoise') < fx.index('pass DoFScatter\n'),
+          'old median/denoise passes or textures still present')
+    m_comb = re.search(r'void DoFMedianDenoise_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 9 groupshared 12x12 raw halo and 10x10 median halo',
+          'groupshared float4 gsDenoiseFarRaw[144];' in fx
+          and 'groupshared float4 gsDenoiseNearRaw[144];' in fx
+          and 'groupshared float  gsDenoiseCoCRaw[144];' in fx
+          and 'groupshared float4 gsDenoiseFarMed[100];' in fx
+          and 'groupshared float4 gsDenoiseNearMed[100];' in fx
+          and bool(m_comb)
+          and m_comb.group(0).count('barrier();') == 2
+          and 'for (int i = lid; i < 144; i += 64)' in m_comb.group(0)
+          and 'for (int mi = lid; mi < 100; mi += 64)' in m_comb.group(0)
+          and 'const int2 origin = p - int2(lx, ly);' in m_comb.group(0)
+          and 'DenoiseTap(p + int2(-1, -1), origin' in m_comb.group(0)
+          and 'tex2Dstore(stFarS,  p, DenoiseResolve(fAcc));' in m_comb.group(0)
+          and 'void DenoiseTap(int2 q, int2 origin' in fx
+          and 'gsDenoiseFarMed[mi.y * 10 + mi.x]' in fx
+          and 'gsDenoiseCoCRaw[ri.y * 12 + ri.x]' in fx,
+          'groupshared halo/median/denoise wiring missing')
+    check('HC_DoF Phase 9 variance source is now Phase 12 split-sample smoothing',
+          'float4 v = tex2Dlod(sGatherCoC, float4(uv, 0.0, 0.0));' in fx
+          and 'fSum += max(v.g, 0.0) * w;' in fx
+          and 'nSum += max(v.b, 0.0) * w;' in fx
+          and 'if (DenoiseVariance <= 0.0)' in fx
+          and 'float4 fOut = fC;' in fx and 'float4 nOut = nC;' in fx
+          and 'fOut = Median9Hampel(fv, fC, Denoise);' in fx
+          and 'nOut = Median9Hampel(nv, nC, Denoise);' in fx)
+    check('HC_DoF Phase 9 halo map covers 12x12/10x10 cells and frees 7.91 MiB',
+          dm.phase9_halo_map(17, 13) and dm.phase9_halo_map(960, 540)
+          and dm.phase9_denoise_tap_map(17, 13) and dm.phase9_denoise_tap_map(960, 540)
+          and abs(dm.phase9_vram_saved_mib(960, 540) - 7.91) < 0.01)
+    rng = np.random.default_rng(93)
+    fimg = rng.uniform(0.05, 1.5, size=(13, 17, 3)).astype(np.float32)
+    nimg = rng.uniform(0.05, 1.5, size=(13, 17, 3)).astype(np.float32)
+    falpha = rng.uniform(0.0, 1.0, size=(13, 17)).astype(np.float32)
+    nalpha = rng.uniform(0.0, 1.0, size=(13, 17)).astype(np.float32)
+    coc = rng.uniform(0.0, 12.0, size=(13, 17)).astype(np.float32)
+    ff, fr = dm.phase9_median_fused(fimg, falpha, coc)
+    nf, nr = dm.phase9_median_fused(nimg, nalpha, coc)
+    check('HC_DoF Phase 9 fused halo median equals two-pass (far/near separate)',
+          float(np.max(np.abs(ff - fr))) < 1e-6
+          and float(np.max(np.abs(nf - nr))) < 1e-6
+          and float(np.max(np.abs(ff - nf))) > 1e-3,
+          f"far {float(np.max(np.abs(ff - fr))):.3g} near {float(np.max(np.abs(nf - nr))):.3g}")
+
+
+def test_dof_phase10():
+    print('[10l] DoF Phase 10 TexColor3 mip and minor-axis pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 10 dof_model imports', False, str(exc))
+        return
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S)
+    gate = re.search(r'GatherTapPlan PlanGatherTapCore\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 10 adds gated eighth-res TexColor3 and DoFMip3',
+          '#ifndef DOF_MIP3' in fx and '#define DOF_MIP3 1' in fx
+          and '#define DOF_MIP3_MIN_PX 24.0' in fx
+          and '#define MIP3_W          ((MIP_W + 1) / 2)' in fx
+          and 'texture TexColor3 { Width = MIP3_W; Height = MIP3_H; Format = RGBA16F; };' in fx
+          and 'sampler sColor2Point' in fx and 'sampler sColor3' in fx
+          and 'storage2D stColor3' in fx
+          and 'void DoFMip3_CS' in fx
+          and 'tex2Dstore(stColor3, int2(tid.xy), float4(c, dom));' in fx
+          and 'if (tid.x >= MIP3_W || tid.y >= MIP3_H)' in fx
+          and 'max(MaxBlurFar, MaxBlurNear) < DOF_MIP3_MIN_PX * (float)GATHER_DIV' in fx
+          and 'pass DoFMip3' in fx and 'DoFMip3_CS<8, 8, 1>' in fx
+          and 'const float4 t00 = tex2Dlod(sColor2Point' in fx
+          and 'const float2 coc0 = MedoidCoc4(c00, c10, c01, c11);' in fx)
+    check('HC_DoF Phase 10 gather selects mip2 only for far-only unmixed tiles',
+          bool(gather) and 'const bool farOnly = (max(bounds.g, bounds.r) < 0.5);' in gather.group(0)
+          and 'const float2 tileUv = (float2(tile) + 0.5)' in gather.group(0)
+          and 'const float minorScale = min(1.0, anam) * exp(-abs(0.6931 * qFieldTile * Astigmatism));' in gather.group(0)
+          and 'const bool mip1 = (tileMax * minorScale >= DOF_MIP_MIN_PX * (float)GATHER_DIV) && !mixedTile;' in gather.group(0)
+          and 'const bool mip3Base = farOnly && !mixedTile' in gather.group(0)
+          and 'const bool mip3 = mip3Base && (tileMinFar * minorScale >= DOF_MIP3_MIN_PX * (float)GATHER_DIV);' in gather.group(0)
+          and 'if (mip3Base || needNearSolid)' in gather.group(0)
+          and 'tileMinFar = max(abs(packedMinFar) - 1.0, 0.0);' in gather.group(0)
+          and 'tileNearSolid = packedMinFar < 0.0;' in gather.group(0)
+          and 'const int mipLevel = mip3 ? 2 : (mip1 ? 1 : 0);' in gather.group(0)
+          and 'if (mip3)' in gather.group(0)
+          and 'radiusTaps *= lerp(0.60, 0.42, saturate((radiusPx - 24.0) / 16.0));' in gather.group(0)
+          and 'else if (mip1)' in gather.group(0)
+          and 'radiusTaps *= 1.0 - 0.4 * reduce;' in gather.group(0)
+          and 'sqrt(max(anam, 1.0))' in gather.group(0))
+    check('HC_DoF Phase 10 PlanGatherTap branches to sColor3 and four calls pass mipLevel',
+          bool(gate) and 'int mipLevel, bool farOnly,' in gate.group(0)
+          and 'float4 GatherTapColor(float2 suv, int mipLevel)' in fx
+          and 'if (mipLevel >= 1)' in fx and 'if (mipLevel >= 2)' in fx
+          and 'return tex2Dlod(sColor3Point, float4(suv, 0.0, 0.0));' in fx
+          and 'return tex2Dlod(sColor2Point, float4(suv, 0.0, 0.0));' in fx
+          and 'GatherTapColor(suv, mipLevel)' in fx
+          and 'return PlanGatherTapCore(uv, d0, t, rr' in fx
+          and gather.group(0).count('zoneSgn, mipLevel, farOnly);') == 2
+          and gather.group(0).count('-1.0, mipLevel, farOnly,') == 2)
+    check('HC_DoF Phase 10 tile stats carry min far CoC and write importance from DoFColor',
+          'float tileMinFar = 1e9;' in fx
+          and 'groupshared float  gsDoFMinFar[64];' in fx
+          and 'gsDoFMinFar[local.y * 8 + local.x]' in fx
+          and 'tex2Dstore(stDilate, tileCoord, float4(tileNear, tileFar, contrast, packedMinFar));' in fx
+          and 'tex2Dstore(stTileImportance, tileCoord, float4(importance, 0.0, 0.0, 0.0));' in fx
+          and 'tex2Dstore(stTileStats, p, float4(tileNear, init.g, init.b, init.a));' in fx
+          and 'tex2Dstore(stTileImportance, p,' not in fx)
+    for div in (2, 1):
+        m0 = dm.phase10_mip_select(10.0, 0.0, gather_div=div)
+        m1 = dm.phase10_mip_select(24.0, 24.0, gather_div=div, mip3=False)
+        m2 = dm.phase10_mip_select(48.0, 48.0, gather_div=div, far_only=True)
+        mx = dm.phase10_mip_select(80.0, 80.0, gather_div=div, mixed=True, far_only=True)
+        mn = dm.phase10_mip_select(80.0, 80.0, gather_div=div, mixed=False, far_only=False)
+        ma = dm.phase10_mip_select(40.0, 40.0, anam=0.25, gather_div=div, far_only=True)
+        check(f'HC_DoF Phase 10 mip levels half/full div={div}',
+              m0['level'] == 0 and m1['level'] == 1 and m2['level'] == 2
+              and mx['level'] == 0 and mn['level'] == 1 and ma['level'] == 0,
+              f"{m0['level']}/{m1['level']}/{m2['level']}/{mx['level']}/{mn['level']}/{ma['level']}")
+    m2 = dm.phase10_mip_select(48.0, 48.0, gather_div=2, far_only=True, radius_px=48.0)
+    check('HC_DoF Phase 10 mip2 taper, anam factor and VRAM 0.25/0.99 MiB',
+          abs(m2['radius_taps'] - 48.0 * 0.42) < 1e-6
+          and abs(dm.phase10_mip_select(10.0, 0.0)['anam_factor'] - 1.0) < 1e-9
+          and abs(dm.phase10_mip_select(10.0, 0.0, anam=4.0)['anam_factor'] - 2.0) < 1e-9
+          and abs(dm.phase10_color3_mib(960, 540) - 0.25) < 0.01
+          and abs(dm.phase10_color3_mib(1920, 1080) - 0.99) < 0.01)
+
+
+def test_dof_phase11():
+    print('[10m] DoF Phase 11 perceptual importance pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 11 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    gather = re.search(r'void DoFGather_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 11 log2 importance uses gradient, peak excess and CoC discontinuity',
+          'groupshared float  gsDoFMinNear[64];' in fx
+          and 'groupshared float  gsDoFLp[64];' in fx
+          and 'gsDoFLp[ly * 8 + lx] = valid ? log2(1.0 + max(lum, 0.0)) : 0.0;' in fx
+          and 'const int2 gRawC = tileBase + int2(tx, ty);' in fx
+          and 'DoFLpApproxGather(gPad)' in fx
+          and 'gsDoFLpPad[pc]' in fx
+          and 'gradX = (lpR - lpL) * 0.5;' in fx
+          and 'gradY = (lpD - lpU) * 0.5;' in fx
+          and 'if (hasL && hasR)' in fx
+          and 'const float lpExcess = saturate((lpMax - lpMean) / 1.5);' in fx
+          and 'const float cocDisc = (tileFar > 1.5) ? saturate((tileFar - tileMinFar) / 8.0) : 0.0;' in fx
+          and 'const float importance = 1.2 * maxGrad + 1.5 * lpExcess + 0.5 * cocDisc;' in fx
+          and 'const bool nearSolid = tileMinNear > 1.5;' in fx
+          and 'const float packedMinFar = nearSolid ? -(tileMinFar + 1.0) : (tileMinFar + 1.0);' in fx
+          and 'tex2Dstore(stTileImportance, tileCoord, float4(importance, 0.0, 0.0, 0.0));' in fx)
+    check('HC_DoF Phase 11 gather suppresses hiScale on solid-foreground occluded tiles',
+          bool(gather)
+          and 'if (mip3Base || needNearSolid)' in gather.group(0)
+          and 'tileNearSolid = packedMinFar < 0.0;' in gather.group(0)
+          and 'const bool occludedBySolid = tileNearSolid && (bounds.b < 0.5);' in gather.group(0)
+          and 'const float hiScale = occludedBySolid ? 1.0 : (1.0 + priority);' in gather.group(0)
+          and 'const float tapScale = (lowContrastFar ? lerp(1.0, 0.50, farFade) : 1.0) * contrastBoost;' in fx
+          and 'TexTileImportance' in fx and 'TexImportance' in fx)
+    check('HC_DoF Phase 11 importance dilation stays reach-bounded by tile sourceReach',
+          'const float reach = max(st.g, st.r * hs);' in fx
+          and 'if (reach * reach >= d2)' in fx
+          and 'const float imp = tex2Dlod(sTileImportance' in fx
+          and 'impOut = max(impOut, imp);' in fx
+          and 'tex2Dstore(stImportance, p, float4(impOut, 0.0, 0.0, 0.0));' in fx)
+    check('HC_DoF Phase 11 no new UI controls and HQ0 path unchanged',
+          'HighlightBoost' in fx
+          and '#if DOF_HIGHLIGHT_QUALITY' in fx and '#else' in fx)
+    R = dm
+    ramp = np.linspace(0.1, 1.0, 8)[None, :] * np.ones((8, 8))
+    sil = np.where(np.arange(8)[None, :] < 4, 0.2, 0.8) * np.ones((8, 1))
+    hdr = np.full((8, 8), 0.02)
+    hdr[4, 4] = 64.0
+    dark = np.random.default_rng(113).uniform(0.0, 0.05, size=(8, 8))
+    ir = R.phase11_importance(ramp, np.zeros((8, 8)), np.zeros((8, 8)))['imp']
+    isil = R.phase11_importance(sil, np.zeros((8, 8)), np.zeros((8, 8)))['imp']
+    ihdr = R.phase11_importance(hdr, np.zeros((8, 8)), np.zeros((8, 8)))['imp']
+    idark = R.phase11_importance(dark, np.zeros((8, 8)), np.zeros((8, 8)))['imp']
+    far_var = np.where(np.arange(8)[None, :] < 4, 2.0, 10.0) * np.ones((8, 1))
+    mf, ns = R.phase11_unpack_minfar(R.phase11_pack_minfar(24.5, True))
+    check('HC_DoF Phase 11 mirror perceptual ordering, CoC term, occlusion and packing',
+          abs(float(R.phase11_lp(63.0)) - 6.0) < 1e-9
+          and ir < 0.6 and isil > 0.6 and ihdr > isil and idark < 0.6
+          and R.phase11_importance(sil, far_var, np.zeros((8, 8)))['coc_disc'] > 0.0
+          and R.phase11_occluded(True, 0.2) and not R.phase11_occluded(True, 0.8)
+          and abs(R.phase11_source_reach(4.0, 10.0, 2.0) - 20.0) < 1e-9
+          and abs(mf - 24.5) < 1e-4 and ns,
+          f"ramp {ir:.3f} sil {isil:.3f} hdr {ihdr:.3f} dark {idark:.3f}")
+
+
+def test_dof_phase12():
+    print('[10n] DoF Phase 12 split-sample variance and a-trous pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 12 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    denoise = find_shader('HC_Denoise.fxh').read_text(encoding='utf-8')
+    check('HC_DoF Phase 12 TexGatherCoC carries signed CoC and two variance channels',
+          'texture TexGatherCoC { Width = GATHER_W; Height = GATHER_H; Format = RGBA16F; };' in fx
+          and 'float lFarEven = 0.0, lFarOdd = 0.0, wFarEven = 0.0, wFarOdd = 0.0;' in fx
+          and 'float lNearEven = 0.0, lNearOdd = 0.0, wNearEven = 0.0, wNearOdd = 0.0;' in fx
+          and fx.count('if ((i & 1) == 0)') >= 6
+          and 'farVar = 0.25 * d * d;' in fx and 'nearVar = 0.25 * d * d;' in fx
+          and 'tex2Dstore(stGatherCoC, int2(tid.xy), float4(signedCentre, farVar, nearVar, 0.0));' in fx
+          and 'tex2Dstore(stGatherCoC, int2(tid.xy), float4(signedCentre, 0.0, 0.0, 0.0));' in fx)
+    m_var = re.search(r'void DoFVariance_CS\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 12 spatial smoothing keeps far/near separate and variance off unchanged',
+          bool(m_var)
+          and 'if (DenoiseVariance <= 0.0)' in m_var.group(0)
+          and 'float w = ((dx == 0) ? 2.0 : 1.0) * ((dy == 0) ? 2.0 : 1.0);' in m_var.group(0)
+          and 'fSum += max(v.g, 0.0) * w;' in m_var.group(0)
+          and 'nSum += max(v.b, 0.0) * w;' in m_var.group(0)
+          and 'tex2Dstore(stVariance, int2(tid.xy),' in m_var.group(0))
+    rng = np.random.default_rng(122)
+    flat = np.full(64, 0.4)
+    trials = rng.standard_normal((12000, 64))
+    est = np.array([dm.phase12_split_variance(t) for t in trials])
+    noisy = rng.uniform(0.0, 1.0, size=(24, 24))
+    sm = dm.phase12_smooth_variance(noisy)
+    farv = np.zeros((9, 9)); farv[4, 4] = 1.0
+    nearv = np.zeros((9, 9)); nearv[2, 2] = 1.0
+    fs, ns2 = dm.phase12_smooth_variance(farv), dm.phase12_smooth_variance(nearv)
+    check('HC_DoF Phase 12 mirror variance unbiased, smoothed, separate and VRAM-pinned',
+          dm.phase12_split_variance(flat) == 0.0
+          and abs(float(est.mean()) - 1.0 / 64.0) < 0.08 / 64.0
+          and abs(float(sm.mean()) - float(noisy.mean())) < 1e-6
+          and float(sm.var()) < float(noisy.var())
+          and float(fs[4, 4]) > 0.0 and float(ns2[4, 4]) == 0.0
+          and abs(dm.phase12_gathercoc_delta_mib(960, 540) - 2.97) < 0.01
+          and abs(dm.phase12_gathercoc_delta_mib(1920, 1080) - 11.87) < 0.01,
+          f"mean {est.mean():.6f}, smooth var {noisy.var():.4f}->{sm.var():.4f}")
+
+
+def test_dof_phase15():
+    print('[10q] DoF Phase 15 far-only vesica pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 15 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    plan = re.search(r'GatherTapPlan PlanGatherTapCore\(.*?\n\}', fx, re.S)
+    check('HC_DoF Phase 15 vesica warp is farOnly-only and recomputes d0/t/rr',
+          '#ifndef DOF_VESICA' in fx and '#define DOF_VESICA 0' in fx
+          and bool(plan) and 'if (farOnly && astigSgn > 0.0 && pupilPre.hasCat)' in plan.group(0)
+          and '0.5 * pupilPre.catOff' in plan.group(0)
+          and 'const float2 catDir = pupilPre.catOff / catU;' in plan.group(0)
+          and '(1.0 - 0.5 * catU)' in plan.group(0)
+          and 'sqrt(max(1.0 - 0.25 * catU * catU, 0.0))' in plan.group(0)
+          and 't = saturate(pLen * pLen);' in plan.group(0)
+          and 'rr = pLen * radiusPx;' in plan.group(0)
+          and 'd0 = (pLen > 1e-6) ? (pWarp / pLen) : d0;' in plan.group(0)
+          and 'const float2 suv = GatherTapUV' in fx)
+    check('HC_DoF Phase 15 conservative early reject and farOnly argument wiring',
+          'dot(pWarp, pWarp) > rBase * rBase || dot(dCat, dCat) > rCat * rCat' in fx
+          and 'dot(dPlus, dPlus) > rCat * rCat && dot(dMinus, dMinus) > rCat * rCat' in fx
+          and fx.count(', farOnly);') == 2
+          and 'DOF_PROBE_STOP' not in fx and 'DOF_QUARTER_GATHER' not in fx
+          and 'DOF_ATROUS' not in fx and 'DOF_USE_FP16' not in fx
+          and 'HC_DENOISE_NONCONVEX' not in find_shader('HC_Denoise.fxh').read_text(encoding='utf-8'))
+    R = dm
+    par = R.phase15_vesica_params(0.65)
+    hr = R.phase15_hit_rate(cat_eye=0.8, n=20000)
+    pre = R.pupil_precompute(0.8, 0.0, 0.02, R.ApertureState())
+    check('HC_DoF Phase 15 mirror geometry, density, energy and reject',
+          abs(par['a'] - 0.675) < 1e-9 and abs(par['jacobian'] - 0.638) < 0.002
+          and hr['hit_disc'] < 0.60 and hr['hit_warp'] > 0.78
+          and hr['density_ratio'] > 1.35 and abs(hr['energy_ratio'] - 1.0) < 0.05
+          and R.phase15_reject(np.array([2.0, 0.0]), pre, far_only=True, sgn=1.0)
+          and not R.phase15_reject(np.array([0.3, 0.0]), pre, far_only=True, sgn=1.0),
+          f"disc {hr['hit_disc']:.3f} warp {hr['hit_warp']:.3f} energy {hr['energy_ratio']:.3f}")
+
+
+def test_dof_phase17():
+    print('[10s] DoF audit-fix source and mirror pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 17 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    den = find_shader('HC_Denoise.fxh').read_text(encoding='utf-8')
+    check('HC_DoF Phase 17 signed CoC gate, raw near guide and per-layer lum stops',
+          '(g0 == 0.0 || gS * g0 > 0.0)' in fx
+          and 'abs(gS - g0) < max(2.0, abs(g0) * 0.25);' in fx
+          and 'const float raw = gsDenoiseCoCRaw[ri.y * 12 + ri.x];' in fx
+          and 'const float gFar = max(raw, 0.0);' in fx
+          and 'const float gNear = max(-raw, 0.0);' in fx
+          and 'float  nd = tex2Dlod(sDilate' not in fx
+          and 'const float lumStopFar = 0.03 + 0.08 * farLuma + 0.05 * f0.a;' in fx
+          and 'const float lumStopNear = 0.03 + 0.08 * nearLuma + 0.05 * n0.a;' in fx
+          and 'const float nearDil0 = tex2Dlod(sDilate, float4(uv, 0.0, 0.0)).r * HaloSpread;' in fx)
+    check('HC_DoF Phase 17 coverage, scatter, ring, zone and composite fixes',
+          'const float farGeom = saturate(farHitW / max(wAllFarRef, 1e-6));' in fx
+          and 'if (zoneSgn > 0.0)' in fx and 'wAllFarRefS += zoneScale;' in fx
+          and 'if (aFar > 1e-4)' in fx and 'color += sc.rgb * saturate(aFar);' in fx
+          and 'float ScatterTargetGate(DoFScatterVSOut i)' in fx
+          and 'smoothstep(0.75, 1.0, abs(ownSigned) / max(abs(i.signedCoc), 1e-4))' in fx
+          and 'color += scNear.rgb;' in fx
+          and 'const float2 ext = ScatterExtent(e_r, e_t, sag, tan, anam, coma, qField);' in fx
+          and 'const float qa = ck * dot(w, w);' in fx
+          and 'const float disc = qb * qb - 4.0 * qa * qc;' in fx
+          and 'density += ScatterPupilMask(p2, sgn, fNumRaw, pp, pupil) / j2;' in fx
+          and 'OrderRing(rc0, rn0, rk0, rc1, rn1, rk1);' in fx
+          and 'float ringOccl = tapOccl * smoothstep(0.5, 1.5, tap.coc);' in fx
+          and 'farRingN.x += zoneScale * ringOccl;' in fx
+          and 'const float occScale = mW / max(farWS, 1e-6);' in fx
+          and 'nearHole = saturate(1.0 - nearWCovS / max(wAllNearS, 1e-6));' in fx
+          and 'if (!farOnly && (astig != 0.0 || coma != 0.0) && sgn != astigSgn)' in fx
+          and 'if (reach * reach >= d2)' in fx
+          and 'if (rpad * rpad >= d2)' in fx
+          and 'float2 bd = fib * sqrt(((float)k + 0.5) / 12.0);' in fx
+          and 'const bool mip3 = mip3Base && (tileMinFar * minorScale >= DOF_MIP3_MIN_PX * (float)GATHER_DIV);' in fx
+          and 'MedoidCoc4(c00, c10, c01, c11)' in fx
+          and 'ownCoc < 0.5 && tMax < 1.5' in fx
+          and 'if (ft.a > 1e-4 && rgbW > 1e-6)' in fx
+          and 'hminA = hasFarBounds ? hmin.a : 0.0;' in fx
+          and 'float side  = clamp(signed_px / max(sigma, 1e-4), -1.0, 1.0);' in fx
+          and 'float2 d   = (uv - 0.5) * float2(ReShade::AspectRatio, 1.0) * pupil.size;' in fx)
+    check('HC_DoF Phase 17 joint scatter, fullres colour and debug fixes',
+          'float ScatterPupilMask(float2 p, float sgn, float fNumRaw' in fx
+          and 'const float aJoint = i.optB.w;' in fx
+          and 'const float denom = max(3.14159265 * rs * rs * aJoint * max(anam, 1e-3), 1.0);' in fx
+          and 'TexPupilArea' not in fx and 'ComputePupilArea' not in fx
+          and '#if DOF_FULLRES' in fx and 'const int2 gRawC = tileBase + int2(tx, ty);' in fx
+          and 'if (hasL && hasR)' in fx
+          and 'FromBlendSpace(tex2Dlod(sColor, float4(uv, 0.0, 0.0)).rgb)' in fx
+          and 'FromBlendSpace(nearT.rgb / nearT.a)' in fx and 'FromBlendSpace(farT.rgb / farT.a)' in fx
+          and 'color = lerp(color, float3(1.0, 1.0, 1.0)' in fx
+          and fx.index('color = lerp(color, float3(1.0, 1.0, 1.0)') < fx.index('    color = FromBlendSpace(color);'))
+    check('HC_DoF Phase 17 highlight guard and mirror gates',
+          'float hlRatio = max(HC_DENOISE_HIGHLIGHT_RATIO, lumStop / max(a.centerLuma, 1e-4));' in den
+          and 'tex2Dlod(sGatherCoC, float4(tuv, 0.0, 0.0)).r' in fx
+          and 'float2 c  = (float2(tid.xy) + 0.5) * (float)(4 / GATHER_DIV) - 0.5;' in fx
+          and 'float ringOccl = tapOccl * smoothstep(0.5, 1.5, tap.coc);' in fx
+          and dm.phase17_same_coc(-10.0, -12.0) and not dm.phase17_same_coc(0.5, -0.5)
+          and dm.phase17_scatter_target_gate(-1.0, 10.0) == 0.0
+          and dm.phase17_scatter_target_gate(4.0, 18.0) == 0.0
+          and dm.phase17_scatter_target_gate(18.0, 18.0) == 1.0
+          and abs(dm.phase17_highlight_ratio(0.2, 1.5) - (0.2 / 1.5)) < 1e-9
+          and dm.phase10_mip_select(120.0, 60.0, anam=0.25, gather_div=2, far_only=True)['level'] == 1)
+    er17 = np.array([np.sqrt(0.5), np.sqrt(0.5)])
+    et17 = np.array([-er17[1], er17[0]])
+    ex17 = dm.scatter_extent(er17, et17, np.exp(-0.6931), np.exp(0.6931), 4.0, 0.0, 1.0)
+    ex17b = dm.scatter_extent((0.0, 1.0), (-1.0, 0.0), 1.0, 1.0, 0.5, 1.0, 1.0)
+    r0 = dm.scatter_inverse_pupil_roots(np.array([0.0, 0.0]), 1.0, (1.0, 0.0),
+                                        (0.0, 1.0), 1.0, 1.0, 1.0, 1.0)
+    rx = dm.scatter_inverse_pupil_roots(np.array([-0.26, 0.0]), 1.0, (1.0, 0.0),
+                                        (0.0, 1.0), 1.0, 1.0, 1.0, 1.0)
+    rings = [(np.array([0.0, 0.0, 1.0, 1.0]), 2.0, 1.0),
+             (np.array([1.0, 0.0, 0.0, 1.0]), 8.0, 1.0)]
+    _, mW, _ = dm.merge_ring_bins(rings, 2.0)
+    g17 = np.zeros((11, 21), dtype=np.float32)
+    g17[0, 0] = 2.0
+    g17[0, 10] = 64.0
+    sd17 = dm.separable_dilate(g17, halo_spread=1.0, rad=17)
+    check('HC_DoF Phase 17 anamorphic extent, fold roots, ring sort and exact dilation',
+          ex17[0] > 3.24 and ex17b[1] > 1.49 and len(r0) == 2
+          and any(np.allclose(r, (1.0, 0.0)) for r in r0) and len(rx) == 0
+          and 0.0 < mW < 1.999 and abs(float(sd17['near'][2, 0]) - 2.0) < 1e-6)
+
+
+def test_dof_phase18():
+    print('[10t] DoF Phase 18 far-edge, symmetric upsample and depth-gate pins')
+    tools = HERE.parent
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    try:
+        import dof_model as dm
+    except Exception as exc:
+        check('HC_DoF Phase 18 dof_model imports', False, str(exc))
+        return
+    import numpy as np
+    fx = find_shader('HC_DoF.fx').read_text(encoding='utf-8')
+    check('HC_DoF Phase 18 UpSampleLayers uses smooth agreement and far-alpha weighting',
+          'const float nearFade = saturate(coc.x * 2.0);' in fx
+          and 'const float farSym = saturate(sqrt(min(coc.y, tcFar) / max(max(coc.y, tcFar), 1.0)));' in fx
+          and 'const float farAgree = lerp(farSym, 1.0, nearFade);' in fx
+          and 'const float nearAgree = lerp(1.0, exp2(-abs(tcNear - coc.x) * 0.75), nearFade);' in fx
+          and 'farAlphaNum += bwxy * farAgree * ft.a;' in fx
+          and 'nearAlpha += bwxy * nt.a;' in fx
+          and 'float aOut = aFar * farVisible;' in fx and 'farOut = float4(farRgb * aOut, aOut);' in fx
+          and 'nearOut = float4(nearRgb * aNear, aNear);' in fx
+          and 'const float edgeCorner = saturate((tcFar - 0.5) / 4.0);' in fx
+          and 'edgeAcc += bwxy * edgeCorner;' in fx
+          and 'const float edgeAA = saturate(edgeAcc) * saturate(1.0 - coc.y * 2.0)' in fx
+          and 'if (edgeAA > 0.0 && farRgbDen > 1e-6)' in fx
+          and 'aOut = max(aOut, 0.5 * edgeAA);' in fx
+          and 'step(1e-4, nt.a)' not in fx and 'step(1e-4, ft.a)' not in fx)
+    check('HC_DoF Phase 18 farSupport fixed floor, single far ramp and aligned thresholds',
+          fx.count('smoothstep(0.25, 1.25, tap.coc * (float)GATHER_DIV)') == 2
+          and 'saturate((tap.coc * (float)GATHER_DIV - cocCenter.y * 0.35) * 0.5 + 0.5)' not in fx
+          and '? step(1e-5, farW) * farGate * smoothstep(0.0, 0.05, farGeom)' in fx
+          and 'saturate((centerFar - 0.5) / 1.5)' not in fx
+          and 'gatherFull < 1.5 || tileMax < 1.5' in fx
+          and 'max(abs(coc0Signed), nearDil0) < 1.5' in fx
+          and 'ownCoc < 0.5 && tMax < 1.5' in fx
+          and 'if (tMax >= 1.5)' in fx
+          and 'farSide   = saturate((cocCenter.y - 1.5) / 1.5);' in fx)
+    check('HC_DoF Phase 18 point taps, smooth edge AA, mirror coverage and HaloSpread alignment',
+          'return tex2Dlod(sColorSubPoint, float4(suv, 0.0, 0.0));' in fx
+          and 'return tex2Dlod(sColor2Point, float4(suv, 0.0, 0.0));' in fx
+          and 'return tex2Dlod(sColor3Point, float4(suv, 0.0, 0.0));' in fx
+          and 'sampler sColor3Point' in fx
+          and 'nearWCovS += zoneScale * mirrorTap.occl' not in fx
+          and 'const float edgeCorner = saturate((tcFar - 0.5) / 4.0);' in fx
+          and 'edgeAcc += bwxy * edgeCorner;' in fx
+          and 'const float edgeAA = saturate(edgeAcc) * saturate(1.0 - coc.y * 2.0)' in fx
+          and 'saturate(1.0 - coc.x * 2.0);' in fx
+          and 'maxTcFar' not in fx
+          and 'const float aaRgbW = (coc.y < 0.5 && coc.x < 0.5) ? edgeCorner : 0.0;' in fx
+          and fx.count('max(-tapC.a, 0.0) * HaloSpread') == 2
+          and 'const float nearDil0 = tex2Dlod(sDilate, float4(uv, 0.0, 0.0)).r * HaloSpread;' in fx
+          and 'const float clampGate = saturate(1.0 - aNear / 0.05)' in fx
+          and 'bridgeColor = lerp(bridgeColor, clamp(bridgeColor, 0.95 * hminRgb, 1.05 * hmaxRgb),' in fx)
+    check('HC_DoF Phase 18 square-symmetric scatter ratio, depth gate and debug un-premultiply',
+          'float w = bwxy * saturate(sqrt(min(coc.y, tcFar) / max(max(coc.y, tcFar), 1.0)));' in fx
+          and 'TexScatterPos { Width = MAX_SCATTERS; Height = 1; Format = RGBA32F; };' in fx
+          and 'float4(uv, LinearDepth(uv), 0.0)' in fx
+          and 'const float depthTol = max(0.02, i.sourceDepth * 0.005);' in fx
+          and 'if (ownDepth < i.sourceDepth - depthTol)' in fx
+          and 'FromBlendSpace(nearT.rgb / nearT.a)' in fx
+          and 'FromBlendSpace(farT.rgb / farT.a)' in fx
+          and 'float DoFLpApproxGather(int2 g)' in fx
+          and 'const int2 gRawC = tileBase + int2(tx, ty);' in fx
+          and 'PlanGatherTapCore(uv, -d0, t, rr' in fx)
+    bg = np.array([1.0, 1.0, 1.0, 1.0])
+    empty = np.zeros(4)
+    corners_bg = [(empty, empty, 1.0), (bg, empty, 18.0),
+                  (bg, empty, 18.0), (bg, empty, 18.0)]
+    up_bg = dm.phase18_upsample_layers((0.0, 18.0), corners_bg, (0.25,) * 4)
+    corners_p = [(bg, empty, 18.0), (empty, empty, 1.0),
+                 (empty, empty, 1.0), (empty, empty, 1.0)]
+    up_p = dm.phase18_upsample_layers((0.0, 1.0), corners_p, (0.25,) * 4)
+    corners_s = [(bg, empty, 18.0), (empty, empty, 0.0),
+                 (empty, empty, 0.0), (empty, empty, 0.0)]
+    up_s = dm.phase18_upsample_layers((0.0, 0.0), corners_s, (0.25,) * 4)
+    check('HC_DoF Phase 18 mirror upsample, farSupport, edge AA and depth gate',
+          abs(up_bg['aFar'] - 0.927) < 0.01 and abs(up_p['aFar'] - 0.073) < 0.01
+          and np.allclose(up_p['farRgb'], (1.0, 1.0, 1.0))
+          and abs(up_s['edgeAA'] - 0.25) < 1e-9 and abs(up_s['aOut'] - 0.125) < 1e-9
+          and abs(dm.phase18_mirror_near_coverage(2.0, 4.0, 2.0, 0.5, False) - 0.5) < 1e-9
+          and dm.phase18_mirror_near_coverage(2.0, 4.0, 2.0, 0.5, True) > 0.5
+          and dm.phase18_far_support(0.5, 18.0, 0.0, 2.0, fixed=False) == 0.0
+          and dm.phase18_far_support(0.5, 18.0, 0.0, 2.0, fixed=True) > 0.3
+          and dm.phase18_scatter_depth_gate(9.0, 10.0) is False
+          and dm.phase18_scatter_depth_gate(9.96, 10.0) is True)
 
 
 def test_lens_vignette():
@@ -2966,7 +4276,8 @@ def test_lens_vignette():
     # has an offset wider than the soft edge, so the tuned bokeh did not change.
     aperture = find_shader('HC_Aperture.fxh').read_text(encoding='utf-8')
     check('the cat-eye carve fades in with the pupil offset',
-          'saturate(u / max(rimSoft, 1e-3))' in aperture
+          'p.edgeFade = saturate(u / max(p.rimSoft, 1e-3));' in aperture
+          and 'mask *= lerp(1.0, carve, pre.edgeFade);' in aperture
           and 'mask *= 1.0 - smoothstep(1.0 - rimSoft' not in aperture,
           'the carve multiplies the mask straight away, so the transmission steps at Cat Eye Start')
 
@@ -3305,8 +4616,8 @@ def test_lens_filters():
 
     bloom = find_shader('HC_FFTBloom_Common.fxh').read_text(encoding='utf-8')
     check('the blooms back their veil off behind front glass',
-          'float VeilWithGlass()' in bloom and 'HCFilterVeil()' in bloom
-          and 'GlareAt(uv) * VeilWithGlass()' in bloom,
+          'float VeilWithGlass()' in bloom and 'float GlassVeilFade()' in bloom
+          and 'HCFilterVeil()' in bloom and 'glare * VeilWithGlass()' in bloom,
           'two veils at full strength read as two fogs')
     for name, what in (('HC_LensCoating.fx', '* Amount * glassStack'),):
         src = find_shader(name).read_text(encoding='utf-8')
@@ -4684,6 +5995,75 @@ def test_digital_sensor():
 # checkable here. All of them were wrong at least once.
 
 
+def test_protector_glass():
+    print('[protector] shared uncoated slab transmission and flat ghost')
+    prot = find_shader('HC_Protector.fxh').read_text(encoding='utf-8')
+    check('protector slab formulas are shared',
+          'float HCProt_SurfaceR(float n)' in prot
+          and 'float HCProt_SlabT(float n)' in prot
+          and 'float HCProt_SlabR(float n)' in prot
+          and 'float HCProt_TwoBounce(float n)' in prot
+          and '(1.0 - r) / (1.0 + r)' in prot
+          and 'r * r * t * t' in prot
+          and '#define HC_PROTECTOR_INDEX 1.52' in prot)
+
+    link = LINK.read_text(encoding='utf-8')
+    cam = CAMERA.read_text(encoding='utf-8')
+
+    def ldefault(name):
+        m = re.search(r'uniform\s+(?:float|float3)\s+%s\s*<[^>]*>\s*=\s*([-0-9.]+);' % name, link, re.S)
+        return float(m.group(1)) if m else None
+
+    check('shared protector controls default off and index to 1.52',
+          ldefault('Protector') == 0.0 and ldefault('GlassIndex') == 1.52
+          and ldefault('ProtectorTilt') == 0.0 and ldefault('ProtectorAngle') == 0.0
+          and ldefault('GlassThickness') == 0.5)
+    check('shared protector controls sit in the closed Protector category',
+          link.count('ui_category = "Protector"') == 6
+          and link.count('ui_category_closed = true') >= 8)
+    check('Camera Link publishes shared protector accessors from live sliders',
+          all(('HCCam_' + n + '()') in cam for n in
+              ('Protector', 'GlassIndex', 'ProtectorTilt', 'ProtectorAngle', 'GlassThickness', 'ProtectorTint'))
+          and 'return float4(Protector, GlassIndex, ProtectorTilt, ProtectorAngle);' in link
+          and 'return float4(GlassThickness, ProtectorTint.r, ProtectorTint.g, ProtectorTint.b);' in link
+          and 'HC_PROFILE_H' not in link and 'HC_PROFILE_I' not in link)
+
+    coat = find_shader('HC_LensCoating.fx').read_text(encoding='utf-8')
+    ccode = re.sub(r'/\*.*?\*/', '', coat, flags=re.S)
+    ccode = re.sub(r'//[^\n]*', '', ccode)
+    check('protector coating has no local protector sliders',
+          'uniform float Protector' not in ccode and 'uniform float GlassIndex' not in ccode
+          and 'HC_Protector.fxh' in coat)
+    check('protector loss is separate from the coating veil and scatter',
+          'lerp(1.0, HCProt_SlabT(HCCam_GlassIndex()), saturate(HCCam_Protector()))' in ccode
+          and 'scene * trans * atten * slabT + veil' in ccode
+          and 'cp.veil' not in ccode[ccode.index('float slabT'):] if 'float slabT' in ccode else False,
+          'protector reflectance must not be folded into CoatingReflectance or the scatter pass')
+
+    flare = find_shader('HC_LensFlare.fx').read_text(encoding='utf-8')
+    fcode = re.sub(r'/\*.*?\*/', '', flare, flags=re.S)
+    fcode = re.sub(r'//[^\n]*', '', fcode)
+    check('protector flare has no local protector sliders',
+          all(('uniform float ' + n) not in fcode for n in
+              ('Protector', 'ProtectorTilt', 'ProtectorAngle', 'GlassThickness'))
+          and 'uniform float3 ProtectorTint' not in fcode
+          and 'HC_Protector.fxh' in flare)
+    check('flat protector ghost uses shared values and a uniform tilt shift, not the curved mirror',
+          'float2 ProtectorTiltUv()' in fcode
+          and 'HCCam_ProtectorTilt()' in fcode and 'HCCam_ProtectorAngle()' in fcode
+          and 'focal * tan(2.0 * tilt) * dir / gate' in fcode
+          and 'HCCam_GlassThickness()' in fcode
+          and 'saturate(uv - ProtectorTiltUv() - ProtectorThicknessUv(uv))' in fcode
+          and 'HCProt_TwoBounce(HC_PROTECTOR_INDEX)' in fcode
+          and '1.0 - uv' not in fcode[fcode.index('float3 ProtectorGhostAt'):fcode.index('[shader("compute")]\nvoid FlareBrightCS') if '[shader("compute")]\nvoid FlareBrightCS' in fcode else len(fcode)])
+    check('protector ghost is optional and independent of curved ghosts',
+          'HCCam_Protector() <= 0.0' in fcode
+          and 'else if (DebugView == 4)' in fcode
+          and 'protectorTint * protector' in fcode
+          and 'ui_items = "Final\\0Streak\\0Ghosts\\0Bright Pass\\0Protector\\0"' in flare
+          and 'GhostTint * (ghosts * Ghosts)' in fcode)
+
+
 def test_lens_flare():
     print('[19] lens flare')
 
@@ -5946,6 +7326,7 @@ def main():
     test_camera_link()
     test_psf_balance()
     test_dust_wing()
+    test_surface_phase()
     test_threshold_reach()
     test_distortion()
     test_ordering_list()
@@ -5956,8 +7337,24 @@ def main():
     test_autoexposure()
     test_baseline()
     test_depth_of_field()
+    test_dof_phase1()
+    test_dof_phase2()
+    test_dof_phase3()
+    test_dof_phase4()
+    test_dof_phase5()
+    test_dof_phase6()
+    test_dof_phase7()
+    test_dof_phase8()
+    test_dof_phase9()
+    test_dof_phase10()
+    test_dof_phase11()
+    test_dof_phase12()
+    test_dof_phase15()
+    test_dof_phase17()
+    test_dof_phase18()
     test_lens_vignette()
     test_lens_filters()
+    test_protector_glass()
     test_addon_contract()
     test_fft_lds()
     test_digital_sensor()

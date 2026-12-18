@@ -5,7 +5,7 @@
     Repo:    https://github.com/HCamphics/reshade-phototools
     License: CC BY-NC 4.0 - see LICENSE in the repository root.
 
-    Install this one first. It renders eight texels into HC_CameraState, a texture the other effects
+    Install this one first. It renders thirteen texels into HC_CameraState, a texture the other effects
     declare through HC_Camera.fxh, so a focal length set here is the focal length the bloom bakes with,
     the depth of field gathers with, the vignette falls off with and the flare ghosts through. Before
     this, the same numbers lived in up to four panels at once and had to be kept in agreement by hand.
@@ -17,22 +17,25 @@
       aberration keeps its own, because a measured plane changes every frame and a published one would
       have to be written after the effect that measured it - a cycle, not a link.
 
-      Depth. HC_CameraState is eight texels of numbers, not an image; the depth buffer stays ReShade's.
+      Depth. HC_CameraState is thirteen texels of numbers, not an image; the depth buffer stays ReShade's.
 
     Presets are a table compiled into this file. ReShade cannot read a file at runtime, so adding a
     profile means editing the table and reloading - switching between them needs nothing but the combo.
 
-    Passes, 6 - the publish and the five that keep the dirt map and the pupil field current:
+    Passes, 7 - the publish, the five that keep the dirt map and pupil field current, and the debug map:
 
-        Publish       8 x 1        the camera state, eight texels written every frame
+        Publish       13 x 1       the camera state, thirteen texels written every frame
         BakeDirt      256 x 256    the 1024^2 dust map, rebuilt when a dirt control moves
         CommitDirt    1 x 1        the dust signature
         BakeField     256 x 256    the 1024^2 pupil field, rebuilt when the aperture or dirt moves
         BakeFieldLow  128 x 128    the 128^2 downsampled copy the depth of field gathers from
         CommitField   1 x 1        the field signature
+        CameraDebug   full screen  debug maps (aperture/dust/grooves); discards when Debug View is Off
 
-    Performance: eight published pixels and no fetch. An idle frame runs the three gated passes, where each
+    Performance: thirteen published pixels and no fetch. An idle frame runs the three gated passes, where each
     thread reads one texel of signature and returns, and only a frame where a control moved pays for a bake.
+    The debug pass is a full-screen dispatch that discards with Debug View Off, so the map is the only
+    cost when it is enabled.
 
 ==============================================================================*/
 
@@ -49,6 +52,8 @@
 // For HC_CAM_GATE and HC_CAM_PROFILE_COUNT: the gate can follow the body HC Digital Sensor publishes, and the lens
 // table is indexed by the body for the bundled-glass mapping below.
 #include "HC_SensorProfiles.fxh"
+#include "HC_Color.fxh"
+#include "HC_Surface.fxh"
 
 // Lens Preset's second item, right after Manual: it resolves through HC_BODY_LENS to the glass the selected body is
 // sold with. Sitting there means every lens row below it is one more than its table row, which is what
@@ -216,6 +221,153 @@ uniform float LensDirtTiling <
 // multiplied into a texture those effects have already read. Included here, after Dust Tiling, so its controls land in
 // the Lens Dirt category rather than at the top of the panel.
 #include "HC_LensDirt.fxh"
+
+// Shared front-surface condition and protector glass. These live here because they describe the glass
+// in front of the camera; the FFT bloom, lens coating and lens flare all read the published values.
+uniform float GrooveDepth <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 400.0; ui_step = 1.0;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Depth";
+    ui_tooltip = "Depth of the phase-relief grooves in nanometers; 0 keeps the glass clean. Shared by the FFT bloom and future surface shading.";
+> = 0.0;
+
+uniform float GrooveAngle <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 180.0; ui_step = 1.0;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Angle";
+    ui_tooltip = "Angle of the phase grooves in degrees. The diffraction streak runs 90 degrees away from the groove.";
+> = 35.0;
+
+uniform int GrooveCount <
+    ui_type = "slider"; ui_min = 1; ui_max = 16; ui_step = 1;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Count";
+    ui_tooltip = "Number of scratches in the base groove family; more makes a denser cluster.";
+> = 4;
+
+uniform float GrooveWidth <
+    ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Width";
+    ui_tooltip = "Width scale of the scratches; 1 is the reference groove width.";
+> = 1.0;
+
+uniform float GrooveLength <
+    ui_type = "drag"; ui_min = 0.25; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Length";
+    ui_tooltip = "Length scale of the scratches; 1 matches the reference cluster.";
+> = 1.0;
+
+uniform float GrooveSpread <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Spread";
+    ui_tooltip = "Spread of scratch positions and directions around the base angle; 0 keeps them on one axis in a tight cluster.";
+> = 1.0;
+
+uniform int GrooveSeed <
+    ui_type = "slider"; ui_min = 1; ui_max = 999; ui_step = 1;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Groove Seed";
+    ui_tooltip = "Which groove pattern to generate; change it for a different pattern with the other controls fixed.";
+> = 7;
+
+uniform float WipeCross <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Wipe Cross";
+    ui_tooltip = "Strength of a perpendicular groove family; 1 gives a four-point wipe cross and 0 leaves it off.";
+> = 0.0;
+
+uniform float MicroRoughness <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 150.0; ui_step = 0.5;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Micro Roughness";
+    ui_tooltip = "RMS glass roughness in nanometers; it scatters light into a veiling halo. 0 leaves the glass polished.";
+> = 0.0;
+
+uniform float OilThickness <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 2500.0; ui_step = 10.0;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Oil Thickness";
+    ui_tooltip = "Peak oil-film thickness in nanometers; 0 is dry. Used by the spectral bloom tier and shared surface shading.";
+> = 0.0;
+
+uniform float OilFill <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Surface";
+    ui_category_closed = true;
+    ui_label = "Oil Fill";
+    ui_tooltip = "How much oil fills the phase grooves; 1 replaces the glass-air groove contrast with glass-oil.";
+> = 0.0;
+
+uniform float Protector <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Protector";
+    ui_tooltip = "Uncoated protector-glass amount; 0 is off. Shared by coating transmission loss and the flat ghost in Lens Flare.";
+> = 0.0;
+
+uniform float GlassIndex <
+    ui_type = "drag"; ui_min = 1.30; ui_max = 1.90; ui_step = 0.01;
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Glass Index";
+    ui_tooltip = "Refractive index of the uncoated protector glass; N-BK7 crown is about 1.52.";
+> = 1.52;
+
+uniform float ProtectorTilt <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 5.0; ui_step = 0.01;
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Protector Tilt";
+    ui_tooltip = "Uniform tilt of the flat protector in degrees; this is what creates the reflected ghost offset.";
+> = 0.0;
+
+uniform float ProtectorAngle <
+    ui_type = "drag"; ui_min = 0.0; ui_max = 360.0; ui_step = 1.0;
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Protector Angle";
+    ui_tooltip = "Direction of the protector tilt offset in degrees; 0 moves the ghost to the right.";
+> = 0.0;
+
+uniform float GlassThickness <
+    ui_type = "drag"; ui_min = 0.2; ui_max = 1.5; ui_step = 0.01;
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Glass Thickness";
+    ui_tooltip = "Cover-glass thickness in millimeters for the small back-surface lateral offset, not the main ghost shift.";
+> = 0.5;
+
+uniform float3 ProtectorTint <
+    ui_type = "color";
+    ui_category = "Protector";
+    ui_category_closed = true;
+    ui_label = "Protector Tint";
+    ui_tooltip = "Artistic. Color of the flat protector reflection; white is uncoated glass.";
+> = float3(1.0, 1.0, 1.0);
+
+uniform int DebugView <
+    ui_type = "combo";
+    ui_items = "Off\0Baked Aperture\0Dust Map\0Groove Map\0";
+    ui_category = "Debug";
+    ui_category_closed = true;
+    ui_label = "Debug View";
+    ui_tooltip = "Shows the shared baked pupil aperture, dust transmission map, or groove height map; Off leaves the frame untouched.";
+> = 0;
 
 /*==============================================================================
     Ordering reference
@@ -467,6 +619,15 @@ float FieldSignature()
     s = HashStep(s, LensDirtGain / 4.0);
     s = HashStep(s, LensDirtTiling / 4.0);
     s = HashStep(s, DirtSignature());
+    // The field also carries the weak groove absorption, so its rebuilds follow the shared groove
+    // shape (but not the tiled dirt map, which stays independent of the surface controls).
+    if (GrooveDepth > 0.0)
+    {
+        const float grooveSig = HCCam_SurfaceSignatureValues(
+            GrooveDepth, GrooveAngle, WipeCross, (float)GrooveCount, GrooveWidth,
+            GrooveLength, GrooveSpread, (float)GrooveSeed, 0.0, 0.0);
+        s = HashStep(s, grooveSig);
+    }
 
     // Offset away from zero: a freshly created (zeroed) state texture must always read as changed, or the
     // first bake is skipped and every consumer samples an empty field.
@@ -552,7 +713,20 @@ void BakeFieldCS(uint3 tid : SV_DispatchThreadID)
             const float2 d = (float2(p) + 0.5) / (float)HC_PUPIL_SIZE - 0.5;
 
             const float rn   = min(PupilRnAnalytic(d, ap), 4.0);
-            const float dirt = BakeDirt(d, max(ap.size, 1e-4));
+            float dirt = BakeDirt(d, max(ap.size, 1e-4));
+
+            // Weak rough-cut loss from the same shared surface geometry the bloom uses for phase. The
+            // groove grid is scaled once here and once in the bloom, so the dark line in bokeh and the
+            // diffraction streak land on the same physical point. The loss is not scaled by the dirt
+            // amount: a clean lens with a scratched coating still shows the scratch.
+            if (GrooveDepth > 0.0)
+            {
+                const float h = SurfaceGrooveHeightNm(d / HC_SURFACE_GRID_SCALE, GrooveDepth,
+                                                      GrooveAngle, WipeCross, GrooveWidth,
+                                                      GrooveLength, GrooveSpread, GrooveCount,
+                                                      GrooveSeed);
+                dirt *= SurfaceGrooveTransmission(h);
+            }
 
             tex2Dstore(stHC_PupilField, p, float4(rn, dirt, 0.0, 0.0));
         }
@@ -703,6 +877,30 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
         return float4(coatingEra, lateralCA, loca, anamorphic);
     }
 
+    // Shared surface/protector controls are always the live sliders, never a lens-profile override:
+    // dust (LensDirt*) already works this way. The F/G/H/I/J tables were removed with these ternaries.
+    if (i == HC_CAM_T_SURFACE)
+        return float4(GrooveDepth, GrooveAngle, WipeCross, MicroRoughness);
+
+    if (i == HC_CAM_T_OIL)
+        return float4(OilThickness, OilFill, (float)GrooveCount, (float)GrooveSeed);
+
+    if (i == HC_CAM_T_GROOVE)
+    {
+        float surfaceSignature = HCCam_SurfaceSignatureValues(
+            GrooveDepth, GrooveAngle, WipeCross,
+            (float)GrooveCount, GrooveWidth,
+            GrooveLength, GrooveSpread, (float)GrooveSeed,
+            OilThickness, OilFill);
+        return float4(GrooveWidth, GrooveLength, GrooveSpread, surfaceSignature);
+    }
+
+    if (i == HC_CAM_T_PROTECT)
+        return float4(Protector, GlassIndex, ProtectorTilt, ProtectorAngle);
+
+    if (i == HC_CAM_T_TINT)
+        return float4(GlassThickness, ProtectorTint.r, ProtectorTint.g, ProtectorTint.b);
+
     // The field's hash, so a consumer can re-bake its own kernel exactly when the pupil changes without
     // knowing which control moved.
     if (i == HC_CAM_T_FIELD)
@@ -715,9 +913,43 @@ float4 PublishPS(float4 vpos : SV_Position) : SV_Target
     return 0.0;
 }
 
+// Debug maps are the shared state itself, not a reimplementation: aperture is the baked pupil mask,
+// dust is the transmission field, grooves use the same hashed surface helper as the bloom bake.
+float4 CameraDebugPS(float4 vpos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    if (DebugView <= 0)
+        discard;
+
+    float3 outc = 0.0;
+
+    if (DebugView == 1)
+    {
+        ApertureState ap = LoadAperture();
+        float dirt;
+        float geom = PupilMaskCore(uv - 0.5, 0.0, 0.0,
+                                   3.0 / max(ap.size * (float)HC_PUPIL_SIZE, 1.0), ap, dirt);
+        outc = geom.xxx;
+    }
+    else if (DebugView == 2)
+    {
+        outc = HCCam_PupilFetch(uv - 0.5).yyy;
+    }
+    else if (DebugView == 3)
+    {
+        float depth = HCCam_GrooveDepth();
+        float h = SurfaceGrooveHeightNm(uv - 0.5, depth, HCCam_GrooveAngle(), HCCam_WipeCross(),
+                                        HCCam_GrooveWidth(), HCCam_GrooveLength(), HCCam_GrooveSpread(),
+                                        (int)round(HCCam_GrooveCount()), (int)round(HCCam_GrooveSeed()));
+        float g = saturate(-h / max(depth, 1.0));
+        outc = g.xxx;
+    }
+
+    return float4(HCColor_LinearToBuffer(max(outc, 0.0)), 1.0);
+}
+
 technique HC_CameraLink <
     ui_label = "HC Camera Link";
-    ui_tooltip = "Required. The one place the lens lives: focal length, aperture, blades and pupil shape.\n\nEvery other HC effect reads the lens from here, so keep it on and above them.";
+    ui_tooltip = "Required. The one place the lens lives: focal length, aperture, blades, pupil shape, shared surface condition and protector glass.\n\nEvery other HC effect reads the lens from here, so keep it on and above them.";
 >
 {
     pass Publish     { VertexShader = PostProcessVS; PixelShader = PublishPS; RenderTarget = HC_CameraState; }
@@ -730,4 +962,5 @@ technique HC_CameraLink <
     pass BakeField   { ComputeShader = BakeFieldCS<32, 32, 1>; DispatchSizeX = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeY = (HC_PUPIL_SIZE + 32 * FIELD_TILE - 1) / (32 * FIELD_TILE); DispatchSizeZ = 1; }
     pass BakeFieldLow { ComputeShader = BakeFieldLowCS<8, 8, 1>; DispatchSizeX = (HC_PUPIL_LOW + 7) / 8; DispatchSizeY = (HC_PUPIL_LOW + 7) / 8; DispatchSizeZ = 1; }
     pass CommitField { ComputeShader = CommitFieldCS<1, 1, 1>; DispatchSizeX = 1; DispatchSizeY = 1; DispatchSizeZ = 1; }
+    pass CameraDebug { VertexShader = PostProcessVS; PixelShader = CameraDebugPS; }
 }

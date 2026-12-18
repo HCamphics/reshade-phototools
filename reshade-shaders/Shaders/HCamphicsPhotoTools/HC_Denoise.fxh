@@ -24,20 +24,16 @@
         center outweighs them two to one, and 0 is an exact identity whatever the neighbors contain.
         Two-image blends can double-image; this cannot.
 
-      * Averaging can overshoot the values around it, and an overshoot is the one thing a denoiser must
-        never add. `DenoiseResolve` can clamp the result's luma back into the range of the samples it came
-        from. Worth being honest about: with the
-        positive weights this module provides, the mean is a convex combination and the clamp can never
-        fire - measured, not assumed (`dof_check.py` asserts the result stays inside the range either
-        way). It stays because a caller may one day supply weights that are not convex - a sharpening
-        term, a negative lobe - and because it costs two min/max per tap.
+      * Averaging is a convex combination of the center and its positive-weight neighbors, so it cannot
+        overshoot the sample range. `DenoiseResolve` therefore just returns the normalized sum; the old
+        lo/hi range tracking and clamp were dead code for every caller here and were removed.
 
     Usage, for a single surface:
 
         DenoiseAccum acc = DenoiseSeed(center);
         DenoiseAdd(acc, tap1, guide1, centerGuide, scale, lumStop, strength);
         ... one call per neighbor ...
-        float4 out = DenoiseResolve(acc, true);
+        float4 out = DenoiseResolve(acc);
 
     The taps are written out by the caller rather than looped here: DXC refuses to unroll a loop whose
     body contains `continue` or `break` (E5032), and a 3x3 written as eight calls is what the depth of
@@ -70,11 +66,12 @@
 
 static const float3 HC_LUMA = float3(0.2126, 0.7152, 0.0722);
 
+
 // Luma-normalised chroma, attenuated where luminance is high so an HDR highlight's colour is not
 // treated as a reliable noise sample. Keeps LoCA fringes and coloured bokeh from being washed out by
 // the luma-only term. The +0.05 denominator keeps shadow chroma from being amplified.
 static const float HC_DENOISE_CHROMA_SCALE  = 16.0;  // half weight near 0.25 relative chroma
-static const float HC_DENOISE_HIGHLIGHT_RATIO = 0.08; // symmetric brightness-ratio tolerance at bright centres
+static const float HC_DENOISE_HIGHLIGHT_RATIO = 0.08; // minimum symmetric brightness-ratio tolerance at bright centres
 
 struct DenoiseAccum
 {
@@ -82,8 +79,6 @@ struct DenoiseAccum
     float  weight;          // the sum of those weights
     float  centerLuma;      // the reference the luma weight is measured against
     float3 centerChroma;    // the reference the luma-normalised chroma weight is measured against
-    float  lo;              // lowest payload luma seen, for the overshoot clamp
-    float  hi;              // highest
 };
 
 float3 DenoiseChroma(float3 rgb, float luma)
@@ -112,13 +107,15 @@ void DenoiseAddWeight(inout DenoiseAccum a, float4 payload, float guideWeight,
     // from being pulled down.
     float hiFade = saturate(a.centerLuma - 0.5);
     float ldiff = abs(lp - a.centerLuma) / max(a.centerLuma, 1e-4);
-    float wHi = lerp(1.0, exp2(-(ldiff / HC_DENOISE_HIGHLIGHT_RATIO) * (ldiff / HC_DENOISE_HIGHLIGHT_RATIO)), hiFade);
+    // The fixed 0.08 ratio shut the guard down on noisy HDR bokeh discs; widen it to the luma
+    // tolerance the variance-guided caller already allows so brightness noise is not mistaken for a
+    // specular mismatch.
+    float hlRatio = max(HC_DENOISE_HIGHLIGHT_RATIO, lumStop / max(a.centerLuma, 1e-4));
+    float wHi = lerp(1.0, exp2(-(ldiff / hlRatio) * (ldiff / hlRatio)), hiFade);
 
     float  w = guideWeight * wl * wc * wHi * strength;
     a.sum    += payload * w;
     a.weight += w;
-    a.lo      = min(a.lo, lp);
-    a.hi      = max(a.hi, lp);
 }
 
 DenoiseAccum DenoiseSeed(float4 center)
@@ -128,8 +125,6 @@ DenoiseAccum DenoiseSeed(float4 center)
     a.weight       = 1.0;
     a.centerLuma   = dot(center.rgb, HC_LUMA);
     a.centerChroma = DenoiseChroma(center.rgb, a.centerLuma);
-    a.lo           = a.centerLuma;
-    a.hi           = a.centerLuma;
     return a;
 }
 
@@ -170,17 +165,10 @@ void DenoiseAddTwoGuidesVariance(inout DenoiseAccum a, float4 payload,
     DenoiseAddWeight(a, payload, wg, tol, strength);
 }
 
-// The overshoot clamp is skipped when the caller does not want it (a second layer that is already
-// premultiplied by a coverage, for instance), but the range is still tracked: it costs two min/max.
-float4 DenoiseResolve(DenoiseAccum a, bool clampToRange)
+float4 DenoiseResolve(DenoiseAccum a)
 {
-    float4 result = a.sum / max(a.weight, 1e-6);
-
-    float lo = dot(result.rgb, HC_LUMA);
-    if (clampToRange && lo > 1e-5)
-        result.rgb *= clamp(lo, a.lo, a.hi) / lo;
-
-    return result;
+    // Positive convex weights cannot overshoot, so no lo/hi range tracking is kept.
+    return a.sum / max(a.weight, 1e-6);
 }
 
 #endif // _HC_DENOISE_INCLUDED

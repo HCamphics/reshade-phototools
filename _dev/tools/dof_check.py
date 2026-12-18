@@ -6,7 +6,13 @@ CoC is a radius at a believable scale, the gather preserves energy, the cat's-ey
 from the frame centre, and the LoCA radius order flips across the focus plane.
 """
 import sys
+from pathlib import Path
 import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import dof_model as _dm  # shared closed forms live in the mirror so the two cannot drift
 
 SENSOR_MM   = 36.0
 BUFFER_W    = 1920
@@ -16,18 +22,14 @@ F_NUMBER    = 2.8
 
 
 def coc_closed(S2, S1=FOCUS, f_mm=FOCAL_MM, N=F_NUMBER):
-    f = f_mm * 0.001
-    radius_mm = 0.5 * (f * f) / (N * max(S1 - f, 1e-4)) * (abs(S2 - S1) / max(S2, 1e-3)) * 1000.0
-    return radius_mm * (BUFFER_W / SENSOR_MM)
+    return _dm.coc_closed(S2, S1=S1, f_mm=f_mm, N=N,
+                          buffer_w=BUFFER_W, sensor_width_mm=SENSOR_MM)
 
 
 def coc_linear(S2, S1=FOCUS, f_mm=FOCAL_MM, N=F_NUMBER):
     """The shader's form: |scale / S2 + bias|, one divide."""
-    f = f_mm * 0.001
-    K = (f * f) / (N * max(S1 - f, 1e-4))
-    px_per_m = 0.5 * (BUFFER_W / SENSOR_MM) * 1000.0
-    bias, scale = -K * px_per_m, K * S1 * px_per_m
-    return abs(scale / max(S2, 1e-3) + bias)
+    return _dm.coc_linear(S2, S1=S1, f_mm=f_mm, N=N,
+                          buffer_w=BUFFER_W, sensor_width_mm=SENSOR_MM)
 
 
 def coc_radius_px(S2, S1=FOCUS, f_mm=FOCAL_MM, N=F_NUMBER):
@@ -142,8 +144,7 @@ ok &= (abs(rr_stopped[0] - rr_stopped[1]) < abs(rr_open[0] - rr_open[1]))
 #   temporal - how far the profile moves when the disc grows by a quarter pixel, i.e. flicker
 #   bias     - RMS distance from a densely sampled reference: a soft edge should cost a little here
 def smoothstep(a, b, x):
-    t = min(max((x - a) / max(b - a, 1e-9), 0.0), 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    return float(_dm.smoothstep(a, b, x))
 
 
 def step_profile(radius_px, soft, taps, x):
@@ -768,7 +769,8 @@ def _denoise(centre, centre_guide, taps, guide_scale, lum_stop, strength, clamp_
         dc = _chroma(p, lp) - c_chroma
         wc = 2.0 ** (-float(np.dot(dc, dc)) * DENOISE_CHROMA_SCALE)
         ldiff = abs(lp - c_luma) / max(c_luma, 1e-4)
-        whi = 1.0 + (2.0 ** (-(ldiff / DENOISE_HIGHLIGHT_RATIO) ** 2) - 1.0) * hi_fade
+        hl_ratio = max(DENOISE_HIGHLIGHT_RATIO, lum_stop / max(c_luma, 1e-4))
+        whi = 1.0 + (2.0 ** (-(ldiff / hl_ratio) ** 2) - 1.0) * hi_fade
         weight = guide_w * wl * wc * whi * strength
         s += p * weight
         w += weight

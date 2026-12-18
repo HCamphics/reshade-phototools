@@ -1322,7 +1322,7 @@
   },
   "sources": {
     "primaries": "Manufacturer colour-science documentation; see CREDITS.md.",
-    "lenses": "Published lens specifications researched 2026-12-10; see CREDITS.md.",
+    "lenses": "Published lens specifications researched 2026-12-10; shared surface/protector values are live Camera Link sliders (not per-lens database rows).",
     "gate.mp": "Delivered pixel dimensions per format: ARRIRAW 3.4K (3424 x 2202), CinemaDNG 4K, X-OCN 6K, REDCODE 6K, BRAW 12K, XAVC 6K, RAF 26 MP, DV 720 x 480, Digital Bolex 2048 x 1152, and the Pixel's 50 MP quad-Bayer.",
     "readout": "Manufacturer sensor descriptions: an interline CCD shifts every charge packet through one output amplifier, a CMOS sensor reads a column at a time. It decides whether column fixed pattern can exist at all, so it is a field rather than a comment.",
     "pipe.bits": "Format specifications per body (DV, CinemaDNG, ARRIRAW, X-OCN, REDCODE, BRAW, RAF, XAVC).",

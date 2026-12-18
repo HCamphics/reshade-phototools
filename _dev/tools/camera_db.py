@@ -6,11 +6,13 @@ camera_db.py - inspect and check _dev/camera-db.json.
     python3 _dev/tools/camera_db.py list             # one line per body
     python3 _dev/tools/camera_db.py show "Sony FX3"  # every field of one body
     python3 _dev/tools/camera_db.py gaps             # what is class-typical or inferred, and why
-    python3 _dev/tools/camera_db.py --check-lenses   # HC_CameraLink.fx's tables against the database
+    python3 _dev/tools/camera_db.py --check-lenses   # HC_CameraLink.fx's A-E tables against the database
+    python3 _dev/tools/camera_db.py --sync-lens-tables  # no-op check: surface/protector are live sliders
 
 The database is the source of truth for the sensor header (gen_camera_profiles.py renders it) and the reference for
-the lens tables, which HC_CameraLink.fx still keeps by hand. --check-lenses is what stops those two drifting: it
-parses the five lens tables and the bundle mapping out of the shader and compares them with the database.
+the optical lens tables A-E, which HC_CameraLink.fx keeps by hand. --check-lenses is what stops those tables and the
+bundle mapping drifting from the database. Shared front-surface/protector values come from Camera Link's live UI
+sliders, not per-lens rows, so tables F-I/J are no longer generated or checked.
 """
 
 import json
@@ -217,9 +219,23 @@ def check_lenses(db):
     return 0 if not fails else 1
 
 
+
+def sync_lens_tables(db):
+    """Shared surface/protector controls are live Camera Link sliders; no F-J tables remain."""
+    text = LINK.read_text(encoding='utf-8')
+    removed = [k for k in 'FGHIJ' if ('HC_PROFILE_' + k) in text]
+    if removed:
+        raise SystemExit('HC_PROFILE_%s table(s) still present in HC_CameraLink.fx' % '/'.join(removed))
+    print('HC_PROFILE_F/G/H/I/J are gone; surface/protector values come from live sliders')
+    return 0
+
+
 def main(argv):
     db = load()
     if '--check-lenses' in argv:
+        return check_lenses(db)
+    if '--sync-lens-tables' in argv:
+        sync_lens_tables(db)
         return check_lenses(db)
     if '--check-provenance' in argv:
         return check_provenance(db)

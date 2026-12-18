@@ -69,6 +69,19 @@ colour filter array cannot have a demosaic quantum, only a CCD can smear, and so
 and want to do it the way this file was built, the rule is simple: every number either cites something or says in its
 note that it is a prior, and anything derivable gets a check.
 
+## Lens surface and protector controls
+
+The shared front-surface condition (`Groove Depth`, `Groove Angle`, `Wipe Cross`, `Micro Roughness`,
+`Groove Count`, `Groove Width`, `Groove Length`, `Groove Spread`, `Groove Seed`, `Oil Thickness`,
+`Oil Fill`) and protector-glass controls (`Protector`, `Glass Index`, `Protector Tilt`,
+`Protector Angle`, `Glass Thickness`, `Protector Tint`) are live `HC_CameraLink.fx` sliders. They are
+published as-is and are **not** per-lens database rows: lens presets used to carry F/G/H/I/J tables
+that zeroed these controls whenever a preset was active, and those tables were removed. Dust
+(`LensDirt*`) has always worked this way. `camera_db.py --check-lenses` checks the remaining optical
+lens tables A-E and the bundle mapping; the provenance and research notes are in
+`_dev/research/defaults-protector.md`. The multi-groove shape defaults (count 4, width/length/spread 1,
+seed 7) are artistic priors and are inert while `grooveDepth` is 0.
+
 ## Credits
 
 The primaries and format figures come from manufacturer colour-science documentation, camera specifications and

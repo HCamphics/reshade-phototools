@@ -76,10 +76,10 @@ uniform int CameraPreset <
 > = HC_BODY_FROM_LINK;
 
 uniform float Exposure <
-    ui_type = "drag"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = -4.0; ui_max = 4.0; ui_step = 0.01; ui_units = " EV";
     ui_category = "Camera";
     ui_label = "Exposure";
-    ui_tooltip = "Brightens or darkens before the sensor, which changes how much noise the shadows show. Keep at zero while HC Auto Exposure runs.";
+    ui_tooltip = "Brightens or darkens in EV before the sensor, which changes how much noise the shadows show. Keep at zero while HC Auto Exposure runs.";
 > = 0.0;
 
 uniform int ISO <
@@ -87,56 +87,28 @@ uniform int ISO <
     ui_category = "Camera";
     ui_label = "ISO";
     ui_tooltip = "Sensor gain. Each stop roughly doubles the visible grain.";
+    ui_spacing = 4;
 > = 400;
 
 uniform float WhiteBalance <
-    ui_type = "drag"; ui_min = 2000.0; ui_max = 12000.0; ui_step = 50.0;
+    ui_type = "drag"; ui_min = 2000.0; ui_max = 12000.0; ui_step = 50.0; ui_units = " K";
     ui_category = "Camera";
     ui_label = "White Balance";
     ui_tooltip = "Color temperature in Kelvin. Higher is warmer; 6500 is neutral.";
 > = 6500.0;
 
-
 uniform float Tint <
-    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Camera";
     ui_label = "Tint";
     ui_tooltip = "Green to magenta balance, the second white balance axis. 0 is neutral.";
 > = 0.0;
 
 uniform float MatrixStrength <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Color";
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
     ui_label = "Color Matrix";
-    ui_tooltip = "How much of the camera's color rendering to apply. 0 is a plain standard render, 1 is the body's own color.";
-> = 1.0;
-
-uniform float Contrast <
-    ui_type = "drag"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Contrast";
-    ui_tooltip = "Slope around middle gray. Above 1 deepens the image, below 1 flattens it.";
-> = 1.0;
-
-uniform float Toe <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Toe";
-    ui_tooltip = "Lifts the shadows while leaving black and white fixed. 0 is a clean black.";
-> = 0.08;
-
-uniform float Shoulder <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Shoulder";
-    ui_tooltip = "Rolls highlights off gently instead of clipping them. 0 is a hard clip.";
-> = 0.25;
-
-uniform float Saturation <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
-    ui_category = "Color";
-    ui_label = "Saturation";
-    ui_tooltip = "Color intensity after the camera's color rendering. 1 is the body's own, 0 is monochrome.";
+    ui_tooltip = "Blend strength of the camera's color rendering: 0 is a plain standard render, 1 is the body's own color.";
 > = 1.0;
 
 // How much of the body's *measured* response replaces its published gamut. 0 is the manufacturer's own colour space -
@@ -145,75 +117,82 @@ uniform float Saturation <
 // four bodies both sources cover they sit 0.16 to 0.31 rms apart (Sony FX3 closest at 0.16, Fuji widest at 0.31, see
 // _dev/tools/matrix_check.py), so this is for seeing which one a body should be, not a default to leave off zero.
 uniform float MatrixCalibration <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Color";
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
     ui_label = "Matrix Calibration";
     ui_tooltip = "0 is the manufacturer's published gamut, 1 is Adobe's measured sensor response. Only the four bodies with a measured matrix move, and at Matrix Strength 1 nothing below clipping changes.";
 > = 0.0;
 
-// The count the frame's pixel grid is built from. 0 is the body's own row: HC_CAM_MP holds the photosites each body
-// delivers. The grid then takes *this frame's* aspect rather than the gate's, because the frame is what is being
-// sampled - 0.41 MP at 16:9 is 854 x 480, not the 4:3 DV raster such a body recorded.
-uniform float SensorMegapixels <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 120.0; ui_step = 0.1;
-    ui_category = "Sensor";
-    ui_label = "Sensor Megapixels";
-    ui_tooltip = "Below the frame's own pixel count each photosite integrates an area and stretches over several pixels, so 0.4 MP reads like DV and 100 MP like medium format. 0 takes the body's own count.";
-> = 0.0;
+uniform float Crosstalk <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Color Crosstalk";
+    ui_tooltip = "How much color leaks between pixels. 0 keeps channels apart, 0.02 is a modern sensor, 0.18 is very mushy.";
+> = 0.02;
 
-uniform float PhotoResponse <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Sensor";
-    ui_label = "Photo-Response";
-    ui_tooltip = "Uneven per-pixel sensitivity, in percent; real sensors sit near 0.5 to 1. A camera preset carries its own figure, so this is the Manual body's. The pattern is fixed, not moving noise.";
-> = 0.30;
+uniform float Saturation <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Saturation";
+    ui_tooltip = "Color intensity after the camera's color rendering. 1 is the body's own, 0 is monochrome.";
+    ui_spacing = 4;
+> = 1.0;
 
-uniform float ColumnFpn <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Sensor";
-    ui_label = "Column FPN";
-    ui_tooltip = "Vertical streaks from the column readout, usually very faint. A camera preset carries its own; this is the Manual body's. 0 clears them.";
-> = 0.01;
+uniform float Contrast <
+    ui_type = "slider"; ui_min = 0.5; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Contrast";
+    ui_tooltip = "Slope around middle gray. Above 1 deepens the image, below 1 flattens it.";
+> = 1.0;
 
-uniform bool SpatialCfa <
-    ui_category = "Sensor";
-    ui_label = "Enable Spatial CFA";
-    ui_tooltip = "Samples one Bayer color per photosite and demosaics with a 5x5 kernel, for real color moire and correlated color noise. RGGB Bayer bodies only; X-Trans, RGBW, Foveon, 3CCD and quad-Bayer bypass it.";
-> = false;
+uniform float Toe <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Toe";
+    ui_tooltip = "Lifts the shadows while leaving black and white fixed. 0 is a clean black.";
+> = 0.08;
 
-uniform bool Olpf4Spot <
-    ui_category = "Sensor";
-    ui_label = "Enable Four-Spot OLPF";
-    ui_tooltip = "Splits each sample into four linear-light taps half a photosite apart, suppressing above-Nyquist moire before the color filter array. On coarse photosites CellBox still integrates the footprint.";
-> = false;
+uniform float Shoulder <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Shoulder";
+    ui_tooltip = "Rolls highlights off gently instead of clipping them. 0 is a hard clip.";
+> = 0.25;
+
+uniform float ClipKnee <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Clip Knee";
+    ui_tooltip = "How the sensor gives up: 0 clips hard like an old camcorder, 1 rolls the highlights off softly. A camera preset carries its own; this is the Manual body's.";
+> = 0.35;
+
+uniform float BlackLevel <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Color & Tone";
+    ui_label = "Black Pedestal";
+    ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. A camera preset carries its own; this is the Manual body's. Inert at the camera's base ISO.";
+> = 0.18;
 
 uniform float NoiseAmount <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Noise Amount";
     ui_tooltip = "Scales both kinds of noise together, for taste. 1 is the physical amount for the ISO and sensor settings.";
 > = 1.0;
 
 uniform float ReadNoise <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 20.0; ui_step = 0.1;
+    ui_type = "drag"; ui_min = 0.0; ui_max = 20.0; ui_step = 0.1; ui_units = " e-";
     ui_category = "Noise";
     ui_label = "Read Noise";
     ui_tooltip = "Base noise the sensor adds in the shadows, in electrons. Around 2 is a modern sensor, 8 an old one.";
 > = 2.0;
 
 uniform float FullWell <
-    ui_type = "drag"; ui_min = 2.0; ui_max = 200.0; ui_step = 0.5;
+    ui_type = "drag"; ui_min = 2.0; ui_max = 200.0; ui_step = 0.5; ui_units = " ke-";
     ui_category = "Noise";
     ui_label = "Full Well";
     ui_tooltip = "How many electrons one pixel holds, in thousands. Higher is cleaner and clips more softly.";
 > = 45.0;
-
-uniform float ChromaNoise <
-    ui_type = "drag"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
-    ui_category = "Noise";
-    ui_label = "Chroma Noise";
-    ui_tooltip = "How much noisier red and blue are than green. They catch a third of green's light and are brightened to match, so a raw file carries twice the color noise; 1 is a smoothed JPEG.";
-> = 1.00;
 
 // Frames averaged by a multi-frame mode. Noise falls as the square root of the count, and averaging N draws of a
 // static scene is one multiplication rather than N draws. 1 is a single exposure.
@@ -222,70 +201,104 @@ uniform int StackFrames <
     ui_category = "Noise";
     ui_label = "Stack Frames";
     ui_tooltip = "Frames averaged in a multi-frame mode. Noise falls as the square root: 12 frames is 3.5x cleaner. 1 is a single exposure.";
+    ui_spacing = 4;
 > = 1;
 
+uniform float ChromaNoise <
+    ui_type = "slider"; ui_min = 1.0; ui_max = 2.0; ui_step = 0.01;
+    ui_category = "Noise";
+    ui_label = "Chroma Noise";
+    ui_tooltip = "How much noisier red and blue are than green. They catch a third of green's light and are brightened to match, so a raw file carries twice the color noise; 1 is a smoothed JPEG.";
+> = 1.00;
+
 uniform float Demosaic <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
     ui_category = "Noise";
     ui_label = "Demosaic Blotch";
     ui_tooltip = "How much neighbors share their noise, which turns fine grain into color blotches. 0 is per pixel; 0.35 is a soft ISO 400 blotch, 1 is the reference body's two-pixel quantum.";
 > = 1.00;
 
-uniform float Banding <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
-    ui_label = "Row FPN";
-    ui_tooltip = "Fixed horizontal stripes in the shadows, as older sensors show. A camera preset carries its own figure; the number here is the Manual body's.";
+// The count the frame's pixel grid is built from. 0 is the body's own row: HC_CAM_MP holds the photosites each body
+// delivers. The grid then takes *this frame's* aspect rather than the gate's, because the frame is what is being
+// sampled - 0.41 MP at 16:9 is 854 x 480, not the 4:3 DV raster such a body recorded.
+uniform float SensorMegapixels <
+    ui_category = "Sensor";
+    ui_type = "drag";
+    ui_label = "Megapixels";
+    ui_tooltip = "Below the frame's own pixel count, photosites integrate an area and stretch over several pixels, so 0.4 MP reads like DV and 100 MP like medium format. 0 is off (native): the body's own count.";
+    ui_min = 0.0;
+    ui_max = 120.0;
+    ui_step = 0.1;
+    ui_units = " MP";
 > = 0.0;
 
-uniform int Bits <
-    ui_type = "drag"; ui_min = 0; ui_max = 16; ui_step = 1;
-    ui_category = "Noise";
-    ui_label = "Bit Depth";
-    ui_tooltip = "Reduces the sensor data to this many bits, as a cheap camera does. A camera preset carries its own; this is the Manual body's. 0 is off; 8 to 10 gives stepped shadows, below 8 posterizes.";
-> = 0;
+uniform bool SpatialCfa <
+    ui_category = "Sensor";
+    ui_label = "Spatial CFA";
+    ui_tooltip = "Samples one Bayer color per photosite and demosaics with a 5x5 kernel, for real color moire and correlated color noise. RGGB Bayer bodies only; X-Trans, RGBW, Foveon, 3CCD and quad-Bayer bypass it.";
+> = false;
+
+uniform bool Olpf4Spot <
+    ui_category = "Sensor";
+    ui_label = "Four-Spot OLPF";
+    ui_tooltip = "Splits each sample into four linear-light taps half a photosite apart, suppressing above-Nyquist moire before the color filter array. On coarse photosites CellBox still integrates the footprint.";
+> = false;
 
 uniform float OpticalLowPass <
-    ui_type = "drag"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
+    ui_type = "slider"; ui_min = -1.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor";
     ui_label = "Micro Contrast";
     ui_tooltip = "Negative softens the sensor's own detail to stop aliasing, positive sharpens. A camera preset carries the body's own filter where one is known; the rest fall back to this.";
 > = -0.35;
 
-uniform float Crosstalk <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 0.5; ui_step = 0.01;
-    ui_category = "Noise";
-    ui_label = "Color Crosstalk";
-    ui_tooltip = "How much color leaks between pixels. 0 keeps channels apart, 0.02 is a modern sensor, 0.18 is very mushy.";
-> = 0.02;
+uniform float PhotoResponse <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
+    ui_label = "PRNU";
+    ui_tooltip = "Photo-response non-uniformity: uneven per-pixel sensitivity in percent; real sensors sit near 0.5 to 1. A camera preset carries its own; this is the Manual body's. Fixed, not moving noise.";
+> = 0.30;
 
-uniform float BlackLevel <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
-    ui_label = "Black Pedestal";
-    ui_tooltip = "Dark current: raises the black point unevenly and leans magenta as ISO rises. A camera preset carries its own; this is the Manual body's. Inert at the camera's base ISO.";
-> = 0.18;
+uniform float ColumnFpn <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
+    ui_label = "Column FPN";
+    ui_tooltip = "Vertical streaks from the column readout, usually very faint. A camera preset carries its own; this is the Manual body's. 0 clears them.";
+> = 0.01;
+
+uniform float Banding <
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
+    ui_label = "Row FPN";
+    ui_tooltip = "Fixed horizontal stripes in the shadows, as older sensors show. A camera preset carries its own figure; the number here is the Manual body's.";
+    ui_spacing = 4;
+> = 0.0;
 
 uniform float AmpGlow <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
     ui_label = "Amp Glow";
     ui_tooltip = "A bright corner from a warm amplifier, as long exposures show. A camera preset carries its own; this is the Manual body's. Grows with the ISO, like every other thermal term.";
 > = 0.0;
 
 uniform float CcdSmear <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
+    ui_type = "slider"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
     ui_label = "Vertical Smear";
     ui_tooltip = "Vertical streaks from clipped highlights, as a CCD shift register makes. The column term uses a datasheet smear figure: 0.5 is -90 dB and 1.0 is -60 dB; the local bloom is stylized. 0 skips the smear.";
 > = 0.0;
 
-uniform float ClipKnee <
-    ui_type = "drag"; ui_min = 0.0; ui_max = 1.0; ui_step = 0.01;
-    ui_category = "Noise";
-    ui_label = "Clip Knee";
-    ui_tooltip = "How the sensor gives up: 0 clips hard like an old camcorder, 1 rolls the highlights off softly. A camera preset carries its own; this is the Manual body's.";
-> = 0.35;
+uniform int Bits <
+    ui_type = "drag"; ui_min = 0; ui_max = 16; ui_step = 1; ui_units = " bit";
+    ui_category = "Sensor - Advanced";
+    ui_category_closed = true;
+    ui_label = "Bit Depth";
+    ui_tooltip = "Reduces the sensor data to this many bits, as a cheap camera does. A camera preset carries its own; this is the Manual body's. 0 is off (native); 8 to 10 gives stepped shadows, below 8 posterizes.";
+> = 0;
 
 uniform int DebugView <
     ui_type = "combo";

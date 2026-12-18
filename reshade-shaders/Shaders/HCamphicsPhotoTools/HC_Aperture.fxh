@@ -21,6 +21,7 @@
 #ifndef _HC_APERTURE_INCLUDED
 #define _HC_APERTURE_INCLUDED
 
+
 #include "ReShade.fxh"
 #include "HC_Camera.fxh"
 
@@ -115,15 +116,42 @@ float PupilRnAnalytic(float2 d, ApertureState ap)
     return radius / max(edge, 1e-4);
 }
 
+// Per-pixel/per-vertex invariants for the pupil mask. The cat's-eye offset, its trig, the rim
+// softness and the size conversion do not change across taps, so DoF hoists them out of its loops.
+struct PupilPrecomp
+{
+    float2 catOff;
+    float  rimSoft;
+    float  edgeFade;
+    float  invSize2;
+    bool   hasCat;
+    float  soft;
+};
+
+PupilPrecomp PupilPrecompute(float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
+{
+    float size = max(ap.size, 1e-4);
+    float apScale = size / 0.35;
+    float ce = saturate(catEye);
+    float u = min(0.85 * ce * apScale * apScale, 0.90);
+    float ang = radians(catEyeAngle);
+    PupilPrecomp p;
+    p.catOff = float2(cos(ang), sin(ang)) * u;
+    p.rimSoft = clamp(max(3.0 * ap.softness, pixSoft), 0.02, 0.35);
+    p.edgeFade = saturate(u / max(p.rimSoft, 1e-3));
+    p.invSize2 = 2.0 / size;
+    p.hasCat = ce > 0.0;
+    p.soft = clamp(max(ap.softness, pixSoft), 0.002, 0.9);
+    return p;
+}
+
 // The pupil as a bare geometric mask, with the dust handed back separately. The shared pupil field
 // already stores dirt; callers that attenuate the mask (and the bloom's debug view) multiply it in,
 // because a fully opaque speck and the outside of the pupil both read zero in the attenuated mask.
 // PupilShape below is this with the dust applied, so the maths stays in one place.
-float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap,
-                    out float dirtOut, bool coarse = false)
+float PupilMaskCorePre(float2 d, PupilPrecomp pre, ApertureState ap,
+                       out float dirtOut, bool coarse = false)
 {
-    float size = max(ap.size, 1e-4);
-
     // One fetch for both channels: this runs once per gather tap, and rn and dirt share a texel. `coarse` takes the
     // box-downsampled field instead, for the callers that sample it at tap spacing rather than per pixel.
     float rn, dirt;
@@ -139,7 +167,7 @@ float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, Ap
         dirt = 1.0;
     }
 
-    float soft = clamp(max(ap.softness, pixSoft), 0.002, 0.9);
+    float soft = pre.soft;
     float mask = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.5 * soft, rn);
 
     float ring = ap.ring;
@@ -161,32 +189,31 @@ float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, Ap
     // Mechanical vignetting: the barrel rims project onto the pupil, so what survives is the overlap of two
     // offset circles - a vesica, not a disc. Traced patents agree: a Helios 44-2 is 61% round in the corner at
     // f/2 and 95% at f/4, because stopping down pulls the iris inside the rims.
-    catEye = saturate(catEye);
-    if (catEye > 0.0)
+    if (pre.hasCat)
     {
         // Offset in pupil radii, from the traced corners: 0.62 is a Helios 44-2 at f/2, 0.85 a Canon RF
         // 85/1.2. The bite falls with pupil area, so stopping down removes it; the clamp keeps the strongest
         // setting short of a sliver.
-        float apScale = size / 0.35;
-        float u   = min(0.85 * catEye * apScale * apScale, 0.90);
-        float ang = radians(catEyeAngle);
-        float2 q  = d * (2.0 / size) - float2(cos(ang), sin(ang)) * u;
+        float2 q = d * pre.invSize2 - pre.catOff;
         // Softer than the blade edge, as the rim is defocused - but only the lens's own softness is amplified
         // by three. A per-tap footprint in that product eats the crescent into a blob.
-        float rimSoft = clamp(max(3.0 * ap.softness, pixSoft), 0.02, 0.35);
-
         // That width is why the carve cannot simply multiply the mask: at zero offset the two pupils sit on top of each
-        // other, and a soft edge nearly twice as wide as the blade's cuts into the interior. The mechanical transmission
-        // then dropped by a tenth inside a single quarter-res texel the moment clipping started, which rendered as a
-        // hard ring at Cat Eye Start. Blending the carve in by how far the pupil has actually moved leaves the pupil
-        // untouched where there is no offset yet, and reaches the full shape once the offset is wider than the edge,
-        // which is where every traced amount already sits - so the tuned bokeh does not change.
-        float carve = 1.0 - smoothstep(1.0 - rimSoft, 1.0 + 0.5 * rimSoft, length(q));
-        mask *= lerp(1.0, carve, saturate(u / max(rimSoft, 1e-3)));
+        // other, and a soft edge nearly twice as wide as the blade's cuts into the interior. Blending the carve in by
+        // how far the pupil has actually moved leaves the pupil untouched near Cat Eye Start and reaches full shape
+        // once the offset is wider than the edge, where every traced amount already sits.
+        float carve = 1.0 - smoothstep(1.0 - pre.rimSoft, 1.0 + 0.5 * pre.rimSoft, length(q));
+        mask *= lerp(1.0, carve, pre.edgeFade);
     }
 
     dirtOut = dirt;
     return mask;
+}
+
+float PupilMaskCore(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap,
+                    out float dirtOut, bool coarse = false)
+{
+    PupilPrecomp pre = PupilPrecompute(catEye, catEyeAngle, pixSoft, ap);
+    return PupilMaskCorePre(d, pre, ap, dirtOut, coarse);
 }
 
 float PupilShape(float2 d, float catEye, float catEyeAngle, float pixSoft, ApertureState ap)
@@ -201,6 +228,18 @@ float PupilShapeGather(float2 d, float catEye, float catEyeAngle, float pixSoft,
 {
     float dirt;
     return max(PupilMaskCore(d, catEye, catEyeAngle, pixSoft, ap, dirt, true) * dirt, 0.0);
+}
+
+float PupilShapePre(float2 d, PupilPrecomp pre, ApertureState ap)
+{
+    float dirt;
+    return max(PupilMaskCorePre(d, pre, ap, dirt) * dirt, 0.0);
+}
+
+float PupilShapeGatherPre(float2 d, PupilPrecomp pre, ApertureState ap)
+{
+    float dirt;
+    return max(PupilMaskCorePre(d, pre, ap, dirt, true) * dirt, 0.0);
 }
 
 #endif // _HC_APERTURE_INCLUDED

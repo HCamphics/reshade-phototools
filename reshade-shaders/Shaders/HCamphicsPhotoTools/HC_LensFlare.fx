@@ -35,6 +35,7 @@
 #include "ReShadeUI.fxh"
 #include "HC_Aperture.fxh"
 #include "HC_Color.fxh"
+#include "HC_Protector.fxh"
 
 #define FLARE_W ((BUFFER_WIDTH  + 3) / 4)
 #define FLARE_H ((BUFFER_HEIGHT + 3) / 4)
@@ -129,7 +130,7 @@ uniform float3 GhostTint <
 
 uniform int DebugView <
     ui_type = "combo";
-    ui_items = "Final\0Streak\0Ghosts\0Bright Pass\0";
+    ui_items = "Final\0Streak\0Ghosts\0Bright Pass\0Protector\0";
     ui_category = "Debug";
     ui_category_closed = true;
     ui_label = "Debug View";
@@ -202,12 +203,49 @@ float FlareApertureGain()
     return clamp(HCCam_FNumber() / 2.8, 0.25, 4.0);
 }
 
+// The flat protector's reflected ghost is a uniform angular shift from tilt, never the curved-element
+// 1 - uv mirror used by FlareGhostCS. Thickness contributes only the small field-dependent lateral
+// back-surface offset of a tilted plate in converging light; plane-parallel glass alone shifts no image.
+float2 ProtectorTiltUv()
+{
+    float tilt = radians(max(HCCam_ProtectorTilt(), 0.0));
+    float ang = radians(HCCam_ProtectorAngle());
+    float focal = max(HCCam_FocalMm(), 12.0);
+    float2 gate = float2(max(HCCam_GateW(), 1.0), max(HCCam_GateH(), 1.0));
+    float2 dir = float2(cos(ang), sin(ang));
+    return focal * tan(2.0 * tilt) * dir / gate;
+}
+
+float2 ProtectorThicknessUv(float2 uv)
+{
+    float focal = max(HCCam_FocalMm(), 12.0);
+    float2 gate = float2(max(HCCam_GateW(), 1.0), max(HCCam_GateH(), 1.0));
+    float2 relMm = (uv - 0.5) * gate;
+    float r = length(relMm);
+    float sinTi = r / sqrt(r * r + focal * focal);
+    float sinTt = sinTi / max(HC_PROTECTOR_INDEX, 1.01);
+    float tanTt = sinTt / sqrt(max(1.0 - sinTt * sinTt, 1e-4));
+    float2 dir = (r > 1e-5) ? (relMm / r) : float2(0.0, 0.0);
+    float2 shiftMm = 2.0 * HCCam_GlassThickness() * tanTt * dir;
+    return shiftMm / gate;
+}
+
+float3 ProtectorGhostAt(float2 uv)
+{
+    float amount = HCCam_Protector();
+    if (amount <= 0.0)
+        return 0.0;
+    float2 srcUv = saturate(uv - ProtectorTiltUv() - ProtectorThicknessUv(uv));
+    float3 bright = tex2Dlod(sFlareBright, float4(srcUv, 0.0, 0.0)).rgb;
+    return bright * (HCProt_TwoBounce(HC_PROTECTOR_INDEX) * amount);
+}
+
 [shader("compute")]
 void FlareBrightCS(uint3 tid : SV_DispatchThreadID)
 {
     // Not in front of the debug view: Bright Pass has to keep showing what the threshold let through, and
     // returning here would leave it showing whatever the last frame with a flare on wrote.
-    if (Streak <= 0.0 && Ghosts <= 0.0 && DebugView != 3)
+    if (Streak <= 0.0 && Ghosts <= 0.0 && HCCam_Protector() <= 0.0 && DebugView != 3)
         return;
     if (tid.x >= FLARE_W || tid.y >= FLARE_H)
         return;
@@ -363,6 +401,8 @@ float4 FlareCompositeInner(float2 uv : TEXCOORD0)
 {
     float3 streak = (Streak > 0.0) ? tex2Dlod(sStreakV, float4(uv, 0.0, 0.0)).rgb : 0.0;
     float3 ghosts = (Ghosts > 0.0) ? tex2Dlod(sGhosts,  float4(uv, 0.0, 0.0)).rgb : 0.0;
+    float3 protector = ProtectorGhostAt(uv);
+    float3 protectorTint = HCCam_ProtectorTint();
 
     float3 outc;
 
@@ -372,11 +412,14 @@ float4 FlareCompositeInner(float2 uv : TEXCOORD0)
         outc = ghosts;
     else if (DebugView == 3)
         outc = tex2Dlod(sFlareBright, float4(uv, 0.0, 0.0)).rgb;
-    else if (Streak <= 0.0 && Ghosts <= 0.0)
+    else if (DebugView == 4)
+        outc = protectorTint * protector;
+    else if (Streak <= 0.0 && Ghosts <= 0.0 && HCCam_Protector() <= 0.0)
         return tex2D(ReShade::BackBuffer, uv);          // nothing to add: hand the frame back untouched
     else
         outc = HCColor_BufferToLinear(tex2D(ReShade::BackBuffer, uv).rgb)
-             + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts);
+             + StreakTint * (streak * Streak) + GhostTint * (ghosts * Ghosts)
+             + protectorTint * protector;
 
     return float4(HCColor_LinearToBuffer(outc), 1.0);
 }
