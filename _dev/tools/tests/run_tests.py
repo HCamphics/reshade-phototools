@@ -3222,18 +3222,23 @@ def test_dof_phase1():
           and abs(dm.a_efcs(4.0) - 0.5625) < 0.001 and abs(dm.a_vesica(0.65) - 0.594) < 0.002
           and abs(dm.disk_metrics(dm.sample_disc_fibonacci(192, 0.0))['dMin/d_hex'] - 0.812) < 0.01)
 
-    # Phase 1 edits HC_DoF.fx only; the shared aperture/lens files stay frozen.
+    # Phase 1-4 edits HC_DoF and the shared Aperture helper; Lens stays frozen. This is a
+    # working-tree policy check while the phase is uncommitted; once the phase lands the source
+    # pins above remain the durable guard and a clean tree should not fail the suite.
     paths = ['reshade-shaders/Shaders/HCamphicsPhotoTools/HC_DoF.fx',
              'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Aperture.fxh',
              'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Lens.fxh']
     r = subprocess.run(['git', '-C', str(REPO), 'diff', '--name-only', 'HEAD', '--'] + paths,
                        capture_output=True, text=True)
     changed = set(r.stdout.split())
-    check('HC_DoF Phase 1-4 edits HC_DoF and the shared Aperture helper; Lens stays frozen',
-          'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_DoF.fx' in changed
-          and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Aperture.fxh' in changed
-          and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Lens.fxh' not in changed,
-          str(sorted(changed)))
+    if changed:
+        check('HC_DoF Phase 1-4 edits HC_DoF and the shared Aperture helper; Lens stays frozen',
+              'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_DoF.fx' in changed
+              and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Aperture.fxh' in changed
+              and 'reshade-shaders/Shaders/HCamphicsPhotoTools/HC_Lens.fxh' not in changed,
+              str(sorted(changed)))
+    else:
+        check('HC_DoF Phase 1-4 edits are committed; source pins remain the guard', True)
 
 
 def test_dof_phase2():
